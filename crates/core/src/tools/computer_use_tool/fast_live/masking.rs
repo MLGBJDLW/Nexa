@@ -10,6 +10,28 @@ struct Region {
 }
 
 fn region(view: ScreenMapping, w: &WindowSnapshot) -> Option<Region> {
+    rectangle(view, w.x, w.y, w.width, w.height)
+}
+
+// The foreground uses the opposite rounding rule to an occluder. A
+// downsampled pixel touching a neighbouring window cannot be used by OCR.
+fn inside_foreground(view: ScreenMapping, w: &WindowSnapshot) -> Option<Region> {
+    let axis = |pos: i32, extent: u32, origin: i32, span: i32, samples: i32| {
+        let left = (i64::from(pos) - i64::from(origin)).clamp(0, i64::from(span));
+        let right =
+            (i64::from(pos) - i64::from(origin) + i64::from(extent)).clamp(0, i64::from(span));
+        let span = i64::from(span);
+        let first = (left * i64::from(samples) + span - 1) / span;
+        let end = right * i64::from(samples) / span;
+        (first < end).then_some(first as u32..end as u32)
+    };
+    Some(Region {
+        x: axis(w.x, w.width, view.x, view.width, view.image_width)?,
+        y: axis(w.y, w.height, view.y, view.height, view.image_height)?,
+    })
+}
+
+fn rectangle(view: ScreenMapping, x: i32, y: i32, width: u32, height: u32) -> Option<Region> {
     // Round outwards so edge pixels blended by GDI remain masked.
     let axis = |p: i32, size: u32, start: i32, span: i32, samples: i32| {
         let scale = f64::from(samples) / f64::from(span);
@@ -20,8 +42,8 @@ fn region(view: ScreenMapping, w: &WindowSnapshot) -> Option<Region> {
         (left < right).then_some(left..right)
     };
     Some(Region {
-        x: axis(w.x, w.width, view.x, view.width, view.image_width)?,
-        y: axis(w.y, w.height, view.y, view.height, view.image_height)?,
+        x: axis(x, width, view.x, view.width, view.image_width)?,
+        y: axis(y, height, view.y, view.height, view.image_height)?,
     })
 }
 
@@ -200,6 +222,190 @@ pub(super) fn foreground_exposed(frame: &Evidence) -> bool {
         .filter_map(|w| region(frame.view, w))
         .collect();
     has_visible_pixels(&area, &above, &frame.pixels)
+}
+
+/// A full-desktop frame can contain a protected window on a different
+/// monitor. A targeted hint may use only a fully visible foreground control
+/// or the explicitly opaque portion of that foreground's OCR crop.
+pub(super) fn locator_mask_known(frame: &Evidence) -> bool {
+    let m = frame.view;
+    if m.width < 2
+        || m.height < 2
+        || m.image_width < 2
+        || m.image_height < 2
+        || frame.pixels.dimensions() != (m.image_width as u32, m.image_height as u32)
+        || frame.visible_foreground().is_none()
+    {
+        return false;
+    }
+    !frame.redacted
+        || (frame
+            .windows
+            .iter()
+            .filter(|w| !w.focused && w.observation_only)
+            .filter_map(|w| region(m, w))
+            .any(|mask| {
+                mask.y
+                    .clone()
+                    .any(|y| mask.x.clone().any(|x| frame.pixels.get_pixel(x, y)[3] == 0))
+            })
+            && foreground_exposed(frame))
+}
+
+/// A midpoint is insufficient to authorize retrieving a UIA name. Check
+/// the entire control, including edge pixels blended during downsampling.
+pub(super) fn visible_hint_bounds(frame: &Evidence, [left, top, right, bottom]: [i32; 4]) -> bool {
+    let view = frame.view;
+    let Some(front) = frame.visible_foreground() else {
+        return false;
+    };
+    if left >= right
+        || top >= bottom
+        || left < view.x
+        || top < view.y
+        || right > view.x.saturating_add(view.width)
+        || bottom > view.y.saturating_add(view.height)
+        || left < front.x
+        || top < front.y
+        || right > front.x.saturating_add_unsigned(front.width)
+        || bottom > front.y.saturating_add_unsigned(front.height)
+        || view.width < 2
+        || view.height < 2
+        || view.image_width < 2
+        || view.image_height < 2
+        || frame.pixels.dimensions() != (view.image_width as u32, view.image_height as u32)
+    {
+        return false;
+    }
+    let Some(area) = rectangle(view, left, top, right.abs_diff(left), bottom.abs_diff(top)) else {
+        return false;
+    };
+    let Some(interior) = inside_foreground(view, front) else {
+        return false;
+    };
+    if area.x.start < interior.x.start
+        || area.x.end > interior.x.end
+        || area.y.start < interior.y.start
+        || area.y.end > interior.y.end
+    {
+        return false;
+    }
+    if frame
+        .windows
+        .iter()
+        .take_while(|w| !w.focused)
+        .filter_map(|w| region(view, w))
+        .any(|r| {
+            r.x.start < area.x.end
+                && r.x.end > area.x.start
+                && r.y.start < area.y.end
+                && r.y.end > area.y.start
+        })
+    {
+        return false;
+    }
+    area.y.clone().all(|y| {
+        area.x
+            .clone()
+            .all(|x| frame.pixels.get_pixel(x, y)[3] == 255)
+    })
+}
+
+/// For a verified system layer the foreground may be a 40-pixel strip.
+/// Use the same *composited* authorized canvas, without requesting any
+/// window contents. Retain all privacy masks and topmost occluders.
+pub(super) fn target_luma(frame: &Evidence) -> Option<(u32, u32, image::GrayImage)> {
+    if !frame.shell_full() || frame.shell == Some(super::shell_scene::Layer::Menu) {
+        return visible_luma(frame);
+    }
+    if !locator_mask_known(frame) {
+        return None;
+    }
+    let m = frame.view;
+    if !(2..=1280).contains(&m.image_width) || !(2..=1242).contains(&m.image_height) {
+        return None;
+    }
+    let (width, height) = frame.pixels.dimensions();
+    let mut luma = vec![255u8; width as usize * height as usize];
+    for (out, &[r, g, b, a]) in luma
+        .iter_mut()
+        .zip(frame.pixels.as_raw().as_chunks::<4>().0)
+    {
+        if a == 255 {
+            *out = ((54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b)) >> 8) as u8;
+        }
+    }
+    for w in frame
+        .windows
+        .iter()
+        .take_while(|w| !w.focused)
+        .chain(frame.windows.iter().filter(|w| w.observation_only))
+    {
+        let Some(area) = region(m, w) else {
+            continue;
+        };
+        for y in area.y {
+            let base = y as usize * width as usize;
+            luma[base + area.x.start as usize..base + area.x.end as usize].fill(255);
+        }
+    }
+    Some((0, 0, image::GrayImage::from_raw(width, height, luma)?))
+}
+
+/// Build a local, single-channel OCR crop from the already approved image.
+/// Discard every occluder and the outside of the focused window, even if
+/// another app's pixels were included in the user's full-desktop view.
+pub(super) fn visible_luma(frame: &Evidence) -> Option<(u32, u32, image::GrayImage)> {
+    let front = frame.visible_foreground()?;
+    let m = frame.view;
+    if !locator_mask_known(frame)
+        || m.width < 2
+        || m.height < 2
+        || frame.pixels.dimensions() != (m.image_width as u32, m.image_height as u32)
+        || !(2..=1280).contains(&m.image_width)
+        || !(2..=1242).contains(&m.image_height)
+    {
+        return None;
+    }
+    let area = inside_foreground(m, front)?;
+    let width = area.x.len();
+    let height = area.y.len();
+    if width < 32 || height < 24 {
+        return None;
+    }
+    let mut luma = vec![255u8; width * height];
+    for (row, y) in area.y.clone().enumerate() {
+        let begin = (y as usize * m.image_width as usize + area.x.start as usize) * 4;
+        let pixels = &frame.pixels.as_raw()[begin..begin + width * 4];
+        for (out, &[r, g, b, a]) in luma[row * width..(row + 1) * width]
+            .iter_mut()
+            .zip(pixels.as_chunks::<4>().0)
+        {
+            if a == 255 {
+                *out = ((54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b)) >> 8) as u8;
+            }
+        }
+    }
+    for window in frame.windows.iter().take_while(|w| !w.focused) {
+        let Some(cover) = region(m, window) else {
+            continue;
+        };
+        let left = area.x.start.max(cover.x.start);
+        let right = area.x.end.min(cover.x.end);
+        if left >= right {
+            continue;
+        }
+        for y in area.y.start.max(cover.y.start)..area.y.end.min(cover.y.end) {
+            let index = (y - area.y.start) as usize * width;
+            luma[index + (left - area.x.start) as usize..index + (right - area.x.start) as usize]
+                .fill(255);
+        }
+    }
+    Some((
+        area.x.start,
+        area.y.start,
+        image::GrayImage::from_raw(width as u32, height as u32, luma)?,
+    ))
 }
 
 // Compare just the stack over the area we're going to fill. An unrelated

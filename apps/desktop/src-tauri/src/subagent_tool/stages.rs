@@ -62,24 +62,17 @@ pub(super) async fn prepare_subagent_worker(
         .and_then(|task_id| runtime.restore_session_snapshot(db, task_id));
     let history_load_ms = instant_elapsed_ms(history_load_started);
     let context_build_started = Instant::now();
-    let (mut config, provider_config, native_runtime) =
-        resolve_subagent_route(runtime, db, &args.route)?;
-    // Workflow roles describe the work, not permission to switch models.
-    // Only an explicit route.model overrides the inherited account/model.
+    let assignment = runtime.worker_assignment(args);
+    let ResolvedWorker {
+        mut config,
+        provider: provider_config,
+        native: native_runtime,
+        external,
+        connection,
+        binding,
+    } = resolve_subagent_route(runtime, db, &args.route, assignment.map(|(_, pin)| pin))?;
     let model_route_fallback = false;
     let provider = if let Some(kind) = native_runtime.clone() {
-        let external = if matches!(&kind, crate::agent_runtime::AgentRuntimeKind::Acp(_)) {
-            let id = args.route.agent_config_id.as_deref().ok_or_else(|| {
-                CoreError::InvalidInput("ACP workers require a saved profile".into())
-            })?;
-            Some(crate::agent_runtime::ExternalAgentBinding {
-                profile_id: id.into(),
-                launch: db.external_agent_launch(id)?,
-                reasoning_effort: db.get_agent_config(id)?.reasoning_effort,
-            })
-        } else {
-            None
-        };
         crate::desktop_agent_session::DesktopAgentBackend::Runtime { kind, external }
     } else {
         crate::desktop_agent_session::DesktopAgentBackend::Nexa(
@@ -117,15 +110,13 @@ pub(super) async fn prepare_subagent_worker(
     config.catalog_limits_authoritative = Some(catalog_authoritative);
     // A worker may select a different model from the parent's image-capable
     // route. Keep exact inherited eligibility only while its identity matches.
-    let changed_route = args.route.agent_config_id.is_some()
+    let changed_route = connection.is_some()
         || native_runtime != runtime.parent_runtime
         || config.model != runtime.base_config.model
         || provider_config.provider_type != runtime.provider_config.provider_type
         || provider_config.base_url != runtime.provider_config.base_url;
     if changed_route || catalog_authoritative || preflight.native_images.is_some() {
-        let selected_image_support = args
-            .route
-            .agent_config_id
+        let selected_image_support = connection
             .as_ref()
             .and_then(|id| {
                 db.resolve_runtime_capability(
@@ -205,18 +196,6 @@ pub(super) async fn prepare_subagent_worker(
         .map(|kind| kind.provider())
         .unwrap_or_else(|| provider_catalog_key(effective_provider_type))
         .to_string();
-    // A worker ID alone cannot authorize replay to a different connection.
-    // Persist only the fingerprint; do not log credentials or endpoint URLs.
-    let route_fingerprint = blake3::hash(&serde_json::to_vec(&(
-        &provider_id,
-        &effective_model_id,
-        &provider_config.base_url,
-        &args.route.agent_config_id,
-    ))?)
-    .to_hex()
-    .to_string();
-    let previous_session = previous_session
-        .filter(|session| session.route_fingerprint.as_deref() == Some(route_fingerprint.as_str()));
     let catalog_limits = live_model.map(|model| model.limits.clone()).or_else(|| {
         effective_model
             .as_deref()
@@ -228,7 +207,7 @@ pub(super) async fn prepare_subagent_worker(
     }
     let mut delegation_limits = runtime.budget.limits().await;
     if runtime.base_config.delegation_limits_v2.is_none()
-        && (args.route.agent_config_id.is_some()
+        && (connection.is_some()
             || effective_model != runtime.base_config.model
             || provider_config.provider_type != runtime.provider_config.provider_type
             || provider_config.base_url != runtime.provider_config.base_url)
@@ -346,7 +325,10 @@ pub(super) async fn prepare_subagent_worker(
             .min((crate::agent_runtime::EXTERNAL_HISTORY_MAX_BYTES / 4) as u32)
             .max(1);
     }
-    let context_snapshot = if changed_route || is_judge {
+    // A handoff restricted to specific sources cannot carry an older parent
+    // transcript containing summaries from a wider set of sources.
+    let restricted_context = changed_route || args.source_ids.is_some();
+    let context_snapshot = if restricted_context || is_judge {
         // Do not load the parent transcript, including compacted private
         // context, just to discard it before dispatch.
         Arc::new(load_delegation_context_snapshot(
@@ -402,7 +384,7 @@ pub(super) async fn prepare_subagent_worker(
         role_profile,
     );
     effective_allowed_tools.retain(|name| can_delegate(name));
-    if changed_route {
+    if restricted_context {
         effective_allowed_tools.retain(|name| {
             !matches!(
                 name.as_str(),
@@ -543,6 +525,30 @@ pub(super) async fn prepare_subagent_worker(
         }
     };
     let applied_skill_refs = applied_skills(&enabled_skills);
+    // Reuse a task only within its original route and access scope. A
+    // narration can retain old file contents even after tools are removed.
+    // Never persist endpoint URLs, profile arguments or credentials here.
+    let route_fingerprint = blake3::hash(&serde_json::to_vec(&(
+        &provider_id,
+        &effective_model_id,
+        &provider_config.base_url,
+        connection
+            .as_ref()
+            .or(runtime.parent_connection_id.as_ref()),
+        &binding,
+        effective_source_scope.iter().collect::<BTreeSet<_>>(),
+        effective_allowed_tools.iter().collect::<BTreeSet<_>>(),
+        &runtime.allowed_skill_ids,
+        parent_registry.workspace(),
+        isolation,
+        &args.route.staged_files,
+        &args.route.owned_paths,
+        db.privacy_revision()?,
+    ))?)
+    .to_hex()
+    .to_string();
+    let previous_session = previous_session
+        .filter(|session| session.route_fingerprint.as_deref() == Some(route_fingerprint.as_str()));
     let skill_select_ms = instant_elapsed_ms(skill_select_started);
     let tool_registry_started = Instant::now();
     let tools =
@@ -654,6 +660,12 @@ pub(super) async fn prepare_subagent_worker(
     let effective_model_budgets = serde_json::json!({
         "provider": &provider_id,
         "model": config.model,
+        "assignment": assignment.map(|(job,_)| job),
+        "runtime": match native_runtime.as_ref() {
+            Some(crate::agent_runtime::AgentRuntimeKind::Acp(_)) => "acp",
+            Some(_) => "subscription",
+            None => "api",
+        },
         "reasoningEffort": config.reasoning_effort,
         "maxIterations": config.max_iterations,
         "runDeadlineMs": run_deadline_ms,

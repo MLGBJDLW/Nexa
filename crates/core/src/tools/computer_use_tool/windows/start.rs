@@ -73,7 +73,16 @@ fn classify(name: &str, family: &str) -> Option<&'static str> {
 }
 
 pub(in crate::tools::computer_use_tool) fn system_host(w: &WindowSnapshot) -> bool {
-    host_name(&w.app_name) && package(w.pid).is_some_and(|p| classify(&w.app_name, &p).is_some())
+    verified_surface(w).is_some()
+}
+
+pub(in crate::tools::computer_use_tool) fn verified_surface(
+    w: &WindowSnapshot,
+) -> Option<&'static str> {
+    if !host_name(&w.app_name) {
+        return None;
+    }
+    classify(&w.app_name, &package(w.pid)?)
 }
 
 pub(super) fn package(pid: u32) -> Option<String> {

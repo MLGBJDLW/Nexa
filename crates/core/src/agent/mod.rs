@@ -488,6 +488,11 @@ pub fn fast_minimum_reasoning(message: &str, use_model: bool, adaptive: bool) ->
     if !adaptive {
         return true;
     }
+    // Even a one-sentence lookup can require several page transitions,
+    // careful reading and a final mark. Keep the selected model's effort.
+    if crate::nexa_mode::screen_goal(message) {
+        return false;
+    }
     let text = message.trim().to_lowercase();
     let detailed = [
         "逐项核对",
@@ -528,6 +533,10 @@ pub fn fast_minimum_reasoning(message: &str, use_model: bool, adaptive: bool) ->
 
 #[test]
 fn fast_actor_effort_respects_explicit_choices_and_never_adds_a_model_request() {
+    let lookup = "查看我的套餐余量并标注";
+    assert!(!fast_minimum_reasoning(lookup, false, true));
+    assert!(fast_minimum_reasoning(lookup, false, false));
+    assert!(!fast_minimum_reasoning(lookup, true, false));
     assert!(fast_minimum_reasoning("再往下滚动", false, true));
     assert!(!fast_minimum_reasoning(
         "请逐项核对两个窗口里所有数据",

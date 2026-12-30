@@ -63,6 +63,7 @@ export function LocalStorageSection({ managedModelPaths, modelStorageSaving, dis
                   value={modelRootDraft}
                   onChange={(event) => setModelRootDraft(event.target.value)}
                   placeholder={managedModelPaths?.root ?? ''}
+                  disabled={modelStorageSaving || disabled}
                   aria-label={t('settings.localModelStorage')}
                   className="min-w-0 flex-1 font-mono text-xs"
                 />

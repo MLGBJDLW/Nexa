@@ -224,6 +224,9 @@ pub(super) fn command_from_plan(
         .stderr(Stdio::piped())
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8");
+    if super::worker::wsl_profile(launch).is_some() {
+        command.env("WSLENV", super::worker::wsl_environment(plan));
+    }
     Ok(command)
 }
 

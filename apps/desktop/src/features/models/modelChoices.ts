@@ -19,6 +19,7 @@ export interface ModelChoice {
     disabledMode?: 'between_tools' | 'effort';
     effortLevels: string[];
     defaultEffort?: string | null;
+    effortBudgetExclusive?: boolean;
     thinkingBudget?: { enabled?: boolean; minTokens?: number; maxTokens?: number; defaultTokens?: number } | null;
   } | null;
 }

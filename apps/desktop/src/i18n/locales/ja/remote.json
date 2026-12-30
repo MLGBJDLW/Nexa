@@ -1,4 +1,5 @@
 {
+  "mobileLocalControlBusy": "ペアリング済みのパソコンがこのスマートフォンを操作しています。端末上のタスクを開始する前にリモート操作を停止してください。",
   "localDrawing": "端末上で描画",
   "penTool": "ペン",
   "arrowTool": "矢印",

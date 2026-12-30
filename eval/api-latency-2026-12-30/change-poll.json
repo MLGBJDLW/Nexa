@@ -1,0 +1,503 @@
+{
+  "chromium": "145.0.7632.6",
+  "baseline": {
+    "samples": 24,
+    "totalMs": 13261,
+    "medianMs": 589,
+    "p90Ms": 1031,
+    "captures": 90,
+    "clicks": 24,
+    "positives": 22
+  },
+  "candidate": {
+    "samples": 24,
+    "totalMs": 11849,
+    "medianMs": 410.5,
+    "p90Ms": 914,
+    "captures": 72,
+    "clicks": 24,
+    "positives": 22
+  },
+  "rows": [
+    {
+      "arm": "baseline",
+      "delay": 0,
+      "floor": 0,
+      "elapsed": 114,
+      "captures": 2,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 0,
+      "floor": 0,
+      "elapsed": 95,
+      "captures": 1,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 80,
+      "floor": 0,
+      "elapsed": 214,
+      "captures": 2,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 80,
+      "floor": 0,
+      "elapsed": 281,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 160,
+      "floor": 0,
+      "elapsed": 267,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 160,
+      "floor": 0,
+      "elapsed": 241,
+      "captures": 2,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 240,
+      "floor": 0,
+      "elapsed": 396,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 240,
+      "floor": 0,
+      "elapsed": 592,
+      "captures": 4,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 320,
+      "floor": 0,
+      "elapsed": 607,
+      "captures": 4,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 320,
+      "floor": 0,
+      "elapsed": 410,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 500,
+      "floor": 0,
+      "elapsed": 664,
+      "captures": 4,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 500,
+      "floor": 0,
+      "elapsed": 615,
+      "captures": 4,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 800,
+      "floor": 0,
+      "elapsed": 906,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 800,
+      "floor": 0,
+      "elapsed": 891,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": null,
+      "floor": 0,
+      "elapsed": 1028,
+      "captures": 6,
+      "changed": false,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": null,
+      "floor": 0,
+      "elapsed": 1053,
+      "captures": 5,
+      "changed": false,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 0,
+      "floor": 240,
+      "elapsed": 325,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 0,
+      "floor": 240,
+      "elapsed": 286,
+      "captures": 1,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 200,
+      "floor": 240,
+      "elapsed": 270,
+      "captures": 1,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 200,
+      "floor": 240,
+      "elapsed": 318,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 420,
+      "floor": 240,
+      "elapsed": 595,
+      "captures": 4,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 420,
+      "floor": 240,
+      "elapsed": 476,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 800,
+      "floor": 240,
+      "elapsed": 910,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "baseline",
+      "delay": 800,
+      "floor": 240,
+      "elapsed": 892,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 0
+    },
+    {
+      "arm": "candidate",
+      "delay": 0,
+      "floor": 0,
+      "elapsed": 106,
+      "captures": 1,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 0,
+      "floor": 0,
+      "elapsed": 143,
+      "captures": 2,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 80,
+      "floor": 0,
+      "elapsed": 301,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 80,
+      "floor": 0,
+      "elapsed": 229,
+      "captures": 2,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 160,
+      "floor": 0,
+      "elapsed": 226,
+      "captures": 2,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 160,
+      "floor": 0,
+      "elapsed": 306,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 240,
+      "floor": 0,
+      "elapsed": 326,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 240,
+      "floor": 0,
+      "elapsed": 411,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 320,
+      "floor": 0,
+      "elapsed": 430,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 320,
+      "floor": 0,
+      "elapsed": 586,
+      "captures": 4,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 500,
+      "floor": 0,
+      "elapsed": 826,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 500,
+      "floor": 0,
+      "elapsed": 660,
+      "captures": 4,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 800,
+      "floor": 0,
+      "elapsed": 909,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 800,
+      "floor": 0,
+      "elapsed": 1044,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": null,
+      "floor": 0,
+      "elapsed": 1031,
+      "captures": 5,
+      "changed": false,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": null,
+      "floor": 0,
+      "elapsed": 1036,
+      "captures": 6,
+      "changed": false,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 0,
+      "floor": 240,
+      "elapsed": 290,
+      "captures": 1,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 0,
+      "floor": 240,
+      "elapsed": 312,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 200,
+      "floor": 240,
+      "elapsed": 320,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 200,
+      "floor": 240,
+      "elapsed": 281,
+      "captures": 1,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 420,
+      "floor": 240,
+      "elapsed": 476,
+      "captures": 3,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 420,
+      "floor": 240,
+      "elapsed": 612,
+      "captures": 4,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "baseline",
+      "delay": 800,
+      "floor": 240,
+      "elapsed": 889,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    },
+    {
+      "arm": "candidate",
+      "delay": 800,
+      "floor": 240,
+      "elapsed": 914,
+      "captures": 5,
+      "changed": true,
+      "clicks": 1,
+      "pass": 1
+    }
+  ]
+}

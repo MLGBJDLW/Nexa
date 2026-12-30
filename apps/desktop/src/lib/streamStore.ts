@@ -85,6 +85,7 @@ function nextAnimationFrame(callback: () => void): void {
 }
 
 class StreamStoreImpl {
+  private readonly _answerPaint = new WeakMap<InternalStreamState, { report: () => void; elapsedMs?: number }>();
   private readonly _privacyRevokedRuns = new Set<string>();
   private readonly _pendingRestores = new Map<string, symbol>();
   private _streams: Record<string, InternalStreamState> = {};
@@ -297,10 +298,11 @@ class StreamStoreImpl {
       clearToolPreparingTimers(existing);
     }
 
-    const state = createDefaultState();
+    const state = createDefaultState(conversationId);
     state.isStreaming = true;
     const startedAtMonotonicMs = launchStartedAt ?? globalThis.performance?.now() ?? Date.now();
     state._launchStartedAt = startedAtMonotonicMs;
+    this.armAnswerPaint(conversationId, state);
     state.turnTiming = {
       startedAtEpochMs: Date.now(),
       startedAtMonotonicMs,
@@ -326,9 +328,10 @@ class StreamStoreImpl {
     if (runWasClaimedByAnotherLaunch) {
       clearStreamWatchdog(state);
       clearToolPreparingTimers(state);
-      const replacement = createDefaultState();
+      const replacement = createDefaultState(conversationId);
       replacement.isStreaming = true;
       replacement._launchStartedAt = state._launchStartedAt;
+      this.armAnswerPaint(conversationId, replacement);
       replacement.turnTiming = state.turnTiming ? {
         ...state.turnTiming,
         firstEventAtEpochMs: null,
@@ -340,6 +343,7 @@ class StreamStoreImpl {
       state = replacement;
     }
     state.turnHandle = handle;
+    this.publishAnswerPaint(conversationId, state);
     if (state.taskRun && state.taskRun.id !== handle.runId) state.taskRun = null;
     if (handle.state && typeof handle.state === 'object' && handle.state.terminal !== 'paused') {
       this.settleTerminalIdentity(conversationId, state, handle.runId, handle.state.terminal);
@@ -435,6 +439,8 @@ class StreamStoreImpl {
   clearPreview(conversationId: string): void {
     const s = this._streams[conversationId];
     if (!s) return;
+    this._answerPaint.delete(s);
+    if (s.controlReply !== undefined) s.controlReply = null;
     s.streamText = '';
     s.streamRounds = [];
     s.traceEvents = [];
@@ -454,6 +460,7 @@ class StreamStoreImpl {
     this._pendingRestores.delete(conversationId);
     const s = this._streams[conversationId];
     if (!s) return;
+    this._answerPaint.delete(s);
     clearStreamWatchdog(s);
     clearToolPreparingTimers(s);
     applyTerminalProjection(s, {
@@ -868,6 +875,39 @@ class StreamStoreImpl {
     }, TOOL_PREPARING_DELAY_MS);
   }
 
+  /** Only a local launch can receive a reporter. Replaying history cannot. */
+  answerPaintReporter(conversationId: string): (() => void) | undefined {
+    const state = this._streams[conversationId];
+    return state && this._answerPaint.get(state)?.report;
+  }
+
+  private armAnswerPaint(conversationId: string, state: InternalStreamState): void {
+    if (state._launchStartedAt == null) return;
+    const started = state._launchStartedAt;
+    const report = () => {
+      const pending = this._answerPaint.get(state);
+      if (this._streams[conversationId] !== state || pending?.report !== report || state.error) return;
+      if (!state.streamText.trim() && !state.streamRounds.some(round => round.reply.trim())) return;
+      // A fast response can render before the launch handshake. Preserve its
+      // actual elapsed time until we have the authoritative run and turn IDs.
+      pending.elapsedMs ??= (globalThis.performance?.now() ?? Date.now()) - started;
+      this.publishAnswerPaint(conversationId, state);
+    };
+    this._answerPaint.set(state, { report });
+  }
+
+  private publishAnswerPaint(conversationId: string, state: InternalStreamState): void {
+    const pending = this._answerPaint.get(state);
+    const handle = state.turnHandle;
+    if (pending?.elapsedMs == null || !handle || handle.sessionId !== conversationId
+      || this._privacyRevokedRuns.has(handle.runId)
+      || (state._orderedRunId && state._orderedRunId !== handle.runId)) return;
+    this._answerPaint.delete(state);
+    void recordAgentFrontendPaint(
+      conversationId, handle.runId, handle.turnId, pending.elapsedMs, true,
+    ).catch(() => { /* Rendering stays independent of telemetry. */ });
+  }
+
   private scheduleFrontendFirstPaint(
     conversationId: string,
     state: InternalStreamState,
@@ -990,7 +1030,14 @@ class StreamStoreImpl {
     if (state.isStreaming) this.resetTimeout(conversationId);
 
     const hadOutput = state._frontendPaintScheduled || state._frontendPaintReported || stateHasVisibleGeneratedContent(state);
-    const hadAnswer = !!state.streamText;
+    const hadAnswer = /\S/.test(state.streamText);
+    if (runEvent.kind === 'streamReset' && this._answerPaint.has(state)) {
+      // Invalidate callbacks for discarded samples even before React unmounts.
+      this.armAnswerPaint(conversationId, state);
+    } else if (isResumableSuspension || runEvent.kind === 'error'
+      || (isTerminalEvent && (runEvent.status === 'cancelled' || runEvent.status === 'timed_out'))) {
+      this._answerPaint.delete(state);
+    }
     // The approval command only sends a decision. The resolved event arrives
     // after the host has persisted the project roots, including worker grants.
     if (runEvent.kind === 'approvalResolved' && typeof window !== 'undefined') {
@@ -1030,7 +1077,7 @@ class StreamStoreImpl {
       // Deliver the first visible sample and the answer after thinking
       // immediately. Subsequent tokens remain coalesced once per frame.
       || (!hadOutput && stateHasVisibleGeneratedContent(state))
-      || (!hadAnswer && !!state.streamText)
+      || (!hadAnswer && /\S/.test(state.streamText))
       || runEvent.kind === 'approvalRequested'
       || runEvent.kind === 'approvalResolved'
     ) {

@@ -310,6 +310,9 @@ pub(crate) fn prune(conn: &rusqlite::Connection) -> Result<(), CoreError> {
 pub(crate) struct Note {
     #[serde(default)]
     pub task: task::Checklist,
+    /// Binding only. No model answer, old image, click or input grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lookup: Option<task::LookupBinding>,
     /// Only an admitted continuation can share an earlier notebook.
     /// For a new or legacy task the owner is the current turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]

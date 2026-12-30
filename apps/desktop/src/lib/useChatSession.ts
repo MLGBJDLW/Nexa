@@ -14,9 +14,10 @@ import type {
   CustomOrchestrationOptions,
   MoaPresetId,
   MoaRoleModels,
+  WorkerRoutes,
   OrchestrationProfile,
 } from './api';
-import { readTurnArchitecture } from './agentChatRequest';
+import { invalidWorkerHistory, readTurnArchitecture } from './agentChatRequest';
 import { architectureForSend, conversationDraftKey, latestArchitectureArtifacts, promoteChatArchitecture, readChatArchitecture, saveChatArchitecture } from './chatOrchestrationPolicy';
 import { useSessionAgentStream, useRunningConversationIds } from './useAgentStream';
 import { streamStore } from './streamStore';
@@ -332,6 +333,7 @@ interface ChatSendOptionsBase {
   collaborationMode?: AgentCollaborationMode;
   moaPreset?: MoaPresetId;
   moaRoles?: MoaRoleModels;
+  workerRoutes?: WorkerRoutes;
   orchestrationProfile?: OrchestrationProfile;
   customOrchestration?: CustomOrchestrationOptions | null;
   visionTurnOverride?: import('../types/conversation').VisionTurnOverride | null;
@@ -1175,6 +1177,10 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
           }
           previous = prompt?.artifacts ?? null;
         }
+        if (continuing && invalidWorkerHistory(previous)) {
+          toast.error(t('chat.roleUnavailable'));
+          return false;
+        }
         const runtime = findProviderPreset(configForSend)?.runtime;
         const policy = readChatArchitecture(activeId, previous, continuing);
         options = { ...options, ...architectureForSend(runtime === 'acp' ? 'acp' : runtime ? 'subscription' : 'api', policy) };
@@ -1268,6 +1274,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
           collaborationMode: options?.collaborationMode,
           moaPreset: options?.moaPreset,
           moaRoles: options?.moaRoles,
+          workerRoutes: options?.workerRoutes,
           orchestrationProfile: options?.orchestrationProfile,
           customOrchestration: options?.customOrchestration,
           visionTurnOverride: options?.visionTurnOverride,
@@ -1433,6 +1440,12 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
 
     const targetMessage = view.messages[targetUserIdx];
     if (!targetMessage || targetMessage.conversationId !== activeId || !isTurnPrompt(targetMessage) || targetMessage.id.startsWith('duplex:')) return;
+    // A damaged assignment must fail before invalidating the old reply,
+    // deleting visual evidence or accidentally routing to a different worker.
+    if (invalidWorkerHistory(targetMessage.artifacts)) {
+      toast.error(t('chat.roleUnavailable'));
+      return;
+    }
 
     // Another device can edit or retry this same message ID. Its new turn
     // must never inherit a previous request's expanded prompt or permissions.
@@ -1517,6 +1530,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         collaborationMode: retryOptions.collaborationMode,
         moaPreset: retryOptions.moaPreset,
         moaRoles: retryOptions.moaRoles,
+        workerRoutes: retryOptions.workerRoutes,
         orchestrationProfile: retryOptions.orchestrationProfile,
         customOrchestration: retryOptions.customOrchestration,
         visionTurnOverride: retryOptions.visionTurnOverride,

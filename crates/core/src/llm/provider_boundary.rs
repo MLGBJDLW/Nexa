@@ -170,7 +170,7 @@ pub(super) fn is_meta_model_api_model(
         )
 }
 
-pub(super) fn is_openrouter_public_endpoint(
+pub(crate) fn is_openrouter_public_endpoint(
     provider: ProviderType,
     base_url: Option<&str>,
 ) -> bool {

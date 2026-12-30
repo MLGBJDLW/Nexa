@@ -1,4 +1,8 @@
 {
+  "voiceTools": "Outils vocaux",
+  "voiceToolsHint": "Autoriser les outils dans la discussion sélectionnée pour cet appel uniquement. Certains modèles nécessitent un accès à la transcription.",
+  "chooseToolsChat": "Choisir une discussion pour les outils",
+  "noTypedTurns": "Ce modèle n’accepte pas les messages écrits pendant les appels.",
   "recommendedVoiceModel": "Mise à niveau recommandée",
   "voiceSunset": "Arrêt le {date}",
   "typeMessage": "Écrire un message",
@@ -15,6 +19,8 @@
   "waterScene.moonpool": "Bassin au clair de lune",
   "standaloneVoice": "Session vocale indépendante",
   "workspaceId": "Identifiant de l’espace de travail",
+  "workspaceModelHint": "Pour utiliser {model}, saisissez l’identifiant de l’espace de travail Model Studio et sa clé API. Laissez l’identifiant vide pour utiliser le point de terminaison régional.",
+  "workspaceInvalid": "Vérifiez l’identifiant ou l’URL de l’espace de travail et la région sélectionnée.",
   "dedicatedKey": "Clé vocale dédiée",
   "localTools": "Outils locaux",
   "audioOnly": "Audio uniquement",

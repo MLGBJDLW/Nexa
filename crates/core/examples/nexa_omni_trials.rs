@@ -129,7 +129,7 @@ fn configured() -> Result<NativeLiveConfig, String> {
         protocol,
         base_url,
         api_key,
-        model: protocol.default_model().into(),
+        model: protocol.default_model_for_connection(Some(&base)).into(),
     })
 }
 

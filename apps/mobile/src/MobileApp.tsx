@@ -23,7 +23,7 @@ const ComputerChat = lazy(() => import('./ComputerChat'));
 const PhoneSettingsSheet = lazy(() => import('./PhoneSettingsSheet'));
 export interface PhoneConnection { id: string; name: string; provider: string; model: string; defaultSelection?: { model: string }; baseUrl: string | null; supportsDeepseekSearch?: boolean; supportsBailianSearch?: boolean; syncedWith?: string[] }
 export interface ConnectionSyncSummary { supported: boolean; checkedAt: string; connections: number; received: number; sent: number; conflicts: number; deviceOnly: number }
-export interface PhoneCapabilities { accessibility: boolean; accessibilityEnabled?: boolean; accessibilityStatus?: 'connected' | 'disconnected' | 'disabled'; notifications: boolean; taskNotifications?: boolean; restrictedSettingsMayApply?: boolean; batteryOptimized?: boolean; backgroundRestricted?: boolean; manufacturer?: string; androidVersion?: number; screenCapture?: boolean; assistantOverlay?: boolean; remoteControlHost?: string }
+export interface PhoneCapabilities { accessibility: boolean; accessibilityEnabled?: boolean; accessibilityStatus?: 'connected' | 'disconnected' | 'disabled'; notifications: boolean; taskNotifications?: boolean; restrictedSettingsMayApply?: boolean; batteryOptimized?: boolean; backgroundRestricted?: boolean; manufacturer?: string; androidVersion?: number; screenCapture?: boolean; screenLocked?: boolean; screenInteractive?: boolean; assistantOverlay?: boolean; remoteControlHost?: string }
 export type PhoneSettingsGroup = 'duplex' | 'computer' | 'permissions';
 export interface MobileState { computerUseMode?: 'standard' | 'fast'; experimentalCodeMode?: boolean; appearance?: AppearanceRegistry; version: string; settings: PhoneSettings | null; activeConnectionId?: string | null; connections?: PhoneConnection[]; connectionSync?: Record<string, ConnectionSyncSummary>; hosts: NativeHost[]; capabilities: PhoneCapabilities }
 
@@ -281,10 +281,12 @@ export function MobileApp() {
     fastControl: {enabled: !!host || state?.computerUseMode==='fast', open: controlTarget===target, local:target==='phone',
       label:host ? hostLabel(host) : targetLabel, accessible: !!state?.capabilities.accessibility,
       accessibilityEnabled: state?.capabilities.accessibilityEnabled,
+      screenLocked: state?.capabilities.screenLocked || state?.capabilities.screenInteractive === false,
+      remoteControlActive: !!state?.capabilities.remoteControlHost,
       screenCapture: state?.capabilities.screenCapture,
       destinations,
       taskNotifications: !!state?.capabilities.notifications && state.capabilities.taskNotifications !== false,
-      permissions: () => showSettings('permissions'),
+      permissions: () => showSettings(state?.capabilities.remoteControlHost ? 'computer' : 'permissions'),
       launch:()=>openControl(), close:()=>setControlTarget(undefined)} };
   const revoked = !!client && connection.phase === 'revoked';
   const activeChat = !!state && (target === 'phone' ? !!state.settings || setupSkipped : !!client && !revoked);

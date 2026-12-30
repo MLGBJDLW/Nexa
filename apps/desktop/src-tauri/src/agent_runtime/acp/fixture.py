@@ -51,10 +51,17 @@ if mode in ("auth_revoked", "auth_disconnected", "auth_pending"):
     auth_methods.insert(1, {"id":"replacement","name":"Another account"})
 if mode == "cursor_catalog":
     auth_methods = [{"id":"cursor_login","name":"Cursor"}]
+if mode.startswith("options_"):
+    config.append({"id":"depth","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"},{"value":"high"}]})
+    config.append({"id":"context","category":"model_config","type":"select","currentValue":"short","options":[{"value":"short"},{"value":"long"}]})
+    if mode == "options_empty":
+        config[0].update(currentValue="",options=[])
+    if mode == "options_login":
+        auth_methods = [{"id":"oauth","name":"Sign in"}]
 for line in sys.stdin:
     message = json.loads(line)
     method = message.get("method")
-    if mode in ("record", "record_system") and method:
+    if (mode in ("record", "record_system") or mode.startswith("options_")) and method:
         with open(sys.argv[2], "a", encoding="utf-8") as log:
             log.write(json.dumps(message, ensure_ascii=False) + "\n")
     if method == "initialize":
@@ -67,8 +74,32 @@ for line in sys.stdin:
         capabilities = {"promptCapabilities": {"image": False}}
         if mode == "record_system":
             capabilities["sessionCapabilities"] = {"systemPrompt": {}}
+        if mode.startswith("options_"):
+            capabilities["sessionCapabilities"] = {"options": {}}
         reply(message, {"protocolVersion": 9 if mode == "bad_version" else 1, "agentCapabilities": capabilities, "authMethods": auth_methods, "_meta":{"steering":{"supported": mode in ("steer_live", "steer_race")}}})
+    elif method == "session/options":
+        assert mode.startswith("options_")
+        assert list(message["params"]) == ["cwd"] and os.path.isabs(message["params"]["cwd"])
+        if mode == "options_login" and not authenticated:
+            emit({"id":message["id"], "error":{"code":-32000,"message":"Authentication required"}})
+        else:
+            reply(message, {"configOptions":config})
     elif method == "session/new":
+        if mode.startswith("options_"):
+            if mode == "options_probe":
+                emit({"id":message["id"], "error":{"code":-32000,"message":"Authentication required"}})
+                continue
+            for value in message["params"].get("configOptions", []):
+                assert set(value) == {"configId","type","value"} and value["type"] == "id"
+                if mode == "options_ignore":
+                    continue
+                entry = next(o for o in config if o["id"] == value["configId"])
+                assert any(option["value"] == value["value"] for option in entry["options"])
+                entry["currentValue"] = value["value"]
+                if entry["id"] == "model-id":
+                    config[1].update(currentValue="medium",options=[{"value":"medium"},{"value":"deep"}])
+            reply(message, {"sessionId":session,"configOptions":config})
+            continue
         if mode != "record_system":
             assert "systemPrompt" not in message["params"]
         if mode == "host_question":
@@ -99,6 +130,11 @@ for line in sys.stdin:
         reply(message, {"models":[{"value":config[0]["options"][1]["value"],"configOptions":[{"id":"effort","type":"select","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]}]})
     elif method == "authenticate":
         selected = message["params"]["methodId"]
+        if mode == "options_login":
+            assert selected == "oauth"
+            authenticated = True
+            reply(message, {})
+            continue
         if mode == "auth_pending":
             with open(sys.argv[2], "a", encoding="utf-8") as log:
                 log.write(selected + "\n")
@@ -116,7 +152,7 @@ for line in sys.stdin:
         assert mode == "legacy" and message["params"]["modelId"] == "vendor/模型"
         reply(message, {})
     elif method == "session/set_config_option":
-        if mode in ("opaque_effort", "opaque_record", "readable_low", "opaque_low"):
+        if mode in ("opaque_effort", "opaque_record", "readable_low", "opaque_low") or mode.startswith("options_"):
             option = next(option for option in config if option["id"] == message["params"]["configId"])
             value = message["params"]["value"]
             assert any(choice["value"] == value for choice in option["options"])

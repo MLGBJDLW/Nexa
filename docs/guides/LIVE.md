@@ -53,14 +53,37 @@ On the desktop, go to **Settings → Providers → Duplex voice models**. Choose
 connection and model. Under **Voice**, select a supported voice or keep the
 provider default. Models with custom voices also accept a provider voice ID.
 Save the selection to use it on the next call. **Dedicated voice key**
-stores an encrypted credential for voice independently of the text agent. For
-Qwen, choose the region or enter the HTTPS compatible-mode URL from the
-official workspace. **Test Connection** performs the provider handshake with
+stores an encrypted credential for voice independently of the text agent.
+**Test Connection** performs the provider handshake with
 the selected model and tool schema. It sends no recorded audio or video. A
 paired phone uses connections stored on the desktop. Local Android chat uses
 connections stored on the phone. Removing or losing a dedicated voice key
 requires a new selection before calling. Ordinary chat accounts can match
 another compatible route when the old chat connection disappears.
+
+### OpenRouter voice conversations
+
+In **Settings → Providers → Duplex voice models**, choose **OpenRouter
+Realtime**, select an existing OpenRouter API account, then choose the model
+and save. The current reviewed catalog includes 18 conversational models.
+An individual account may have fewer usable routes. A saved OpenRouter
+selection stays tied to that account. A different account requires a new
+choice.
+
+Start an ordinary call with the microphone button. To let a supported model
+use chat tools, open the wrench and enable **Voice tools** before this call.
+In Live, select the chat as well. Changing the account, model or chat resets
+the opt-in. Voice tools can require a separate caller transcription capability
+and may incur additional charges. A successful audio call does not establish
+permission for transcription, screen sharing or computer control.
+
+The [OpenRouter Realtime service](https://openrouter.ai/docs/guides/overview/multimodal/realtime)
+uses a dedicated WebSocket API. Its catalog includes transcription-only and
+speech-only models. Choose those capabilities in their own settings. Only
+models with compatible frame input can receive screen images. Some voice
+models do not accept typed messages. An upstream policy rejection can leave
+ordinary voice available while preventing the requested tool session. Nexa
+does not switch accounts or weaken the required transcription checks.
 
 The desktop and Android settings use the same [duplex catalog](../../shared/duplex-provider-presets.json).
 Choose **Grok Voice** or **StepAudio Realtime** for an audio-only call.
@@ -71,6 +94,16 @@ The upgrade suggestion changes the form until you save it. Existing
 model choices remain available while the host advertises them.
 See the [provider review](../development/R7_DUPLEX_MODELS.zh-CN.md) for
 model IDs, visual input, tools and retirement notices.
+
+For **Qwen Omni Realtime**, select **Dedicated voice key**, choose Beijing or
+Singapore and enter the corresponding Model Studio workspace ID and API key.
+The ID field also accepts the matching API host or HTTPS compatible-mode URL.
+Select **Add**, then **Test Connection** and **Save**. New workspace connections
+default to `qwen3.8-omni-flash-realtime`. Leaving the ID blank uses a regional
+endpoint with 3.5. A saved model stays selected until you change it.
+Omni uses its built-in transcription model even if you use a different ASR
+for dictation. [Workspace requirements](https://help.aliyun.com/zh/model-studio/omni-realtime-websocket-access)
+and [client events](https://help.aliyun.com/zh/model-studio/client-events).
 
 For **Qwen Audio 3.1 Live**, choose Beijing or Singapore, enter your Alibaba
 Model Studio workspace ID and use an API key from that workspace. Select

@@ -1053,6 +1053,30 @@ class PhoneControlInstrumentedTest {
         assertTrue(summary(opened), opened.optBoolean("verified"))
         assertEquals(pkg, opened.getString("packageName"))
         assertEquals("package_intent", opened.getString("inputMethod"))
+        val reused = call(request)
+        assertEquals(summary(reused), "already_foreground", reused.optString("inputMethod"))
+        assertFalse(reused.getBoolean("actionPerformed"))
+        assertTrue(reused.getBoolean("verified"))
+        assertEquals(pkg, reused.getString("packageName"))
+        assertNotEquals(opened.getString("observationId"), reused.getString("observationId"))
+    }
+
+    @Test fun translatedLauncherLabelIsSearchableWithoutExposingLaunchAuthorityToOtherClients() {
+        val name = "设置"
+        val search = JSONObject().put("action","list_apps").put("query", name)
+        val publicList = call(search)
+        val apps = publicList.getJSONArray("apps")
+        assertTrue(publicList.toString(), (0 until apps.length()).any {
+            apps.getJSONObject(it).getString("packageName") == "com.android.settings"
+        })
+        assertFalse(publicList.toString().contains("launcherActivity"))
+        val matches = call(search.put("nexaLocalInventory", true).put("nexaLauncherName",name)).getJSONArray("apps")
+        val entry = (0 until matches.length()).map { matches.getJSONObject(it) }.single { it.has("launcherActivity") }
+        assertEquals("com.android.settings", entry.getString("packageName"))
+        val result = call(JSONObject().put("action","open_app").put("packageName",entry.getString("packageName"))
+            .put("nexaLauncherActivity",entry.getString("launcherActivity")).put("nexaLauncherName",name).put("nexaFastFeedback",true))
+        assertTrue(summary(result),result.optBoolean("verified"))
+        assertEquals("com.android.settings",result.optString("packageName"))
     }
 
     @Test fun interruptCancelsPendingCaptureAndReleasesTheNextRequest() {

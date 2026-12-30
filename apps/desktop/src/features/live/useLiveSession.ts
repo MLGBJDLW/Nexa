@@ -1,4 +1,4 @@
-import { liveModelInfo } from './duplexPreference';
+import { liveModelInfo, supportsLiveText } from './duplexPreference';
 import { captureVideoFrame, liveFrameSender } from './captureVideoFrame';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
@@ -296,7 +296,8 @@ export function useLiveSession(
   }, [transport]);
   const interruptPlayback = useCallback((id: string) => {
     const positions = playback.current?.interrupt() ?? [];
-    if (playbackProtocol.current === 'openAiRealtime' || playbackProtocol.current === 'grokVoice' || continuousPlayback.current) void reportPlayback(id, positions);
+    if (playbackProtocol.current === 'openAiRealtime' || playbackProtocol.current === 'openRouterRealtime'
+        || playbackProtocol.current === 'grokVoice' || continuousPlayback.current) void reportPlayback(id, positions);
   }, [reportPlayback]);
   const refresh = useCallback(async (id: string) => {
     if (refreshing.current) return;
@@ -615,7 +616,7 @@ export function useLiveSession(
       }
     }
   }, [transport, fail, stop, stopSession, syncMicrophone, t, trackRecording]);
-  const acceptsText = inputGeneration === generation.current && !!transport.text && snapshot?.textInput === true
+  const acceptsText = inputGeneration === generation.current && !!transport.text && !!snapshot && supportsLiveText(snapshot)
     && snapshot.id === active.current && connected.current && !reconnecting
     && (snapshot.phase === 'listening' || snapshot.phase === 'analyzing');
   const submitText = useCallback(async (text: string) => {

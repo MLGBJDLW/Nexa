@@ -303,6 +303,16 @@ export function resolveProviderModelCatalog(snapshot: ProviderModelCatalogSnapsh
         serviceTiers: observation.capabilities?.serviceTiers ?? bundledTiers,
         serviceTiersUntil: current?.capabilities?.serviceTiersUntil ?? observation.capabilities?.serviceTiersUntil } }
       : observation;
+    // A cached discovery result can predate the mutually exclusive controls.
+    // Preserve account availability but do not let a stale flag re-enable
+    // saving an effort level and the numeric editor default together.
+    const observedReasoning = model.capabilities?.reasoning;
+    if (current?.capabilities?.reasoning?.effortBudgetExclusive && observedReasoning
+      && !observedReasoning.effortBudgetExclusive) {
+      const reasoning = { ...observedReasoning, effortBudgetExclusive: true };
+      model = { ...model, capabilities: { ...model.capabilities, reasoning },
+        descriptor: { ...model.descriptor, capabilities: { ...model.descriptor.capabilities, reasoning } } };
+    }
     // A previously persisted OpenRouter snapshot can still have the bare upstream name.
     if (preset?.id === 'openrouter' && id === 'upstage/solar-pro-4-contributor' && current) {
       model = {

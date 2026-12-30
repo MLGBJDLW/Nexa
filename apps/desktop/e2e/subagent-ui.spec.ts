@@ -441,6 +441,8 @@ test.beforeEach(async ({ page }) => {
             effectiveModelBudgets: {
               provider: 'custom',
               model: 'private-model',
+              runtime: 'api',
+              assignment: 'review',
               reasoningEffort: 'high',
               maxIterations: 24,
               contextCapacity: null,
@@ -720,6 +722,7 @@ test('projects resolved context budgets and preflight into the subagent card', a
   await expect(budgets).toContainText('provider managed');
   await expect(budgets).toContainText('24,000');
   const route = chatLog.getByTestId('subagent-runtime-route');
+  await expect(chatLog.getByTestId('worker-assignment')).toHaveText('Review & verification');
   await expect(route).toContainText('Runtime provider: observed-provider');
   await expect(route).toContainText('Effective model: observed-model');
   await expect(route).toContainText('Reasoning Effort: high');

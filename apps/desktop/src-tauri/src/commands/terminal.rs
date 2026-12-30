@@ -226,6 +226,7 @@ pub fn terminal_start_session_cmd(
             command,
             cwd,
             size,
+            login: None,
             shell_label,
             shell_kind: profile.kind,
             bootstrap,
@@ -238,6 +239,7 @@ pub fn terminal_start_session_cmd(
 
 struct TerminalProcess {
     command: CommandBuilder,
+    login: Option<nexa_core::external_agent::AcpSignIn>,
     cwd: PathBuf,
     size: PtySize,
     shell_label: String,
@@ -256,6 +258,7 @@ pub(crate) fn start_external_login(
     plan: nexa_core::external_agent::launch::LaunchPlan,
     cwd: String,
     label: String,
+    login: nexa_core::external_agent::AcpSignIn,
 ) -> Result<TerminalSessionInfo, String> {
     if cfg!(windows)
         && plan
@@ -278,6 +281,7 @@ pub(crate) fn start_external_login(
         state,
         TerminalProcess {
             command,
+            login: Some(login),
             cwd: PathBuf::from(cwd),
             shell_label: label,
             shell_kind: "external-agent".into(),
@@ -303,6 +307,7 @@ fn start_terminal_process(
     state.ensure_running()?;
     let TerminalProcess {
         mut command,
+        login,
         cwd,
         size,
         shell_label,
@@ -345,6 +350,11 @@ fn start_terminal_process(
             child: Some(child),
             wsl: wsl.clone(),
         };
+        // Once the native login CLI owns the PTY it can update shared
+        // credentials independently. Fence reuse until the waiter exits.
+        if let Some(login) = &login {
+            login.rotate().map_err(|error| error.to_string())?;
+        }
         let killer =
             killer.map_err(|err| format!("failed to retain terminal process handle: {err}"))?;
         let session_id = Uuid::new_v4().to_string();
@@ -386,6 +396,7 @@ fn start_terminal_process(
             state.active_by_conversation.clone(),
             session_id.clone(),
             pending,
+            login,
         )?;
         // Publish both mappings together, after the workers have started.
         // An immediately exiting child waits for this lock before removal.
@@ -1120,6 +1131,7 @@ fn spawn_terminal_waiter(
     active_by_conversation: Arc<Mutex<HashMap<String, String>>>,
     session_id: String,
     mut pending: PendingTerminalChild,
+    login: Option<nexa_core::external_agent::AcpSignIn>,
 ) -> Result<std::sync::mpsc::SyncSender<()>, String> {
     let (registered, accepted) = std::sync::mpsc::sync_channel(1);
     thread::Builder::new()
@@ -1131,6 +1143,7 @@ fn spawn_terminal_waiter(
             }
             let mut child = pending.child.take().expect("terminal child");
             let result = child.wait();
+            drop(login);
             let cleanup_error = pending
                 .wsl
                 .as_ref()

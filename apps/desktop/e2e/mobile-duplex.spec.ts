@@ -6,6 +6,30 @@ import { waterColor } from './duplex-water';
 test.use({hasTouch:true, launchOptions:{args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']}});
 
 test.describe('Android duplex composer', () => {
+  test('OpenRouter mobile voice tools apply to one call only', async ({ page, context }) => {
+    await context.grantPermissions(['microphone']);
+    await page.setViewportSize({width:320,height:720});
+    await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&target=phone&router');
+    const slot = page.getByTestId('mobile-composer-primary');
+    const trigger = slot.getByRole('button',{name:'Voice tools',exact:true});
+    const call = slot.getByTestId('composer-voice-action');
+    const starts = () => page.evaluate(() => (window as any).phoneDuplex.actions
+      .filter((item:any)=>item.method==='live.start').map((item:any)=>item.input.chatTools));
+    await expect(trigger).toHaveAttribute('aria-pressed','false');
+    expect(await call.evaluate(el=>el.getBoundingClientRect().right)).toBeLessThanOrEqual(320);
+    for (const useTools of [false,true]) {
+      if (useTools) {
+        await trigger.tap();
+        await page.getByRole('switch',{name:'Voice tools'}).tap();
+        await page.keyboard.press('Escape');
+        await expect(trigger).toHaveAttribute('aria-pressed','true');
+      }
+      await call.tap();
+      await expect.poll(starts).toEqual(useTools ? [false,true] : [false]);
+      await page.getByRole('dialog',{name:'Voice conversation'}).getByRole('button',{name:'End voice chat'}).tap();
+      await expect(trigger).toHaveAttribute('aria-pressed','false');
+    }
+  });
   test('standalone retry carries stricter live tool and Plan choices to native admission', async ({page}) => {
     await page.setViewportSize({width:390,height:844});
     await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&target=phone');

@@ -15,6 +15,8 @@ mod tests;
 mod transport;
 mod worker;
 pub(crate) use worker::available as worker_sandbox_available;
+#[cfg(windows)]
+pub(crate) use worker::check_wsl_worker;
 mod usage;
 pub(crate) use usage::{read_account_usage, AccountUsageSnapshot};
 
@@ -61,6 +63,37 @@ pub(crate) async fn probe(
     auth::catalog(&mut wire, &launch, model, &servers, initialized).await
 }
 
+/// A picker read cannot mint a verified account record. Explicit connection
+/// checks and sign-in continue through probe and authenticated session setup.
+pub(crate) async fn list_models(
+    provider: &str,
+    launch: &ExternalAgentLaunch,
+    db: &nexa_core::db::Database,
+    model: Option<&str>,
+) -> Result<Vec<catalog::Model>> {
+    let preset = preset(provider).ok_or_else(|| error("Unknown external agent"))?;
+    let launch = launch.resolve(db, None, None)?;
+    nexa_core::external_agent::credentials::validate_launch_credentials(&preset, &launch)?;
+    let mut wire = Wire::prepare(&preset, &launch, adapter_cache_root(db).as_deref()).await?;
+    let initialized = Session::initialize(&mut wire).await?;
+    if let Some(models) = auth::picker_snapshot(&mut wire, &launch, model, &initialized).await? {
+        return Ok(models);
+    }
+    // Legacy adapters, or a profile with an explicit provider change whose
+    // dependent options cannot be requested through the v1 snapshot RPC.
+    let servers = mcp::selected(db, &launch.mcp_server_ids)?;
+    let catalog = auth::catalog(&mut wire, &launch, model, &servers, initialized).await?;
+    if catalog.requires_authentication {
+        return Err(error(
+            "Sign in to this external agent from Settings, then refresh the model list.",
+        ));
+    }
+    if let Some(cause) = catalog.setup_error {
+        return Err(error(cause));
+    }
+    Ok(catalog.models)
+}
+
 fn adapter_cache_root(db: &nexa_core::db::Database) -> Option<std::path::PathBuf> {
     db.db_path()
         .and_then(std::path::Path::parent)
@@ -95,6 +128,21 @@ pub(crate) struct Catalog {
     pub setup_error: Option<String>,
 }
 
+fn check_worker_revision(
+    db: &nexa_core::db::Database,
+    binding: &super::ExternalAgentBinding,
+) -> Result<()> {
+    if let Some(expected) = &binding.worker_revision {
+        let (_, current) = db.external_agent_launch_snapshot(&binding.profile_id)?;
+        if &current != expected {
+            return Err(error(
+                "The ACP worker profile or sign-in changed. Re-select the worker.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) -> Result<Message> {
     let privacy_lease = request.db.privacy_lease(&request.cancellation)?;
     if request.cancellation.is_cancelled() {
@@ -110,6 +158,8 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
         .external
         .as_mut()
         .ok_or_else(|| error("Select an external-agent profile before starting a turn"))?;
+    let login_revision = request.db.acp_login_revision(provider)?;
+    check_worker_revision(&request.db, binding)?;
     if is_worker
         && request
             .db
@@ -179,8 +229,17 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
         Some(host_tools::Bridge::start(definitions, request.cancellation.clone()).await?)
     };
     if let Some(bridge) = &mut bridge {
-        servers.push(if is_worker {
-            bridge.isolated_server().await?
+        let wsl = worker::wsl_profile(&binding.launch);
+        servers.push(if is_worker || wsl.is_some() {
+            let mut server = bridge
+                .isolated_server(wsl.and_then(|p| p.distribution))
+                .await?;
+            if !is_worker {
+                // A Linux peer cannot execute the host's Windows MCP shim.
+                // The relay supplies a distro-local stdio client as well.
+                server.transport = "stdio".into();
+            }
+            server
         } else {
             bridge.server()?
         });
@@ -200,6 +259,7 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
         Some(
             blake3::hash(&serde_json::to_vec(&(
                 provider,
+                &login_revision,
                 nexa_core::external_agent::registry::launch_identity(&preset),
                 &binding.profile_id,
                 &binding.launch,
@@ -242,6 +302,14 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
             }
         })
         .await?;
+    // A queued worker or an idle connection may have crossed an account
+    // change during startup. Recheck before releasing the host prompt.
+    if db.acp_login_revision(provider)? != login_revision {
+        return Err(error(
+            "The ACP sign-in changed while connecting. Start the turn again.",
+        ));
+    }
+    check_worker_revision(&db, &binding)?;
     let tools = request.host_tools(connection.session.images, request.cancellation.clone())?;
     if let Some(bridge) = &bridge {
         bridge.activate(tools.clone());
@@ -253,7 +321,10 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     privacy_lease.ensure_current()?;
     // A changed/rewound transcript, model/effort, profile or workspace never reuses
     // hidden upstream state. Only a completed, persisted turn is cached.
-    if let Some(key) = pool_key {
+    if let Some(key) = pool_key.filter(|_| {
+        db.acp_login_revision(provider)
+            .is_ok_and(|current| current == login_revision)
+    }) {
         if let Ok(history) = db.conversation_replay_fingerprint(&conversation, None) {
             connection.history = history;
             pool::put(key, connection);
@@ -281,17 +352,21 @@ async fn connect(
     };
     let mut wire = prepare().await?;
     stage(&request.events, "connecting").await?;
-    let session_cwd = if is_worker {
-        worker::session_cwd(&launch.working_directory)?
-    } else {
-        launch.working_directory.clone()
-    };
+    let session_cwd = worker::protocol_cwd(launch)?;
     let open = async |wire: &mut Wire| {
-        Session::connect_with_mcp(
+        Session::connect_for_turn(
             wire,
             &session_cwd,
             servers,
             launch.authentication_method.as_deref(),
+            Some(catalog::Setup {
+                launch,
+                model: request.config.model.as_deref(),
+                effort: request
+                    .external
+                    .as_ref()
+                    .and_then(|binding| binding.reasoning_effort.as_deref()),
+            }),
         )
         .await
     };
@@ -307,6 +382,11 @@ async fn connect(
         wire = prepare().await?;
         wire.parameterized_models = false;
         session = open(&mut wire).await?;
+    }
+    // ACP sees the guest path. Host file and terminal services still
+    // resolve against the validated native workspace on this machine.
+    if !is_worker {
+        session.cwd.clone_from(&launch.working_directory);
     }
     Ok(pool::Connected {
         wire,

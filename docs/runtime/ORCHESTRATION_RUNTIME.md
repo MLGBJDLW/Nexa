@@ -134,16 +134,45 @@ Provider reasoning effort remains a third, independent axis. `Code Ultra` and
 `Research Ultra` are Nexa orchestration profiles; they must never be sent to a
 provider as invented reasoning-effort values.
 
-High-cost behavior is explicit and per conversation. The composer shows when
-MoA or a non-balanced profile is active, explains the added calls and token
-cost, and preserves an off/balanced path.
+The composer exposes one orchestration selector per conversation. Each
+review preset sets its matching execution profile in the same update.
+Advanced settings can override that profile. Single model clears the
+reviewers and resets the paired profile to Balanced. Saved teams and retried
+turns retain their explicit settings. The host keeps the two wire fields for
+compatibility with historical requests.
+
+### Worker assignments
+
+The optional `workerRoutes` field travels on the typed launch beside
+`moaRoles`. A worker assignment does not enable Nexus, select the actor,
+turn a reviewer into an executor or increase tool access. A retry reads
+the original host-projected assignments. A queued worker rechecks the
+connection and model before creating its provider. The host also checks
+the ACP profile revision at execution. Credential material remains in
+the host store. See [assignment validation](../../apps/desktop/src-tauri/src/subagent_tool/assignments.rs).
+
+The structured roles researcher and planner use the research override,
+critic and verifier use the review override. Without a role ID, the fast
+and independentReviewer workflow classes serve the same purposes. An
+unspecified override falls back to general, then to the parent route.
+The adjudicator keeps its own host policy. No free-form worker title can
+change an account. Native ACP choices require both a verified profile
+and an isolated runtime.
+
+Nexus and Ultra compile a source-aware initial wave when the task warrants
+parallel work. A researcher gathers evidence and a critic tests an
+alternative explanation. Their read-only recommendations are intersected
+with the actual batch schema. Explicit model attempts to widen access still
+fail preflight. The admission limit, cancellation, dependency checks and
+verification receipts stay authoritative. A user's explicit opt-out
+suppresses the host's worker tools for the current task.
 
 ## Authority and projection map
 
 ```mermaid
 flowchart LR
   subgraph UI[Frontend projections]
-    Composer[Composer: Nexus / MoA / profile]
+    Composer[Composer orchestration preset and Nexus]
     WorkerCard[Worker card: route, capacity authority, live state, budget-after]
     Workbench[Workbench: schedule, approval, run-now outcome]
   end

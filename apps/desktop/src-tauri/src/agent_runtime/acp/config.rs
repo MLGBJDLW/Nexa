@@ -144,6 +144,73 @@ pub(super) fn is_thought(option: &ConfigOption) -> bool {
                 "reasoning_effort" | "effort" | "thought_level"
             ))
 }
+
+pub(super) fn model_scoped(option: &ConfigOption) -> bool {
+    is_thought(option) || option.category.as_deref() == Some("model_config")
+}
+
+/// Changing a provider or mode can replace the complete model catalog.
+/// Apply dependent settings only after the actual session confirms it.
+pub(super) fn needs_session(options: &[ConfigOption], launch: &ExternalAgentLaunch) -> bool {
+    options.iter().any(|option| {
+        !is_model(option)
+            && !model_scoped(option)
+            && launch.config_options.get(&option.id).is_some_and(|value| {
+                *value != option.current_value
+                    && option.options.iter().any(|choice| choice.value == *value)
+            })
+    })
+}
+
+pub(super) fn initial_values(
+    options: &[ConfigOption],
+    setup: super::catalog::Setup<'_>,
+) -> Vec<Value> {
+    let changing_provider = needs_session(options, setup.launch);
+    let model = options.iter().find(|o| is_model(o));
+    let thought = options.iter().find(|o| is_thought(o));
+    let current = model
+        .map(|option| option.current_value.as_str())
+        .unwrap_or(super::catalog::DEFAULT_MODEL);
+    let same_model = !changing_provider && setup.model.is_none_or(|selected| selected == current);
+    let saved_matches = setup
+        .launch
+        .config_options_model
+        .as_deref()
+        .is_none_or(|saved| saved == current);
+    // Initial values are ordered by the agent, never by BTreeMap keys.
+    options
+        .iter()
+        .filter_map(|option| {
+            if option.id == LEGACY_MODE {
+                return None;
+            }
+            let value = if is_model(option) {
+                if changing_provider || model?.id != option.id {
+                    return None;
+                }
+                setup
+                    .model
+                    .filter(|id| *id != super::catalog::DEFAULT_MODEL)?
+            } else if is_thought(option) {
+                if !same_model || thought?.id != option.id {
+                    return None;
+                }
+                // The agent may normalize a default reasoning level, so defer
+                // that choice to the existing post-setup configuration path.
+                setup.effort.filter(|level| *level != "default")?
+            } else {
+                if model_scoped(option) && !(same_model && saved_matches) {
+                    return None;
+                }
+                setup.launch.config_options.get(&option.id)?.as_str()
+            };
+            (value != option.current_value
+                && option.options.iter().any(|choice| choice.value == value))
+            .then(|| serde_json::json!({"configId":option.id,"type":"id","value":value}))
+        })
+        .collect()
+}
 pub(super) fn models(options: &[ConfigOption]) -> Option<(String, String, Vec<Model>)> {
     let option = options.iter().find(|option| is_model(option))?;
     let mut seen = std::collections::HashSet::new();

@@ -60,6 +60,9 @@ impl NativeLiveProtocol {
     pub(super) fn apply_voice(self, model: &str, packet: &mut Value, voice: Option<&str>) {
         let Some(voice) = voice else { return };
         match self {
+            Self::OpenRouterRealtime => {
+                packet["session"]["audio"]["output"]["voice"] = json!(voice)
+            }
             Self::OpenAiRealtime => {
                 packet["session"]["audio"]["output"]["voice"] = if voice.starts_with("voice_") {
                     json!({"id":voice})

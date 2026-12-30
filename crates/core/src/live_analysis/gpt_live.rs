@@ -39,6 +39,11 @@ fn start_packet(config: &NativeLiveConfig, instructions: &str, voice: Option<&st
             "delegation":{"type":"client"}
         }
     });
+    if config.protocol == super::NativeLiveProtocol::OpenRouterRealtime {
+        // The relay pins the upstream model in its URL. The OpenRouter slug
+        // is not an OpenAI model id and must not override that selection.
+        packet["session"].as_object_mut().unwrap().remove("model");
+    }
     config
         .protocol
         .apply_voice(&config.model, &mut packet, voice);
@@ -144,8 +149,11 @@ pub(super) async fn run(
                             }
                         }
                     }
-                    "session.delegation.created" if ready && !closing && value.pointer("/delegation/target").and_then(Value::as_str) == Some("client") => {
-                        if let Some(id) = value.pointer("/delegation/id").and_then(Value::as_str) {
+                    "session.delegation.created" if ready && !closing && (value.pointer("/delegation/target").and_then(Value::as_str) == Some("client")
+                        || config.protocol == super::NativeLiveProtocol::OpenRouterRealtime && value.pointer("/delegation/target").is_none()) => {
+                        if let Some(id) = value.pointer("/delegation/id").and_then(Value::as_str).or_else(|| {
+                            (config.protocol == super::NativeLiveProtocol::OpenRouterRealtime).then(||value["id"].as_str()).flatten()
+                        }) {
                             if delegations.has_seen(id) { continue; }
                             let after_request = value["offset_ms"].as_u64().zip(last_user_end_ms)
                                 .is_some_and(|(offset, end)| end > offset);
@@ -172,7 +180,11 @@ pub(super) async fn run(
                                 Err("No matching user transcript reached the chat agent. Ask the caller to repeat the request.".into())
                             };
                             if let Err(error) = outcome {
-                                send(&mut socket, json!({"type":"session.instructions.append","delegation_id":id,"content":error})).await?;
+                                if config.protocol == super::NativeLiveProtocol::OpenRouterRealtime {
+                                    send_result(&mut socket, id, &error).await?;
+                                } else {
+                                    send(&mut socket, json!({"type":"session.instructions.append","delegation_id":id,"content":error})).await?;
+                                }
                             }
                         }
                     }

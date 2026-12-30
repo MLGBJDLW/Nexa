@@ -941,6 +941,13 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// The sole visible, readable tab of this conversation and the expected
+    /// generation of its read lease. Never activate or create a tab here.
+    /// Adapters without a current-tab binding require explicit selection.
+    fn active_browser_tab(&self, _conversation_id: &str) -> Option<(String, String, u64)> {
+        None
+    }
+
     /// Host-owned identity, distinct from the model-facing function alias.
     fn canonical_identity(&self) -> Option<crate::mcp::McpToolIdentity> {
         None
@@ -1864,6 +1871,33 @@ impl ToolRegistry {
             .clone()
             .or_else(|| self.file_change_owner.clone());
         let file_changes = crate::turn_file_changes::FileChangeScope::from_context(&scope_context);
+        // An approval can outlive the page it described. Recheck the host
+        // binding immediately before reading and before releasing any pixels.
+        let browser_read = unified_control::HOST_BROWSER_READ
+            .try_with(Clone::clone)
+            .ok()
+            .flatten();
+        let check_browser_read = || {
+            if let Some(expected) = &browser_read {
+                if name != "browser_session"
+                    || parsed_arguments["action"] != "observe"
+                    || parsed_arguments["sessionId"] != expected.0
+                    || parsed_arguments["tabId"] != expected.1
+                    || ctx
+                        .conversation_id
+                        .and_then(|chat| tool.active_browser_tab(chat))
+                        .as_ref()
+                        != Some(expected)
+                {
+                    return Err(CoreError::InvalidInput(
+                        "The visible browser tab or its owner changed. No observation was shared."
+                            .into(),
+                    ));
+                }
+            }
+            Ok(())
+        };
+        check_browser_read()?;
         let result = tool
             .execute(ToolExecutionContext {
                 workspace,
@@ -1888,6 +1922,7 @@ impl ToolRegistry {
                 event_tx: ctx.event_tx,
             })
             .await;
+        check_browser_read()?;
         // Source links may change while a reader is parsing a large document.
         // Check before releasing any result text or attached file to the worker.
         if let (Some(grant), Some(initial)) = (references, &reference_scope) {

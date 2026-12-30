@@ -16,6 +16,66 @@ use crate::tool_preview_journal::ToolPreviewJournal;
 // independently sampled by ToolPreviewJournal and never enter SQLite.
 const STREAM_FLUSH_INTERVAL_MS: u64 = 50;
 
+#[derive(Default)]
+struct ControlTimings {
+    first_receipt: bool,
+    first_delivery: bool,
+    first_verified: bool,
+}
+
+impl ControlTimings {
+    // Host receipt arrival, never the native down/up instant. A view and
+    // even a successful tool call do not establish a delivered input.
+    fn observe(&mut self, run: &nexa_core::agent::ToolRunItem) -> [Option<&'static str>; 3] {
+        if run.provider_executed
+            || run.status != ToolRunStatus::Completed
+            || run.is_error == Some(true)
+            || !matches!(
+                run.tool_name.as_str(),
+                "computer_use"
+                    | "computer_observe"
+                    | "computer_control"
+                    | "browser_session"
+                    | "phone_control"
+                    | "nexa_desktop"
+            )
+        {
+            return [None; 3];
+        }
+        let mut result = [None; 3];
+        if !std::mem::replace(&mut self.first_receipt, true) {
+            result[0] = Some("first_control_receipt_ms");
+        }
+        let Some(a) = run.artifacts.as_ref() else {
+            return result;
+        };
+        let d = &a["data"];
+        let proof = &d["evidence"];
+        if proof["uncertain"] == true
+            || d["deliveryStatus"] == "uncertain"
+            || a["result"]["actionOutcomeUnknown"] == true
+        {
+            return result;
+        }
+        let confirmed = proof["delivery"] == "delivered" && proof["uncertain"] == false;
+        let sent = confirmed
+            || d["interaction"]["delivery"] == "inputSent"
+            || a["interaction"]["delivery"] == "inputSent"
+            || a["result"]["actionPerformed"] == true
+                && a["result"]["actionOutcomeUnknown"] == false;
+        if sent && !std::mem::replace(&mut self.first_delivery, true) {
+            result[1] = Some("first_input_receipt_ms");
+        }
+        if confirmed
+            && proof["effectVerified"] == true
+            && !std::mem::replace(&mut self.first_verified, true)
+        {
+            result[2] = Some("first_verified_effect_ms");
+        }
+        result
+    }
+}
+
 fn is_current_turn_visual_evidence(run: &nexa_core::agent::ToolRunItem) -> bool {
     run.artifacts.as_ref().is_some_and(|artifacts| {
         artifacts.get("kind").and_then(serde_json::Value::as_str) == Some("toolVisualEvidence")
@@ -57,11 +117,13 @@ impl AgentStreamForwarder {
         let mut stream_emitter = StreamBlockEmitter::new(self.event_outbox.clone());
         let mut reasoning_phase_recorded = false;
         let mut generating_phase_recorded = false;
+        let mut waiting_for_answer_text = true;
         let mut request_started = false;
         let mut first_decoded_recorded = false;
         let mut provider_connected_recorded = false;
         let mut first_sse_byte_recorded = false;
         let mut first_visible_token_recorded = false;
+        let mut control_timings = ControlTimings::default();
         let mut tick = tokio::time::interval(Duration::from_millis(STREAM_FLUSH_INTERVAL_MS));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tick.tick().await;
@@ -92,6 +154,7 @@ impl AgentStreamForwarder {
                                         self.record_progress_phase("awaiting_model", "Waiting for model").await;
                                         reasoning_phase_recorded = false;
                                         generating_phase_recorded = false;
+                                        waiting_for_answer_text = true;
                                         if !request_started {
                                             request_started = true;
                                             self.record_timing("model_request_start_ms").await;
@@ -144,6 +207,11 @@ impl AgentStreamForwarder {
                                         continue;
                                     }
                                     let first_text = !generating_phase_recorded;
+                                    // A provider may emit formatting (e.g. a newline
+                                    // or code indentation) as a separate first delta.
+                                    // Keep its original bytes and also flush the first
+                                    // substantive answer without a presentation tick.
+                                    let first_content = waiting_for_answer_text && !delta.trim().is_empty();
                                     if first_text {
                                         generating_phase_recorded = true;
                                         self.record_progress_phase("generating", "Generating answer").await;
@@ -156,8 +224,11 @@ impl AgentStreamForwarder {
                                         }
                                         None => pending_delta = Some(PendingStreamDelta::Text(delta)),
                                     }
-                                    if first_text {
+                                    if first_text || first_content {
                                         self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
+                                    }
+                                    if first_content {
+                                        waiting_for_answer_text = false;
                                         self.record_timing("first_answer_text_ms").await;
                                     }
                                 }
@@ -222,6 +293,11 @@ impl AgentStreamForwarder {
                                 }
                                 other => {
                                     self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
+                                    if let AgentEvent::ToolRunCompleted { run } = &other {
+                                        for stage in control_timings.observe(run).into_iter().flatten() {
+                                            self.record_timing(stage).await;
+                                        }
+                                    }
                                     match &other {
                                         AgentEvent::StreamReset { .. } => {
                                             pending_tool_updates.reset();
@@ -255,6 +331,7 @@ impl AgentStreamForwarder {
                                         run_event,
                                     ).await;
                                     if rotates_blocks {
+                                        waiting_for_answer_text = true;
                                         stream_emitter.rotate_blocks();
                                     }
                                 }
@@ -389,15 +466,48 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_large_output_batch_flushes_before_the_timer_or_end_of_stream() {
-        assert_output_precedes_timers("x".repeat(32 * 1024), true).await;
+        assert_output_precedes_timers("x".repeat(32 * 1024), "seed", true).await;
+    }
+
+    #[test]
+    fn control_timings_separate_inspection_delivery_and_verified_effect() {
+        let mut times = ControlTimings::default();
+        let observe = |evidence| visual_run(serde_json::json!({"data":{"evidence":evidence}}));
+        assert_eq!(
+            times.observe(&observe(serde_json::json!({}))),
+            [Some("first_control_receipt_ms"), None, None]
+        );
+        for uncertain in [serde_json::json!(true), serde_json::Value::Null] {
+            assert_eq!(times.observe(&observe(serde_json::json!({"delivery":"delivered","uncertain":uncertain,"effectVerified":true}))), [None;3]);
+        }
+        let sent = observe(
+            serde_json::json!({"delivery":"delivered","uncertain":false,"effectObserved":true}),
+        );
+        assert_eq!(
+            times.observe(&sent),
+            [None, Some("first_input_receipt_ms"), None]
+        );
+        let verified = observe(
+            serde_json::json!({"delivery":"delivered","uncertain":false,"effectVerified":true}),
+        );
+        assert_eq!(
+            times.observe(&verified),
+            [None, None, Some("first_verified_effect_ms")]
+        );
+        assert_eq!(times.observe(&verified), [None; 3]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn first_output_is_committed_and_delivered_without_waiting_for_batch_timers() {
-        assert_output_precedes_timers("first".into(), false).await;
+        assert_output_precedes_timers("first".into(), "", false).await;
     }
 
-    async fn assert_output_precedes_timers(delta: String, force_journal: bool) {
+    #[tokio::test(start_paused = true)]
+    async fn first_answer_after_whitespace_skips_both_timers_and_keeps_utf8_offsets() {
+        assert_output_precedes_timers("正文 🙂".into(), "\n\u{3000}    ", false).await;
+    }
+
+    async fn assert_output_precedes_timers(delta: String, prefix: &str, force_journal: bool) {
         use nexa_core::{
             conversation::{ConversationMessage, CreateConversationInput},
             db::Database,
@@ -408,7 +518,11 @@ mod tests {
         struct Delivery(std::sync::Arc<std::sync::atomic::AtomicBool>);
         impl AgentRunEventDelivery for Delivery {
             fn deliver_run_event(&self, _: &str, event: &AgentRunEvent) {
-                if event.kind == nexa_core::agent_run::AgentRunEventKind::OutputDelta {
+                if event.kind == nexa_core::agent_run::AgentRunEventKind::OutputDelta
+                    && event.payload["delta"]
+                        .as_str()
+                        .is_some_and(|d| !d.trim().is_empty())
+                {
                     self.0.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
@@ -479,9 +593,9 @@ mod tests {
             .run(rx),
         );
         let expected_delta = delta.clone();
-        if force_journal {
+        if !prefix.is_empty() {
             tx.send(AgentEvent::TextDelta {
-                delta: "seed".into(),
+                delta: prefix.into(),
             })
             .await
             .unwrap();
@@ -521,11 +635,7 @@ mod tests {
                 output.push_str(event.payload["delta"].as_str().unwrap());
             }
         }
-        let expected = if force_journal {
-            format!("seed{expected_delta}")
-        } else {
-            expected_delta
-        };
+        let expected = format!("{prefix}{expected_delta}");
         let visible = output == expected;
         drop(tx);
         forwarding.await.unwrap();

@@ -52,7 +52,10 @@ pub fn definition() -> ToolDefinition {
 // marked required. A single ordered point is its more reliable wire format.
 pub(super) fn wire_definition(protocol: NativeLiveProtocol) -> ToolDefinition {
     let mut tool = definition();
-    if protocol == NativeLiveProtocol::OpenAiRealtime {
+    if matches!(
+        protocol,
+        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::OpenRouterRealtime
+    ) {
         tool.description="Use the latest supplied FRAME immediately. For a visible target send action, frame, x, y. For directions use highlight. For selection use click. Use integer x and y between 0 and 1000 normalized over the full image. Never send nulls. Only look for an unreadable or missing target.".into();
     }
     if protocol == NativeLiveProtocol::QwenRealtime {
@@ -111,7 +114,7 @@ pub fn desktop_definition(
         .as_array_mut()
         .unwrap()
         .extend(actions.into_iter().map(|a| json!(a)));
-    fields["submit"] = json!({"type":"boolean","description":"Only with type or click plus text. Add one Enter in the same focused window for a clearly requested web search. Never for Start search, messages or side effects."});
+    fields["submit"] = json!({"type":"boolean","description":"Only with type or click plus text. Add one Enter for a requested web search or web address in a verified browser search or address bar. Never for Start search, messages or side effects."});
     if typed {
         fields["view"]["description"] = json!("Desktop and active always show the full visible desktop, including menus and taskbar. Detail, aim and pointer are temporary magnifiers.");
         tool.description.push_str(" switch_app takes only frame, only when canSwitchExisting is true for the user-named existing window. It cannot start applications. Never press Win to switch to an existing window.");
@@ -212,7 +215,10 @@ pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> O
         return None;
     }
     normalize_pointer(&mut args).ok()?;
-    if protocol == NativeLiveProtocol::OpenAiRealtime {
+    if matches!(
+        protocol,
+        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::OpenRouterRealtime
+    ) {
         let fields = args.as_object_mut()?;
         // A numeric ID in canonical decimal text is lossless. Never guess
         // an omitted frame, stretch coordinates or drop a second operand.
@@ -709,7 +715,7 @@ pub(crate) fn proposal_error(args: &Value, browser: bool, wire_point: bool, repa
     } else if args["submit"] == true {
         (
             "invalid_submission",
-            "explicit search only, one line of text and no intent".into(),
+            "requested browser search or web address only, one line of text and no intent".into(),
         )
     } else {
         match action {
@@ -877,7 +883,7 @@ pub fn options(bridge: Arc<dyn LiveToolBridge>) -> LiveOptions {
 
 pub(super) fn configure(protocol: NativeLiveProtocol, setup: &mut Value) {
     match protocol {
-        NativeLiveProtocol::OpenAiRealtime => {
+        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::OpenRouterRealtime => {
             setup["session"]["audio"]["input"]["turn_detection"] = Value::Null;
             setup["session"]["output_modalities"] = json!(["text"]);
         }
@@ -2553,6 +2559,26 @@ mod tests {
             vec![0; ms * 32]
         };
         f.audio(&pcm, 16000, executing, false)
+    }
+
+    #[test]
+    fn fast_voice_continuous_motor_after_a_word_still_seals_once_and_allows_next_stop() {
+        for rate in [16000, 24000] {
+            let mut floor = Floor::default();
+            let voiced = super::super::speech_gate::voice(rate, 120);
+            let hum = super::super::speech_gate::motor(rate, 1100, 180.);
+            assert!(floor.audio(&voiced, rate, false, true).begin);
+            let mut ends = 0;
+            for chunk in hum.chunks((rate / 50) as usize * 2) {
+                let edge = floor.audio(chunk, rate, true, true);
+                assert!(!edge.begin && !edge.interrupt);
+                ends += usize::from(edge.end);
+            }
+            assert_eq!(ends, 1);
+            assert!(!floor.open);
+            let next = floor.audio(&voiced, rate, true, true);
+            assert!(next.begin && next.interrupt);
+        }
     }
     #[test]
     fn manual_speech_keeps_a_comma_and_commits_once_then_allows_the_next_command() {

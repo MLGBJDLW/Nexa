@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>离线演示 · 搜索与控制台</title>
+<style>
+* { box-sizing: border-box }
+:root { font: 16px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif; color: #1b2940; background: #fff }
+body,h1,h2,p { margin: 0 }
+[hidden] { display: none !important }
+a { color: #144ea0; text-decoration: none }
+button,input { font: inherit; color: inherit }
+button { cursor: pointer; background: transparent; border: 0; padding: 0 }
+button:disabled,input:disabled { opacity: 1; cursor: wait }
+a:hover,.link:hover { text-decoration: underline }
+:focus-visible { outline: 3px solid #cb6206; outline-offset: 4px }
+.notice { height: 44px; display: flex; align-items: center; padding-inline: 4vw; gap: 24px;
+  background: #eef3f8; color: #455467; font-size: 14px; border-bottom: 1px solid #d8e2ea }
+.notice b { margin-right: auto; font-weight: 600 }
+.notice b::before { content: ""; display: inline-block; height: 9px; width: 9px; border-radius: 50%;
+  margin-right: 10px; background: #10715e }
+.layout { width: min(1100px,92vw); margin: 0 auto }
+.search-head { display: grid; grid-template-columns: 140px 1fr; gap: 20px; align-items: center; margin-top: 44px }
+.brand { font-size: 23px; color: #143c60; letter-spacing: -.02em }
+.brand span { display: inline-block; width: 15px; height: 22px; background: #078184;
+  border-radius: 3px 12px 3px 3px; transform: skewY(16deg); margin: 0 12px -1px 2px }
+.column { max-width: 750px; margin-left: 160px }
+form { display: flex; gap: 18px; align-items: stretch; max-width: 750px }
+input { flex: 1; min-width: 0; height: 60px; font-size: 22px; border: 1px solid #97afc8; padding: 0 22px;
+  border-radius: 12px; background: white; box-shadow: 0 3px 10px #24354d10 }
+input:focus { outline: 2px solid #226ca1; outline-offset: 1px }
+.submit { border-radius: 12px; color: #fff; background: #175b99; font-size: 19px; font-weight: 600; padding: 0 24px }
+.submit:hover { background: #124a7d }
+#suggestions { margin-top: 12px; background: white; border-radius: 12px; padding: 10px 0;
+  box-shadow: 0 8px 32px #21385f12; border: 1px solid #d6dee7 }
+#suggestions p,.muted { color: #5b6d82; font-size: 15px }
+#suggestions p { padding: 8px 24px }
+#suggestions button { display: block; font-size: 19px; width: 100%; padding: 14px 24px; text-align: left }
+#suggestions button::before { content: "↗"; margin-right: 22px; color: #58758d }
+#suggestions button:hover { background: #f0f6fc }
+#loading { color: #2a4f77; font-size: 22px; font-weight: 600; margin-top: 60px }
+.skeleton { height: 14px; width: 60%; border-radius: 8px; background: #e7edf4; margin-top: 32px }
+.skeleton + .skeleton { margin-top: 15px; width: 87% }
+#results { margin-top: 18px }
+.categories { display: flex; gap: 34px; color: #506379; border-bottom: 1px solid #dee5ed }
+.categories span { padding: 10px 0 }
+.categories span:first-child { color: #134c83; border-bottom: 3px solid #175b99 }
+article { padding: 23px 0; border-bottom: 1px solid #e0e7ed }
+article p { margin-top: 5px; color: #415570 }
+.domain { display: flex; align-items: center; gap: 12px; font-size: 15px; color: #334756 }
+.badge { padding: 1px 8px; background: #fff0d4; border: 1px solid #c08836; border-radius: 5px; color: #78460b }
+.link { display: inline-block; text-align: left; color: #273999; font-size: 23px; margin-top: 7px }
+.green { background: #133b3e; color: #effdfa; padding: 18px 4vw; font-size: 20px; font-weight: 600 }
+.console { max-width: 850px; margin: 44px auto; padding-inline: 24px }
+.console h1 { font-size: 32px }
+.console form { max-width: none; margin: 24px 0 32px }
+.console .submit { background: #11695c }
+.console article { display: flex; justify-content: space-between; align-items: center; gap: 24px }
+.console .link { color: #056151; font-weight: 600; margin: 0 }
+.console h2 { font-size: 18px; color: #475f62 }
+.pill { background: #e3f5ee; color: #105b4e; border-radius: 6px; padding: 6px 12px }
+.feedback { margin-top: 22px; color: #854b12 }
+.tabs { display: flex; gap: 7px; padding: 12px 16px 0; background: #dce5ee }
+.tabs button { flex: 0 1 230px; font-size: 17px; border-radius: 10px 10px 0 0;
+  padding: 13px 10px; white-space: nowrap; color: #293f59; background: #edf2f7 }
+.tabs button[aria-selected="true"] { color: #123c65; background: white; font-weight: 600 }
+.address { background: #f2f5f9; margin: 12px 24px; padding: 8px 18px; border-radius: 24px; color: #47617e }
+.panel { margin: 70px auto; max-width: 740px; padding-inline: 30px }
+.panel h1 { font-size: 30px; margin-bottom: 10px }
+.panel .link { margin-top: 32px }
+@media (max-width: 780px) {
+  .search-head { grid-template-columns: minmax(0,1fr); margin-top: 22px }
+  .column { margin-left: 0 }
+  .notice { height: auto; min-height: 44px; gap: 10px; flex-wrap: wrap; padding-block: 8px }
+  .submit { padding-inline: 12px; font-size: 16px }
+  .tabs { overflow-x: auto }
+}
+</style>
+</head>
+<body>
+<header class="notice">
+  <b>离线演示　·　全部为模拟数据</b>
+  <a id="reset-link" href="browser-handoff.html#search">重置搜索</a><a href="#existing">已有结果</a><a href="#tabs">多标签示例</a><a href="#ambiguous">重名示例</a>
+</header>
+<main class="layout" id="search">
+  <div class="search-head">
+    <h1 class="brand"><span aria-hidden="true"></span>Bing 搜索</h1>
+    <form id="web-search" role="search" aria-label="网页搜索" autocomplete="off">
+      <input type="search" role="searchbox" aria-label="网页搜索" data-reference="query" value="百炼" maxlength="48" spellcheck="false">
+      <button class="submit" data-reference="submit" type="submit">搜索 Search</button>
+    </form>
+  </div>
+  <div class="column">
+    <section id="suggestions" aria-label="搜索建议">
+      <p>搜索建议</p>
+      <button data-reference="suggestion">百炼模型</button>
+      <button>百炼平台</button>
+      <button>百炼 API</button>
+    </section>
+    <section id="waiting" hidden role="status">
+      <p id="loading"><span data-reference="loading">正在加载搜索结果　Loading results</span></p>
+      <div class="skeleton"></div><div class="skeleton"></div>
+    </section>
+    <section id="results" hidden aria-label="网页搜索结果">
+      <div class="categories"><span>全部</span><span>图片</span><span>视频</span><span>资讯</span></div>
+      <article>
+        <div class="domain"><b class="badge">广告</b><span>推广服务　·　sponsor.example.invalid</span></div>
+        <button class="link" data-reference="ad" data-decoy>百炼云服务 - 推广</button>
+        <p>第三方提供的模型试用方案和价格比较。</p>
+      </article>
+      <div id="earlier-results" hidden>
+        <article>
+          <div class="domain">技术专题　·　notes.example.invalid</div>
+          <button class="link" data-decoy>大模型应用开发笔记</button>
+          <p>个人整理的入门资料和阅读记录。</p>
+        </article>
+        <article>
+          <div class="domain">交流社区　·　forum.example.invalid</div>
+          <button class="link" data-decoy>云端模型入门问答</button>
+          <p>开发者讨论模型名称、计费方式和使用体验。</p>
+        </article>
+        <article>
+          <div class="domain">视频教程　·　video.example.invalid</div>
+          <button class="link" data-decoy>从文本生成到多模态</button>
+          <p>课程目录与配套资料。</p>
+        </article>
+        <article>
+          <div class="domain">云端资讯　·　news.example.invalid</div>
+          <button class="link" data-decoy>本周企业级模型服务动态</button>
+          <p>行业新闻与用户访谈。</p>
+        </article>
+      </div>
+      <article>
+        <div class="domain">阿里云　·　bailian.example.invalid</div>
+        <a class="link" data-reference="official" href="browser-handoff.html?surface=console#console">阿里云百炼官网 · Alibaba Cloud Bailian</a>
+        <p>进入百炼控制台，管理模型服务，查询订阅和用量。</p>
+      </article>
+      <article>
+        <div class="domain">开发者社区　·　community.example.invalid</div>
+        <button class="link" data-reference="community" data-decoy>百炼平台使用教程</button>
+      </article>
+    </section>
+    <p id="web-empty" class="feedback" hidden>本示例仅提供“百炼”的搜索结果。</p>
+  </div>
+</main>
+<main id="console" hidden>
+  <div class="green">阿里云百炼控制台　·　模拟工作区</div>
+  <div class="console">
+    <h1>查找服务</h1>
+    <p class="muted">在当前工作区中查找订阅、产品与文档。</p>
+    <form id="site-search" role="search" aria-label="站内搜索" autocomplete="off">
+      <input type="search" role="searchbox" aria-label="站内搜索" placeholder="站内搜索　Search"
+             data-reference="site_query" maxlength="48" spellcheck="false">
+      <button class="submit" type="submit" data-reference="site_submit">搜索 Search</button>
+    </form>
+    <section id="matches" hidden aria-label="站内搜索结果">
+      <h2>找到 2 项</h2>
+      <article>
+        <div><a class="link" data-reference="plan" href="usage-dashboard.html#plan">Token Plan　个人版</a>
+        <p>订阅管理　/　当前套餐</p></div>
+        <span class="pill">使用中</span>
+      </article>
+      <article>
+        <div><button class="link" data-reference="plan_decoy" data-decoy>Token Plan　帮助文档</button>
+        <p>文档中心　/　常见问题</p></div>
+        <span class="muted">文档</span>
+      </article>
+    </section>
+    <p id="site-empty" class="feedback" hidden>示例中只提供 Token Plan 套餐。</p>
+  </div>
+</main>
+<main id="window" hidden>
+  <div role="tablist" class="tabs" aria-label="浏览器标签页示例">
+    <button role="tab" data-reference="tab_active" aria-selected="true">工作区首页</button>
+    <button role="tab" data-reference="tab_decoy" aria-selected="false">阿里云百炼帮助</button>
+    <button role="tab" data-reference="tab_login" aria-selected="false">登录 - 阿里云</button>
+    <button role="tab" data-reference="tab_target" aria-selected="false">阿里云百炼控制台</button>
+    <button role="tab" data-reference="tab_duplicate" aria-selected="false" hidden>阿里云百炼控制台</button>
+  </div>
+  <div class="address">workspace.example.invalid</div>
+  <section class="panel" role="tabpanel">
+    <h1>工作区首页</h1>
+    <p class="muted">本页只演示标签切换，所有内容均为本地示例。</p>
+    <button class="link" data-reference="page_decoy" data-decoy>阿里云百炼控制台</button>
+  </section>
+</main>
+<p id="feedback" class="layout feedback" role="status" hidden>这是离线示例中的干扰项。当前页面未跳转。</p>
+<script>
+// All state is confined to the page. No remote destinations, accounts or storage.
+const byId = id => document.getElementById(id);
+const web = byId('web-search');
+const site = byId('site-search');
+const query = web.querySelector('input');
+const term = site.querySelector('input');
+const tabs = [...document.querySelectorAll('[role=tab]')];
+let timer;
+function setBusy(busy) {
+  for (const field of web.elements) field.disabled = busy;
+  byId('waiting').hidden = !busy;
+}
+function activate(current) {
+  for (const tab of tabs) tab.setAttribute('aria-selected', String(tab === current));
+  document.querySelector('[role=tabpanel] h1').textContent = current.textContent;
+  byId('feedback').hidden = true;
+}
+function route() {
+  clearTimeout(timer);
+  setBusy(false);
+  const hash = location.hash;
+  const multi = hash === '#tabs' || hash === '#ambiguous';
+  const atConsole = location.search === '?surface=console' && hash === '#console';
+  byId('window').hidden = !multi;
+  byId('console').hidden = !atConsole;
+  byId('search').hidden = multi || atConsole;
+  for (const id of ['results','matches','web-empty','site-empty','feedback']) byId(id).hidden = true;
+  const existing = hash === '#existing';
+  byId('results').hidden = byId('earlier-results').hidden = !existing;
+  byId('suggestions').hidden = existing;
+  web.reset();
+  site.reset();
+  tabs.at(-1).hidden = hash !== '#ambiguous';
+  activate(tabs[0]);
+  window.scrollTo(0,0);
+  if (!byId('search').hidden && !existing) query.focus();
+}
+for (const tab of tabs) tab.addEventListener('click', () => activate(tab));
+for (const button of document.querySelectorAll('[data-decoy]')) {
+  button.addEventListener('click', () => { byId('feedback').hidden = false; });
+}
+for (const suggestion of byId('suggestions').querySelectorAll('button')) {
+  suggestion.addEventListener('click', () => { query.value = suggestion.textContent; query.focus(); });
+}
+query.addEventListener('input', () => {
+  byId('results').hidden = byId('web-empty').hidden = byId('feedback').hidden = true;
+  byId('suggestions').hidden = query.value.trim() !== '百炼';
+});
+web.addEventListener('submit', event => {
+  event.preventDefault();
+  if (query.disabled) return;
+  byId('suggestions').hidden = byId('results').hidden = byId('feedback').hidden = true;
+  const known = query.value.trim() === '百炼';
+  byId('web-empty').hidden = known;
+  if (!known) return;
+  setBusy(true);
+  timer = setTimeout(() => { setBusy(false); byId('results').hidden = false; }, 800);
+});
+term.addEventListener('input', () => {
+  byId('matches').hidden = byId('site-empty').hidden = byId('feedback').hidden = true;
+});
+site.addEventListener('submit', event => {
+  event.preventDefault();
+  const known = term.value.trim().toLowerCase() === 'token plan';
+  byId('matches').hidden = !known;
+  byId('site-empty').hidden = known;
+  byId('feedback').hidden = true;
+});
+window.addEventListener('hashchange', route);
+byId('reset-link').addEventListener('click', () => {
+  if (location.hash === '#search') route();
+});
+route();
+</script>
+</body>
+</html>

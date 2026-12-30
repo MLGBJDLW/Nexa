@@ -1,0 +1,133 @@
+{
+  "matchedAcrossBuilds": {
+    "serial": {
+      "n": 24,
+      "medianMs": 36.5985,
+      "p90Ms": 60.057,
+      "totalMs": 974.273,
+      "ocrOK": 24,
+      "uiaOK": 24
+    },
+    "parallel": {
+      "n": 24,
+      "medianMs": 31.981,
+      "p90Ms": 40.817,
+      "totalMs": 787.115,
+      "ocrOK": 24,
+      "uiaOK": 24
+    },
+    "parallelFaster": 18,
+    "meanPairedDeltaMs": -7.79825,
+    "minDeltaMs": -48.439,
+    "maxDeltaMs": 8.652
+  },
+  "withinCandidate": {
+    "serial": {
+      "n": 144,
+      "medianMs": 32.6665,
+      "p90Ms": 52.877,
+      "totalMs": 5350.415,
+      "ocrOK": 144,
+      "uiaOK": 144
+    },
+    "parallel": {
+      "n": 144,
+      "medianMs": 30.5145,
+      "p90Ms": 51.543,
+      "totalMs": 4922.985,
+      "ocrOK": 144,
+      "uiaOK": 144
+    },
+    "parallelFaster": 120,
+    "meanPairedDeltaMs": -2.968263888888891,
+    "minDeltaMs": -18.71,
+    "maxDeltaMs": 12.622
+  },
+  "correctness": [
+    {
+      "run": 0,
+      "arm": "base",
+      "samples": 6,
+      "matched": 6,
+      "uiaOK": 6
+    },
+    {
+      "run": 0,
+      "arm": "next",
+      "samples": 52,
+      "matched": 52,
+      "uiaOK": 52
+    },
+    {
+      "run": 1,
+      "arm": "next",
+      "samples": 52,
+      "matched": 52,
+      "uiaOK": 52
+    },
+    {
+      "run": 1,
+      "arm": "base",
+      "samples": 6,
+      "matched": 6,
+      "uiaOK": 6
+    },
+    {
+      "run": 2,
+      "arm": "base",
+      "samples": 6,
+      "matched": 6,
+      "uiaOK": 6
+    },
+    {
+      "run": 2,
+      "arm": "next",
+      "samples": 52,
+      "matched": 52,
+      "uiaOK": 52
+    },
+    {
+      "run": 3,
+      "arm": "next",
+      "samples": 52,
+      "matched": 52,
+      "uiaOK": 52
+    },
+    {
+      "run": 3,
+      "arm": "base",
+      "samples": 6,
+      "matched": 6,
+      "uiaOK": 6
+    },
+    {
+      "run": 4,
+      "arm": "base",
+      "samples": 6,
+      "matched": 6,
+      "uiaOK": 6
+    },
+    {
+      "run": 4,
+      "arm": "next",
+      "samples": 52,
+      "matched": 52,
+      "uiaOK": 52
+    },
+    {
+      "run": 5,
+      "arm": "next",
+      "samples": 52,
+      "matched": 52,
+      "uiaOK": 52
+    },
+    {
+      "run": 5,
+      "arm": "base",
+      "samples": 6,
+      "matched": 6,
+      "uiaOK": 6
+    }
+  ],
+  "negativeSamples": 360
+}

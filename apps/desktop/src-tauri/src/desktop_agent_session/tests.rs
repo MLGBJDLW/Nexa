@@ -803,6 +803,7 @@ async fn stop_fences_execution_and_resolves_approval_before_checkpoint() {
         event_outbox: Arc::clone(&outbox),
         orchestrator_run_id: None,
         frontend_paint_recorded: AtomicBool::new(false),
+        api_answer_paint_recorded: None,
     };
 
     assert!(active_turn.steer("Not ready").is_err());

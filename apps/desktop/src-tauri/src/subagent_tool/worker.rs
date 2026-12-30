@@ -356,7 +356,7 @@ pub(super) async fn run_subagent_once(
         )
         .await
         .ok();
-    let (final_message, capture) = execute_subagent_worker(
+    let (final_message, capture) = Box::pin(execute_subagent_worker(
         SubagentExecutionInput {
             runtime: &runtime,
             db: &db,
@@ -383,7 +383,7 @@ pub(super) async fn run_subagent_once(
             lifecycle_events,
         },
         &mut reservation,
-    )
+    ))
     .await?;
     let source_after = if source_before.is_some() {
         verification_capture
@@ -607,6 +607,11 @@ pub(super) async fn run_registered_subagent_isolated(
         let mut worker_owner = owner.take().expect("worker owner transferred only once");
         std::thread::Builder::new()
             .name("nexa-subagent-worker".to_string())
+            // The current-thread runtime polls the nested agent and provider
+            // futures on this OS thread. The default 2 MiB stack overflows on
+            // Windows during a multi-route worker retry. Only admitted workers
+            // need the extra stack reservation.
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let _workspace_lease = workspace_lease;
                 let result = isolated_runtime.block_on(async move {

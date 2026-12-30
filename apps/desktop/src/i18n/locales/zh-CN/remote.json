@@ -1,4 +1,5 @@
 {
+  "mobileLocalControlBusy": "配对电脑正在控制此手机。请先停止远程控制，再启动本机任务。",
   "localDrawing": "本地标注",
   "penTool": "画笔",
   "arrowTool": "箭头",

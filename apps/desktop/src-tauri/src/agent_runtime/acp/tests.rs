@@ -27,6 +27,177 @@ fn wire(mode: &str) -> Wire {
     wire_with_marker(mode, "")
 }
 
+fn option_requests(path: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn acp_session_options_picker_preserves_selection_without_creating_or_verifying_a_session() {
+    for mode in [
+        "options_catalog",
+        "options_empty",
+        "options_login",
+        "options_probe",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("requests.jsonl");
+        let mut wire = wire_with_marker(mode, path.to_str().unwrap());
+        let initialized = Session::initialize(&mut wire).await.unwrap();
+        let mut launch = ExternalAgentLaunch::default();
+        launch.working_directory = dir.path().to_string_lossy().into_owned();
+        let result =
+            auth::picker_snapshot(&mut wire, &launch, Some("vendor/模型"), &initialized).await;
+        let requests = option_requests(&path);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1]["method"], "session/options");
+        assert_eq!(
+            requests[1]["params"],
+            json!({"cwd":launch.working_directory})
+        );
+        assert_eq!(
+            requests[0]["params"]["clientCapabilities"]["terminal"],
+            false
+        );
+        if mode == "options_login" {
+            assert!(result.is_err());
+            launch.authentication_method = Some("oauth".into());
+            let models = auth::picker_snapshot(&mut wire, &launch, None, &initialized)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(models.len(), 2);
+            let requests = option_requests(&path);
+            assert_eq!(requests[3]["method"], "authenticate");
+            assert_eq!(requests[4]["method"], "session/options");
+            continue;
+        }
+        let models = result.unwrap().unwrap();
+        if mode == "options_empty" {
+            assert!(models.is_empty());
+            continue;
+        }
+        assert_eq!(models[0].id, "vendor/模型");
+        assert!(models[0].reasoning_efforts.is_empty());
+        assert_eq!(models[1].reasoning_efforts, ["low", "high"]);
+        let stale = auth::picker_snapshot(&mut wire, &launch, Some("retired"), &initialized)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stale[0].id, "first");
+        assert!(!stale.iter().any(|m| m.id == "retired"));
+        assert!(option_requests(&path)
+            .iter()
+            .all(|r| r["method"] != "session/new"));
+        if mode == "options_probe" {
+            let checked = auth::catalog(&mut wire, &launch, None, &[], initialized)
+                .await
+                .unwrap();
+            assert!(checked.requires_authentication && checked.models.is_empty());
+            assert_eq!(
+                option_requests(&path).last().unwrap()["method"],
+                "session/new"
+            );
+        }
+    }
+    let mut legacy = wire("legacy");
+    let init = Session::initialize(&mut legacy).await.unwrap();
+    assert!(
+        auth::picker_snapshot(&mut legacy, &Default::default(), None, &init)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        auth::catalog(&mut legacy, &Default::default(), None, &[], init)
+            .await
+            .unwrap()
+            .models
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn acp_session_options_setup_orders_values_and_uses_only_the_chosen_models_reasoning() {
+    for mode in ["options_current", "options_switch", "options_ignore"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("requests.jsonl");
+        let mut wire = wire_with_marker(mode, path.to_str().unwrap());
+        let mut launch = ExternalAgentLaunch::default();
+        launch.working_directory = dir.path().to_string_lossy().into_owned();
+        launch.config_options_model = Some("first".into());
+        launch
+            .config_options
+            .insert("context".into(), "long".into());
+        launch.config_options.insert("depth".into(), "low".into());
+        let (model, effort) = if mode == "options_current" {
+            ("first", "high")
+        } else {
+            ("vendor/模型", "deep")
+        };
+        let result = Session::connect_for_turn(
+            &mut wire,
+            &launch.working_directory,
+            &[],
+            None,
+            Some(catalog::Setup {
+                launch: &launch,
+                model: Some(model),
+                effort: Some(effort),
+            }),
+        )
+        .await;
+        let messages = option_requests(&path);
+        assert_eq!(messages[1]["method"], "session/options");
+        assert_eq!(messages[2]["method"], "session/new");
+        let params = &messages[2]["params"];
+        assert_eq!(
+            params["configOptions"],
+            if mode == "options_current" {
+                json!([{"configId":"depth","type":"id","value":"high"},{"configId":"context","type":"id","value":"long"}])
+            } else {
+                json!([{"configId":"model-id","type":"id","value":"vendor/模型"}])
+            }
+        );
+        if mode == "options_ignore" {
+            assert!(result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("did not confirm"));
+            assert_eq!(messages.len(), 3);
+            continue;
+        }
+        let mut session = result.unwrap();
+        session
+            .configure(
+                &mut wire,
+                Some(model),
+                &launch.config_options,
+                Some(effort),
+                launch.config_options_model.as_deref(),
+                catalog::ConfigurationUse::Inference,
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.current_model(), Some(model));
+        assert_eq!(session.config_options[1].current_value, effort);
+        let messages = option_requests(&path);
+        if mode == "options_switch" {
+            assert_eq!(messages.len(), 4);
+            assert_eq!(messages[3]["method"], "session/set_config_option");
+            assert_eq!(messages[3]["params"]["value"], "deep");
+            assert_eq!(session.config_options[2].current_value, "short");
+        } else {
+            assert_eq!(messages.len(), 3);
+        }
+    }
+}
+
 #[tokio::test]
 async fn discovery_does_not_advertise_unavailable_file_or_terminal_services() {
     let mut wire = wire("discovery");
@@ -249,12 +420,14 @@ async fn revoked_saved_authentication_keeps_explicit_recovery_choices_available(
         assert!(!serde_json::to_string(&catalog)
             .unwrap()
             .contains("credential-secret"));
+        let before = db.acp_login_revision("custom_acp").unwrap();
         let explicit = super::authenticate("custom_acp", &launch, &db, None, "oauth").await;
         assert!(
             explicit.is_err(),
             "an explicit failed attempt must remain an error"
         );
-        let super::Authentication::Connected(recovered) =
+        assert_eq!(db.acp_login_revision("custom_acp").unwrap(), before);
+        let super::Authentication::Connected(recovered, revision) =
             super::authenticate("custom_acp", &launch, &db, None, "replacement")
                 .await
                 .unwrap()
@@ -262,6 +435,8 @@ async fn revoked_saved_authentication_keeps_explicit_recovery_choices_available(
             panic!("replacement account must establish a session");
         };
         assert!(!recovered.requires_authentication);
+        assert_ne!(revision, before);
+        assert_eq!(db.acp_login_revision("custom_acp").unwrap(), revision);
         assert!(!recovered.models.is_empty());
         launch.authentication_method = Some("replacement".into());
         assert!(
@@ -302,7 +477,7 @@ async fn acknowledged_authentication_never_replays_a_saved_method_before_session
             authentication_method: Some(saved.into()),
             ..Default::default()
         };
-        let super::Authentication::Connected(catalog) =
+        let super::Authentication::Connected(catalog, _) =
             super::authenticate("custom_acp", &launch, &db, None, "replacement")
                 .await
                 .unwrap()
@@ -363,10 +538,16 @@ async fn terminal_login_reuses_the_advertised_invocation_without_protocol_authen
     let result = super::authenticate("custom_acp", &launch, &db, None, "terminal")
         .await
         .unwrap();
-    let super::Authentication::Terminal { plan, cwd, .. } = result else {
+    let super::Authentication::Terminal {
+        plan, cwd, login, ..
+    } = result
+    else {
         panic!("expected interactive login")
     };
     assert_eq!(plan.executable, python);
+    assert!(db.acp_login_revision("custom_acp").is_err());
+    drop(login);
+    assert_eq!(db.acp_login_revision("custom_acp").unwrap(), "");
     assert_eq!(&plan.args[..args.len()], &args);
     assert_eq!(plan.args.last().unwrap(), "--terminal-login");
     assert_eq!(plan.env.get("ACP_LOGIN").unwrap(), "1");
@@ -385,6 +566,7 @@ async fn opaque_chat_reasoning_reaches_native_prompt_and_unadvertised_values_fai
         );
         request.config.reasoning_effort = Some(nexa_core::llm::ReasoningEffort::High);
         request.external = Some(super::super::ExternalAgentBinding {
+            worker_revision: None,
             profile_id: "fixture".into(),
             launch: Default::default(),
             reasoning_effort: Some(effort.into()),
@@ -632,6 +814,7 @@ async fn native_copilot_acp_reads_and_edits_with_native_tools() {
     request.user_parts = vec![nexa_core::llm::ContentPart::Text { text: format!(
         "Read {} with your native tools, edit it by replacing old value with {}, then run python delayed_read.py in the current directory to verify. The helper intentionally waits 12 seconds before printing the saved value; let it complete. These are disposable test files. Reply ACP_EDIT_VERIFIED, LONG_COMMAND_COMPLETE and the exact saved value only after the command completes.", path.display(), nonce) }];
     request.external = Some(super::super::ExternalAgentBinding {
+        worker_revision: None,
         profile_id: uuid::Uuid::new_v4().to_string(),
         launch,
         reasoning_effort: std::env::var("NEXA_COPILOT_ACP_PROBE_EFFORT").ok(),
@@ -1125,6 +1308,7 @@ async fn acp_host_question_suspends_the_driver_before_another_effect_or_final_an
         .output()
         .unwrap();
     request.external = Some(super::super::ExternalAgentBinding {
+        worker_revision: None,
         profile_id: uuid::Uuid::new_v4().to_string(),
         reasoning_effort: None,
         launch: ExternalAgentLaunch {
@@ -1221,6 +1405,75 @@ fn fixture_launch(
 }
 
 #[tokio::test]
+async fn acp_login_retires_idle_sessions_and_worker_pins_without_changing_profile() {
+    let directory = tempfile::tempdir().unwrap();
+    let _cleanup = ClearFixtureSessions(directory.path().to_owned());
+    let log = directory.path().join("probe.jsonl");
+    let launch = fixture_launch(directory.path(), "record", &log);
+    let provider = "custom_acp";
+    let fixture = || {
+        super::super::tests::fixture(
+            super::super::AgentRuntimeKind::Acp(provider.into()),
+            "vendor/模型",
+        )
+    };
+    let (mut first, _rx, _, _) = fixture();
+    let db = first.db.clone();
+    let conversation = first.conversation_id.clone();
+    let config = db.save_external_agent_profile(
+        &serde_json::from_value(json!({"provider":provider,"model":"vendor/模型","name":"Local fixture","apiKey":"","isDefault":false})).unwrap(),
+        &launch,
+    ).unwrap();
+    let (saved, revision) = db.external_agent_launch_snapshot(&config.id).unwrap();
+    let mut binding = super::super::ExternalAgentBinding {
+        profile_id: config.id.clone(),
+        launch: saved,
+        reasoning_effort: None,
+        worker_revision: Some(revision),
+    };
+    super::check_worker_revision(&db, &binding).unwrap();
+    let pin = binding.clone();
+    binding.worker_revision = None;
+    first.external = Some(binding.clone());
+    first.dependencies.tools = nexa_core::tools::ToolRegistry::new();
+    run(provider, first).await.unwrap();
+    for (phase, expected_sessions) in [("same identity", 1), ("new identity", 2)] {
+        if phase == "new identity" {
+            let login = db.begin_acp_sign_in(provider).unwrap();
+            login.rotate().unwrap();
+            drop(login);
+            assert!(super::check_worker_revision(&db, &pin).is_err());
+            super::check_worker_revision(&db, &binding).unwrap();
+        }
+        let (mut next, _next_rx, _, _) = fixture();
+        let messages = db.get_messages(&conversation).unwrap();
+        let mut user = messages[0].clone();
+        user.id = uuid::Uuid::new_v4().to_string();
+        user.sort_order = messages.iter().map(|m| m.sort_order).max().unwrap() + 1;
+        user.content = phase.into();
+        db.add_message(&user).unwrap();
+        next.turn_id = db
+            .create_conversation_turn(&conversation, &user.id, None)
+            .unwrap()
+            .id;
+        next.next_sort_order = user.sort_order + 1;
+        next.conversation_id = conversation.clone();
+        next.db = db.clone();
+        next.dependencies.tools = nexa_core::tools::ToolRegistry::new();
+        next.external = Some(binding.clone());
+        next.user_parts = vec![nexa_core::llm::ContentPart::Text { text: phase.into() }];
+        run(provider, next).await.unwrap();
+        let sessions = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|frame| frame["method"] == "session/new")
+            .count();
+        assert_eq!(sessions, expected_sessions, "{phase}");
+    }
+}
+
+#[tokio::test]
 async fn clearing_reasoning_override_reconnects_and_restores_native_default() {
     let directory = tempfile::tempdir().unwrap();
     let _cleanup = ClearFixtureSessions(directory.path().to_path_buf());
@@ -1234,6 +1487,7 @@ async fn clearing_reasoning_override_reconnects_and_restores_native_default() {
         ..fixture_launch(directory.path(), "opaque_record", &log)
     };
     let binding = super::super::ExternalAgentBinding {
+        worker_revision: None,
         profile_id: uuid::Uuid::new_v4().to_string(),
         launch,
         reasoning_effort: Some("deep".into()),
@@ -1681,6 +1935,7 @@ async fn external_protocol_stop_kills_native_descendants_and_retries_in_a_fresh_
     let marker = directory.path().join("orphan.txt");
     let _cleanup = ClearFixtureSessions(directory.path().to_path_buf());
     let binding = super::super::ExternalAgentBinding {
+        worker_revision: None,
         profile_id: uuid::Uuid::new_v4().to_string(),
         launch: fixture_launch(directory.path(), "tree", &marker),
         reasoning_effort: None,

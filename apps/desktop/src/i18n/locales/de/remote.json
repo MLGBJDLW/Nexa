@@ -1,4 +1,5 @@
 {
+  "mobileLocalControlBusy": "Ein gekoppelter Computer steuert dieses Telefon. Beende die Fernsteuerung, bevor du eine lokale Aufgabe startest.",
   "localDrawing": "Lokal zeichnen",
   "penTool": "Stift",
   "arrowTool": "Pfeil",

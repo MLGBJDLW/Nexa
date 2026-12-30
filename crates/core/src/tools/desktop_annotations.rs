@@ -17,7 +17,7 @@ const MISSING: Failure =
 const BOUNDS: Failure = "The annotation crosses the available display or a protected region.";
 
 pub(crate) fn instructions() -> &'static str {
-    "Use action=annotate with one current frame and edits (1-16). Draw only, no pointer input. Coordinates are integer pairs [x,y] in 0..1000 of that frame. Each op=put needs a unique short ASCII id or replaces that id. rect/circle: two opposite corners. label: one point and short public text (font_size 10-36). line: two points. polyline: 2-32 points. For connected lines replace either or both endpoints with source/target {id,port} on a shape (center/top/right/bottom/left); points hold the unbound vertices only. Optional color #RRGGBB, width 1-8, arrow on lines, fill on boxes/ellipses. Other edits: move with id and absolute to:[x,y] for first point, copy with id,new_id,to, erase with id, clear, or undo/redo alone. Use one batch per related diagram. Example: [{\"op\":\"put\",\"id\":\"hint\",\"kind\":\"rect\",\"points\":[[100,100],[300,250]],\"color\":\"#109D88\"}]."
+    "Use action=annotate with one current frame and edits (1-16). Draw only, no pointer input. Coordinates are integer pairs [x,y] in 0..1000 of that frame. Each op=put needs a unique short ASCII id or replaces that id. rect/circle: two opposite corners, fill=true for an area highlight. label: one point and short public text (font_size 10-36). line: two points, arrow=true points to the second. polyline: 2-32 points. highlighter: two points for a translucent yellow stroke over text (width 4-32). For connected lines replace either or both endpoints with source/target {id,port} on a shape (center/top/right/bottom/left). Points hold the unbound vertices only. Optional color #RRGGBB, ordinary width 1-8, arrow on lines, fill on boxes/ellipses. Other edits: move with id and absolute to:[x,y] for first point, copy with id,new_id,to, erase with id, clear, or undo/redo alone. Use one batch per related drawing. Example: [{\"op\":\"put\",\"id\":\"hint\",\"kind\":\"highlighter\",\"points\":[[100,220],[300,220]]}]."
 }
 
 pub(crate) fn schema() -> Value {
@@ -29,12 +29,12 @@ pub(crate) fn schema() -> Value {
         "properties":{
             "op":{"type":"string","enum":["put","move","copy","erase","clear","undo","redo"]},
             "id":id,"new_id":id,"to":point,
-            "kind":{"type":"string","enum":["rect","circle","label","line","polyline"]},
+            "kind":{"type":"string","enum":["rect","circle","label","line","polyline","highlighter"]},
             "text":{"type":"string","minLength":1,"maxLength":40},
             "points":{"type":"array","maxItems":32,"items":point},
             "source":port, "target":port,
             "color":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},
-            "width":{"type":"integer","minimum":1,"maximum":8},
+            "width":{"type":"integer","minimum":1,"maximum":32,"description":"1-8, or 4-32 for a translucent highlighter stroke."},
             "font_size":{"type":"integer","minimum":10,"maximum":36},
             "fill":{"type":"boolean"},"arrow":{"type":"boolean"}
         }
@@ -225,6 +225,7 @@ fn parse(input: &Value) -> Result<Vec<Edit>, Failure> {
                 let line = matches!(kind.as_str(), "line" | "polyline");
                 let geometry = match kind.as_str() {
                     "line" => count == 2,
+                    "highlighter" => points.len() == 2,
                     "polyline" => (2..=32).contains(&count),
                     "rect" | "circle" => {
                         points.len() == 2
@@ -246,7 +247,8 @@ fn parse(input: &Value) -> Result<Vec<Edit>, Failure> {
                     && (matches!(kind.as_str(), "rect" | "circle") || fill.is_none())
                     && (kind == "label" || (font_size.is_none() && text.is_none()))
                     && color.as_deref().is_none_or(|c| rgb(c).is_some())
-                    && (1..=8).contains(&width.unwrap_or(3))
+                    && (if kind == "highlighter" { 4..=32 } else { 1..=8 })
+                        .contains(&width.unwrap_or(if kind == "highlighter" { 16 } else { 3 }))
                     && (10..=36).contains(&font_size.unwrap_or(16))
                     && endpoints.into_iter().all(|b| id_ok(&b.id) && b.id != *id)
             }
@@ -358,12 +360,17 @@ impl Canvas {
                             }
                         }
                     }
+                    let marker = kind == "highlighter";
                     let item = Shape {
                         id,
                         kind,
                         points,
-                        color: color.as_deref().and_then(rgb).unwrap_or([0x14, 0xb8, 0xa6]),
-                        width: width.unwrap_or(3),
+                        color: color.as_deref().and_then(rgb).unwrap_or(if marker {
+                            [0xff, 0xda, 0x24]
+                        } else {
+                            [0x14, 0xb8, 0xa6]
+                        }),
+                        width: width.unwrap_or(if marker { 16 } else { 3 }),
                         fill: fill.unwrap_or(false),
                         arrow: arrow.unwrap_or(false),
                         text: text.map(|t| t.trim().to_owned()),

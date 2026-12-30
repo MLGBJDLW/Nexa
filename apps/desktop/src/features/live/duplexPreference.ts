@@ -1,4 +1,4 @@
-import type { LiveConnection, LiveProtocol, LiveTransport } from './liveTransport';
+import type { LiveConnection, LiveProtocol, LiveSnapshot, LiveTransport } from './liveTransport';
 
 import catalog from '../../../../../shared/duplex-models.mjs';
 
@@ -8,12 +8,14 @@ interface LiveRoute {
   name:string;
   preset:string|null;
   model:string;
+  workspaceDefaultModel?:string;
   translator?:string;
   standaloneVoice?:boolean;
   accountBases?:string[];
   models:LiveModel[];
 }
-const profiles:Record<string,{wire:string; continuous?:boolean; delegation:boolean; frames:boolean}> = catalog.profiles;
+const profiles:Record<string,{wire:string; continuous?:boolean; delegation:boolean; frames:boolean;
+  textInput?:boolean; fastControl?:boolean; functionTools:boolean; transcriber?:string}> = catalog.profiles;
 export const duplexProviders = Object.fromEntries<LiveRoute>(catalog.protocols.map(route=>
   [route.id,{...route,model:route.defaultModel}])) as Record<LiveProtocol,LiveRoute>;
 export function liveModelInfo(protocol:LiveProtocol, model:string) {
@@ -34,7 +36,8 @@ export function isLiveProtocol(value: unknown): value is LiveProtocol {
 }
 
 export function supportsDuplex(connection: LiveConnection, protocol: LiveProtocol) {
-  return connection.voiceConversation && connection.nativeProtocols.includes(protocol);
+  return connection.voiceConversation && connection.nativeProtocols.includes(protocol)
+    && (protocol !== 'openRouterRealtime' || (!connection.externalAgent && !!duplexModels(connection,protocol).length));
 }
 
 export function sessionDelegationHandler(connection: LiveConnection, protocol: LiveProtocol | '', model: string) {
@@ -46,7 +49,64 @@ export function sessionDelegationHandler(connection: LiveConnection, protocol: L
 }
 
 export function duplexModels(connection: LiveConnection, protocol: LiveProtocol) {
-  return connection.duplexModels?.[protocol] ?? [duplexProviders[protocol].model];
+  const models = connection.duplexModels?.[protocol] ?? [duplexProviders[protocol].model];
+  if (protocol !== 'openRouterRealtime') return models;
+  // Voice gateways list transcription and synthesis endpoints too. Keep the
+  // host's order and only offer models with a reviewed conversation profile.
+  return models.filter(model => {
+    const info = liveModelInfo(protocol,model);
+    return !!info?.capabilities && info.status !== 'removed';
+  });
+}
+
+export function supportsLiveFrames(connection: LiveConnection, protocol: LiveProtocol, model: string) {
+  if (connection.audioOnlyModels?.includes(model)) return false;
+  if (protocol !== 'openRouterRealtime') return true;
+  return !!supportsDuplex(connection,protocol) && duplexModels(connection,protocol).includes(model)
+    && liveModelInfo(protocol,model)?.capabilities?.frames === true;
+}
+
+export function supportsLiveText(snapshot?: Pick<LiveSnapshot, 'mode'|'model'|'textInput'> | null) {
+  if (snapshot?.textInput !== true) return false;
+  return snapshot.mode !== 'openRouterRealtime' || routerAcceptsText(snapshot.model);
+}
+
+export function routerAcceptsText(model: string) {
+  const profile = liveModelInfo('openRouterRealtime',model)?.capabilities;
+  return !!profile && profile.textInput !== false && profile.wire !== 'gptLive';
+}
+
+export function supportsLiveTools(connection: LiveConnection, protocol:LiveProtocol, model:string) {
+  if (!connection.toolModels?.includes(model)) return false;
+  return protocol !== 'openRouterRealtime' || (!!supportsDuplex(connection,protocol)
+    && duplexModels(connection,protocol).includes(model)
+    && liveModelInfo(protocol,model)?.capabilities?.functionTools === true);
+}
+
+/** A duplex audio route alone never grants the bar desktop tools. */
+export function supportsOpenRouterControl(connection: LiveConnection, model: string) {
+  const profile = liveModelInfo('openRouterRealtime',model)?.capabilities;
+  return profile?.fastControl === true && !!profile.transcriber
+    && supportsLiveTools(connection,'openRouterRealtime',model)
+    && supportsLiveFrames(connection,'openRouterRealtime',model);
+}
+
+/** Accept a workspace ID or the matching Model Studio API host/base copied from the console.
+ * An invalid workspace must never fall back to a regional credential. The host revalidates the URL. */
+export function qwenVoiceAccountBase(protocol: 'qwenRealtime' | 'qwenAudioLive', region: string, workspace: string) {
+  if (region !== 'beijing' && region !== 'singapore') return null;
+  const input = workspace.trim().toLowerCase();
+  if (!input) {
+    if (protocol !== 'qwenRealtime') return null;
+    const host = region === 'singapore' ? 'dashscope-intl' : 'dashscope';
+    return `https://${host}.aliyuncs.com/compatible-mode/v1`;
+  }
+  const location = region === 'singapore' ? 'ap-southeast-1' : 'cn-beijing';
+  const address = input.match(/^(?:https:\/\/)?([a-z0-9-]+)\.(cn-beijing|ap-southeast-1)\.maas\.aliyuncs\.com(?:\/compatible-mode\/v1)?\/?$/);
+  if (address && address[2] !== location) return null;
+  const id = address?.[1] ?? input;
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id) || id === 'trial' || id === 'token-plan') return null;
+  return `https://${id}.${location}.maas.aliyuncs.com/compatible-mode/v1`;
 }
 
 export function acceptsDuplexSelection(connections: LiveConnection[], selection: DuplexSelection) {
@@ -80,7 +140,7 @@ export async function readDuplexPreference(transport: LiveTransport, requested?:
 export function defaultDuplexSelection(connections: LiveConnection[], chatConnectionId?: string | null): DuplexSelection | null {
   const eligible = connections.flatMap(connection => {
     if (!connection.voiceConversation) return [];
-    const protocols = connection.nativeProtocols.filter(isLiveProtocol);
+    const protocols = connection.nativeProtocols.filter(value => isLiveProtocol(value) && supportsDuplex(connection,value));
     const protocol = protocols.find(value => duplexModels(connection, value).includes(connection.model))
       ?? protocols.find(value => duplexModels(connection, value).length > 0);
     if (!protocol) return [];
@@ -105,7 +165,8 @@ export async function resolveDuplexPreference(transport: LiveTransport, connecti
     }
     // A deleted or unsupported voice-only credential must never silently
     // move a call to a different provider or the active text account.
-    if (chatConnectionId === undefined || saved.connectionId.startsWith('voice-account:')) return null;
+    if (chatConnectionId === undefined || saved.connectionId.startsWith('voice-account:')
+      || saved.protocol === 'openRouterRealtime') return null;
     const account = connections.find(connection => connection.id === saved.connectionId);
     if (account && isLiveProtocol(saved.protocol) && supportsDuplex(account, saved.protocol)) {
       const model = duplexModels(account, saved.protocol)[0];

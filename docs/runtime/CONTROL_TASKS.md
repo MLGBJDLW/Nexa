@@ -13,7 +13,9 @@ or grant in the checkpoint.
 
 For typed navigation, the host recognizes ordered clauses and numbered
 lists of up to 24 steps in English and Chinese. It obtains the first fresh
-view and checks a proposed early answer once per verified position.
+view and checks a proposed early answer against each verified position.
+If the model stops twice after a verified desktop step, the host may
+refresh the view once at that position. It never replays the gesture.
 Guidance, observation-only requests and conditions do not authorize the
 task driver. The operation list supplies progress hints only. Each model
 proposal still passes the native adapter and the user's approval policy.
@@ -27,6 +29,70 @@ operation classes requests a final review. Only a fully verified local
 batch can answer directly. A class match alone cannot prove the user's
 broader objective.
 
+## Screen lookups
+
+Requests such as “open the console, check my remaining credits and box the
+number” describe a result without listing every click. The local Windows
+vision route tracks this [screen goal](../../crates/core/src/nexa_mode/screen_goal.rs)
+within one ordinary request. It keeps the original objective through page
+changes, checks for a current tool image, and withholds premature final
+answers. A search or navigation receipt alone cannot satisfy a numeric
+lookup. If a mark is requested, the host checks the drawing receipt and
+shape before accepting a claim that it appeared. A failure to draw can
+still return a reading with a warning.
+
+For a current-page lookup, the [Windows locator](../../crates/core/src/tools/computer_use_tool/fast_live/locator.rs)
+can search the approved foreground image and visible UI Automation controls
+in parallel. The controls probe reserves part of its 90 ms budget for the
+document beneath the browser toolbar. When OCR is enabled, an installed
+Windows recognizer has up to 140 ms to locate matching labels. Normally
+it receives the visible foreground crop with occluders removed. For a
+verified Windows shell layer in a full desktop share, the same approved
+composite also supplies coarse region matches outside the menu. Those
+matches carry no names, coordinates or control handles. A disabled or
+missing recognizer, a busy worker or a timeout leaves the original image
+available. Targeted hints contain only a match category, role and center
+on that numbered image. They expire with the view and grant no input.
+One result per matching category is retained before filling the remaining
+slots. A group of open browser tabs cannot crowd out a unique page match.
+For a plan balance query, the locator also looks for the usage details
+entry. The controller checks the projected message for this exact call and
+frame before telling the model that a hint is available.
+
+To measure the local stages on Windows with English OCR installed, run
+`cargo test -p nexa-core --lib --no-default-features --features desktop-control -- --ignored fast_locator_reads_synthetic_windows_dashboard_without_desktop_capture fast_desktop_codec_benchmark --test-threads=1 --nocapture`.
+The fixtures use generated images and private offscreen WPF controls.
+They measure JPEG encoding, Base64 and parallel local probes on a dashboard
+and a blank page. The timings exclude desktop capture, model latency,
+network activity and input. The Windows JPEG path has a 110 ms wait limit
+before falling back to the portable encoder. This limit does not include
+the fallback's work.
+
+To check browser coordinates, install the desktop Playwright dependencies,
+Chromium and the Windows English OCR language. Run
+`cargo test -p nexa-core --release --lib --features video -- --ignored fast_locator_follows_a_plan_from_a_real_browser_render_without_desktop_input --nocapture`.
+An isolated Chromium instance renders this [offline dashboard](../../apps/desktop/e2e/fixtures/usage-dashboard.html)
+at two widths. The [fixture runner](../../apps/desktop/scripts/capture-usage-fixture.mjs)
+follows the links, while the Windows locator processes the resulting images
+using only the end goal. Each label's center must land inside the element
+measured by Chromium. This test checks localization. The executor test
+`control_task_screen_goal_keeps_navigating_and_checks_the_box_receipt`
+separately checks model requests, action ordering, early answers and drawing
+receipts. Neither test uses a paid model or a personal browser profile.
+
+The model interprets the pixels. The host checks the answer format and
+the source of the observation. It does not independently verify the number
+with OCR. A login, CAPTCHA, missing permission or ambiguous account can end
+the run with a specific explanation. The host permits up to two corrections
+without progress and eight overall, subject to the existing tool budget.
+User intervention cancels the outstanding plan. The lookup itself grants
+no cross-turn authority.
+
+The [report checks](../../crates/core/src/nexa_mode/screen_goal/report.rs)
+exclude interim narration and retry counts. When a user asks for Token Plan
+credits, a cash balance alone cannot satisfy the lookup. The controller
+can ask for the next relevant view or return an explicit blocked state.
+
 An explicit “continue” can only resume the immediately preceding, finished
 control request in the same conversation with the same model, provider,
 privacy revision, surface and paired target. The host observes the current
@@ -39,6 +105,69 @@ checks the request digest and current route, and includes the complete
 request as quoted user context alongside the next operation number.
 The active request survives trimming of the five-turn panel history.
 A missing or modified original requires a fresh instruction.
+
+### Starting from an open tab
+
+See [screen recovery and evaluation](../development/SCREEN_AGENT_RECOVERY.zh-CN.md)
+for the navigation state, evidence boundaries and offline fixtures.
+The normal bar does not show workflow enrollment. Enter sends a regular
+task. Explicit cross-request grants remain in the avatar or logo menu.
+
+For an eligible local Windows vision request, the controller can ask for
+the first numbered view before the first provider sample. This removes a
+model round trip when the only proposal would be to observe. A current-page
+search uses the local view. An explicit public search followed by a request
+to paste the result into the current window keeps its original search route.
+
+The [scope rules](../../crates/core/src/nexa_mode/screen_goal/scope.rs)
+distinguish reading visible table rows, scrolling for more, locating an
+entry and searching within the current page. A request to find a button
+keeps the user in control. A scoped search can use the supplied query in a
+verified search field. A bare Enter, unrelated text and cross-window input
+are outside that scope. A correction retires the previous lookup directive
+and reading. A changed image also invalidates the previous mark.
+
+For a short follow-up such as “那你查一下”, the private bar can recover the
+subject of a pending lookup from the previous completed run. The sealed
+note holds only an origin turn, a digest and an outcome. The controller
+checks the immediately preceding user request, provider, model, privacy
+revision and control route before reading the original user message. This
+lookup reference expires 30 minutes after the original run finished.
+The new run starts with fresh pixels and a foreground window binding.
+It cannot reuse the prior action, type text or submit. An answered query
+requires an explicit recheck, and a sign-in blocker requires the user to
+say they have signed in. Missing or stale context prompts for the subject.
+
+On Windows, run the `screen_goal`, `control_task_screen_lookup` and
+`control_task_ambiguous_followup` tests with the `desktop-control` feature.
+The executor fixtures use synthetic frames, host receipts and scripted
+model replies. They cover the sequence of actions and model requests.
+They do not measure provider latency or access a live account.
+
+### Preserving the scene through a system menu
+
+[Shell scene tracking](../../crates/core/src/tools/computer_use_tool/fast_live/shell_scene.rs)
+distinguishes Start, Search, the taskbar and the tray. A temporary detail
+view anchored to one foreground owner expires across a shell transition.
+Explicit display peeks remain display-scoped. The compositor uses the
+latest masked pixels. No earlier screenshot fills a hidden region.
+
+The [desktop controller](../../crates/core/src/agent/turn_loop/desktop_progress.rs)
+checks the image attachment, originating tool ID and message revision after
+dispatch and again before a vision sample. If projection loses a required
+image, the host discards stale gestures, expires obsolete pictures and may
+take one fresh observation. A second loss ends the attempt with a report.
+The [projection fixture](../../crates/core/src/agent/tests/observed_control/projection.rs)
+checks the actual PNG bytes in the provider request and counts gestures.
+
+For a verified application-name entry in Windows Search, the host can
+withhold a provisional negative answer and request one full-desktop read
+after 450 ms. It checks the receiver, input epoch, image revision and
+remaining budget again. A prior recovery for a lost image disables this
+retry. Repeating Win, the application name or Enter is prohibited. The
+fresh frame may support a result click in the original receiver. A
+read-only taskbar label can rank visible matches on an approved system
+layer and never supplies permission to switch or launch an app.
 
 ## Opt-in continuation in an interactive Windows session
 
@@ -81,6 +210,9 @@ a verified focus change in the same foreground receiver. Recognized submission t
 combined actions, extra tools and app switches are rejected. Deny All,
 archival, attachment to a project and changes in privacy revision or account
 prevent dispatch. These checks also apply when Allow All is selected.
+The tool schema follows the current step, offering observation and the
+permitted single action. A progress refresh updates matched step counts
+without acquiring another ticket.
 
 The verification gate checks the host receipt, remaining workflow IR
 obligations, cancellation and action reconciliation. Each newly matched

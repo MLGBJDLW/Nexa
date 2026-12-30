@@ -2,6 +2,17 @@ use super::*;
 use crate::tools::ToolOutput;
 use serde_json::{json, Value};
 
+mod browser_readback;
+
+#[cfg(all(windows, feature = "desktop-control"))]
+mod continuity;
+
+#[cfg(all(windows, feature = "desktop-control"))]
+mod handoff;
+
+#[cfg(all(windows, feature = "desktop-control"))]
+mod projection;
+
 #[cfg(all(windows, feature = "desktop-control"))]
 #[tokio::test]
 async fn hybrid_bar_reads_only_the_selected_project_and_revalidates_it() {
@@ -250,10 +261,17 @@ impl Tool for Page {
             ));
         }
         assert_eq!(args["action"], "observe");
-        let page = json!({"sessionId":"s","tabId":"t","observationId":"page-A","elements":[
+        let mut page = json!({"sessionId":"s","tabId":"t","observationId":"page-A","elements":[
             {"name":"Contacts","role":"button","ref":"e_1"},
             {"name":"Calendar","role":"button","ref":"e_2"},
             {"name":"Settings","role":"button","ref":"e_3"}]});
+        for element in page["elements"].as_array_mut().unwrap() {
+            element["enabled"] = json!(true);
+            element["visible"] = json!(true);
+            element["inputType"] = Value::Null;
+            element["href"] = Value::Null;
+            element["tag"] = json!("button");
+        }
         Ok(ToolResult::from_output(
             call.call_id,
             false,
@@ -344,7 +362,7 @@ impl LlmProvider for TextModel {
                     .iter()
                     .find(|tool| tool.name == "computer_use")
                     .unwrap();
-                assert_eq!(def.parameters["properties"]["control"]["type"], "string");
+                let standard = def.parameters["properties"].get("control").is_none();
                 let data = request
                     .messages
                     .iter()
@@ -353,8 +371,21 @@ impl LlmProvider for TextModel {
                     .unwrap()
                     .text_content();
                 let page: Value = serde_json::from_str(&data).unwrap();
-                let control = page["elements"][1]["control"].as_str().unwrap();
-                Some(json!({"action":"click","control":control}))
+                let control = page["elements"][1][if standard { "ref" } else { "control" }]
+                    .as_str()
+                    .unwrap();
+                Some(if standard {
+                    assert!(control.starts_with("@nexa:"));
+                    assert_eq!(page["elements"][1]["fullRef"], "e_2");
+                    assert!(
+                        data.len() <= 433,
+                        "three-control projection grew to {} bytes",
+                        data.len()
+                    );
+                    json!({"action":"click","target":{"kind":"browser"},"target_ref":control})
+                } else {
+                    json!({"action":"click","control":control})
+                })
             }
             _ => {
                 let sampled = request
@@ -364,7 +395,8 @@ impl LlmProvider for TextModel {
                     .find_map(|m| m.tool_calls.as_ref())
                     .unwrap();
                 assert!(
-                    sampled[0].arguments.contains("\"control\""),
+                    sampled[0].arguments.contains("\"control\"")
+                        || sampled[0].arguments.contains("@nexa:"),
                     "replay lost the model's exact choice"
                 );
                 None
@@ -402,27 +434,35 @@ impl LlmProvider for TextModel {
 
 #[tokio::test]
 async fn fast_text_model_selects_one_control_and_still_requires_approval() {
-    check_control_turn(false, false).await;
+    check_control_turn(false, false, true).await;
+}
+
+#[tokio::test]
+async fn standard_chat_short_control_is_approved_once_and_saved_as_the_full_target() {
+    check_control_turn(false, false, false).await;
 }
 
 #[tokio::test]
 async fn fast_computer_use_skips_discovery_thinking_and_action_prompts() {
-    check_control_turn(true, false).await;
+    check_control_turn(true, false, true).await;
 }
 
 #[tokio::test]
 async fn fast_profile_rejects_truncated_gesture_and_restores_full_budget() {
-    check_control_turn(true, true).await;
+    check_control_turn(true, true, true).await;
 }
 
-async fn check_control_turn(panel: bool, truncate_first: bool) {
+async fn check_control_turn(panel: bool, truncate_first: bool, fast: bool) {
     let clicks = Arc::new(AtomicUsize::new(0));
     let approvals = Arc::new(AtomicUsize::new(0));
     let requested = approvals.clone();
-    let mut registry =
-        ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+    let mut registry = ToolRegistry::new();
+    if fast {
+        registry = registry.with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+    }
     registry.register(Box::new(Page(clicks.clone())));
     let mut config = AgentConfig {
+        context_window: Some(65_536),
         model: Some("mock-model".into()),
         native_vision: Some(false),
         require_tool_confirmation: true,
@@ -716,10 +756,15 @@ async fn check_literal_open(samples: usize) {
 #[cfg(all(windows, feature = "desktop-control"))]
 #[tokio::test]
 async fn control_task_default_keeps_working_in_one_turn_after_verified_progress() {
-    // No opt-in grant or external service. The scripted actor proposes a
-    // premature answer after the first gesture. Both actions must complete
+    // No opt-in grant or external service. The scripted actor proposes
+    // two premature answers after the first gesture. Both actions must complete
     // in the same run and against the latest native receipt.
-    struct Actor(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>);
+    struct Actor(
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<String>>>,
+        AtomicUsize,
+    );
     #[async_trait]
     impl LlmProvider for Actor {
         fn name(&self) -> &str {
@@ -741,7 +786,14 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
             let n = self.0.fetch_add(1, Ordering::SeqCst);
             let frame = self.1.load(Ordering::SeqCst);
             assert!(frame > 0, "a local read should precede the model");
-            if n == 2 {
+            if n == 1 {
+                self.3.store(frame, Ordering::SeqCst);
+            }
+            if n == 3 {
+                assert!(
+                    frame > self.3.swap(0, Ordering::SeqCst),
+                    "refresh before resuming"
+                );
                 *self.2.lock().unwrap() = request
                     .messages
                     .iter()
@@ -751,13 +803,13 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
             }
             let args = match n {
                 0 => Some(json!({"action":"scroll","frame":frame,"x":400,"y":500,"scroll_y":2})),
-                2 => Some(json!({"action":"move","frame":frame,"x":450,"y":510})),
+                3 => Some(json!({"action":"move","frame":frame,"x":450,"y":510})),
                 _ => None,
             };
             let chunk = StreamChunk {
                 delta: if args.is_some() {
                     String::new()
-                } else if n == 1 {
+                } else if matches!(n, 1 | 2) {
                     "First step only.".into()
                 } else {
                     "All requested navigation completed.".into()
@@ -811,11 +863,18 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
             out.data = Some(
                 json!({"status":if inspect{"inspection"}else{"input_delivered"},
                 "frame":old+1,"sourceFrame":old,"baselineFrame":old,"captureMs":1,"fullDesktop":true,
-                "screenChanged":true,"targetRegionChanged":true,"inputEpochMatched":true,"sameReceiver":true,
+                "screenChanged":action!="move","targetRegionChanged":action=="scroll","inputEpochMatched":true,"sameReceiver":true,
+                "sameView":true,"foregroundChanged":false,
+                "taskCheck":if action=="move"{Some("cursor_at_target")}else{None},
+                "pointerDispatch":{"action":action,"requestedDelivered":!inspect,"incompleteBatch":false},
                 "evidence":{"delivery":if inspect{"not_sent"}else{"delivered"},"uncertain":false,
-                    "effectObserved":!inspect,"effectVerified":!inspect}}),
+                    "effectObserved":!inspect,"effectVerified":false}}),
             );
             out.llm_content = format!("FRAME {}", old + 1);
+            out.attachments.push(crate::tools::ToolOutputAttachment {
+                name:format!("desktop-{}.png",old+1),mime_type:"image/png".into(),
+                data:json!({"base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
+            });
             Ok(ToolResult::from_output(ctx.call_id, false, out))
         }
     }
@@ -835,7 +894,12 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
     tools.register(Box::new(Screen(frame.clone(), gestures.clone())));
     let user_context = Arc::new(Mutex::new(Vec::new()));
     let executor = AgentExecutor::new(
-        Box::new(Actor(samples.clone(), frame.clone(), user_context.clone())),
+        Box::new(Actor(
+            samples.clone(),
+            frame.clone(),
+            user_context.clone(),
+            AtomicUsize::new(0),
+        )),
         tools,
         AgentConfig {
             model: Some("mock-model".into()),
@@ -877,7 +941,7 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
             .unwrap(),
         0
     );
-    println!("control_task_default steps=2 requests=1 workflow_grants=0 early_answers_withheld=1 model_fixture_samples={}",samples.load(Ordering::SeqCst));
+    println!("control_task_default steps=2 requests=1 workflow_grants=0 early_answers_withheld=2 model_fixture_samples={}",samples.load(Ordering::SeqCst));
 
     // Simulate an interruption after only the first receipt. Even with
     // empty model history, continuation must restore the exact user target,
@@ -903,7 +967,7 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
         INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status)
         VALUES('r2','t2','fast-control-nav','u2','mock-model','fixture','running');").unwrap();
     frame.store(0, Ordering::SeqCst);
-    samples.store(2, Ordering::SeqCst);
+    samples.store(3, Ordering::SeqCst);
     gestures.lock().unwrap().clear();
     user_context.lock().unwrap().clear();
     let (tx, _rx) = mpsc::channel(512);
@@ -928,6 +992,352 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
         .iter()
         .any(|text| text.contains("scroll down then move to May")
             && text.contains("Continue from operation 2")));
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[tokio::test]
+async fn control_task_screen_goal_keeps_navigating_and_checks_the_box_receipt() {
+    // A real fast executor and panel plan with a deterministic provider
+    // and a private test surface. There is no gesture checklist or grant.
+    const WORDS: &str = "帮我打开控制台查一下套餐还剩多少额度，并用方框标出余量";
+    const CURRENT: &str = "我已经打开了一个标签页，想查本月账单状态";
+    use crate::tools::computer_use_tool::fast_live::Desktop;
+    struct Actor(Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>, &'static str);
+    #[async_trait]
+    impl LlmProvider for Actor {
+        fn name(&self) -> &str {
+            "screen-goal-fixture"
+        }
+        async fn list_models(&self) -> Result<Vec<String>, CoreError> {
+            Ok(vec!["mock-model".into()])
+        }
+        async fn health_check(&self) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn complete(&self, _: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
+            unreachable!()
+        }
+        async fn stream_events(
+            &self,
+            request: &CompletionRequest,
+        ) -> Result<BoxStream<'_, crate::llm::ProviderStreamEvent>, CoreError> {
+            let frame = self.1.lock().unwrap().len();
+            let index = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            assert!(
+                frame > 0,
+                "do not spend a provider request asking to see the tab"
+            );
+            if index == 1 {
+                assert!(request.messages.iter().any(|m| m.has_images()));
+            }
+            let (args, reply) = match self.2 {
+                "stall" => {
+                    assert!(index <= 3, "unchanged state cannot earn unlimited retries");
+                    (
+                        None,
+                        match index {
+                            1 => "好的，我先看一下当前标签页，稍后告诉你。",
+                            2 => "我这就去帮您查询。",
+                            _ => "要我继续查询吗？",
+                        },
+                    )
+                }
+                "resume" => {
+                    assert!(request
+                        .messages
+                        .iter()
+                        .any(|m| m.role == Role::User && m.text_content().contains(CURRENT)));
+                    assert!(!request
+                        .messages
+                        .iter()
+                        .any(|m| m.text_content().contains("stale answer")));
+                    let tools = request.tools.as_deref().unwrap();
+                    assert_eq!(tools.len(), 1);
+                    let actions = tools[0].parameters["properties"]["action"]["enum"]
+                        .as_array()
+                        .unwrap();
+                    assert!(!actions
+                        .iter()
+                        .any(|a| a == "type" || a == "press" || a == "switch_app"));
+                    match index {
+                        1 => (
+                            Some(json!({"action":"click","frame":frame,"x":470,"y":250})),
+                            "",
+                        ),
+                        2 => (None, "账单状态为已结清。"),
+                        _ => panic!("a real result must end the turn"),
+                    }
+                }
+                "unbound" => panic!("an unbound nudge must not be sent to the model"),
+                _ => match index {
+                    1 => (
+                        Some(json!({"action":"click","frame":frame,"x":80,"y":155})),
+                        "",
+                    ),
+                    2 => (None, "已打开控制台。"),
+                    3 => (
+                        Some(json!({"action":"click","frame":frame,"x":470,"y":250})),
+                        "",
+                    ),
+                    4 => (None, "找到 Qwen3.8 的入口。"),
+                    5 => (
+                        Some(json!({"action":"click","frame":frame,"x":880,"y":500})),
+                        "",
+                    ),
+                    6 => (None, "剩余额度为 120 次。"),
+                    7 => (
+                        Some(
+                            json!({"action":"highlight","frame":frame,"x":612,"y":400,"highlight_style":"box"}),
+                        ),
+                        "",
+                    ),
+                    8 => (None, "还剩 120 次，已用方框标注。"),
+                    _ => panic!("unexpected model replay after the completed goal"),
+                },
+            };
+            if args.is_some() {
+                assert!(request
+                    .tools
+                    .as_ref()
+                    .is_some_and(|tools| tools.iter().any(|t| t.name == "computer_use")));
+            }
+            let chunk = StreamChunk {
+                delta: reply.into(),
+                tool_call_delta: args.map(|a| ToolCallDelta {
+                    id: format!("screen-{index}"),
+                    name: Some("computer_use".into()),
+                    arguments_delta: a.to_string().into(),
+                    index: Some(0),
+                    thought_signature: None,
+                }),
+                finish_reason: Some(FinishReason::Stop),
+                thinking_delta: None,
+                usage: None,
+            };
+            crate::llm::provider_events_from_chunk_stream(Box::pin(stream::iter(vec![Ok(chunk)])))
+        }
+    }
+    struct Screen(Arc<Mutex<Vec<String>>>, Arc<Desktop>, &'static str);
+    #[async_trait]
+    impl Tool for Screen {
+        fn name(&self) -> &str {
+            "nexa_desktop"
+        }
+        fn description(&self) -> &str {
+            "Isolated console"
+        }
+        fn desktop_camera(&self, _: &str) -> Option<Arc<Desktop>> {
+            Some(self.1.clone())
+        }
+        fn ownership_selector(&self) -> &str {
+            "computer_control"
+        }
+        fn parameters_schema(&self) -> Value {
+            use crate::live_analysis::fast_control;
+            fast_control::desktop_definition(fast_control::definition(), false, true).parameters
+        }
+        fn is_read_only(&self, args: &Value) -> bool {
+            args["action"] != "click"
+        }
+        async fn execute(
+            &self,
+            ctx: crate::tools::ToolExecutionContext<'_>,
+        ) -> Result<ToolResult, CoreError> {
+            let args: Value = serde_json::from_str(ctx.arguments).unwrap();
+            let mut steps = self.0.lock().unwrap();
+            let action = args["action"].as_str().unwrap();
+            let n = steps.len();
+            if n == 0 {
+                assert!(crate::tools::nexa_desktop::RECOVERY_VIEW.with(|v| *v));
+                assert!(!crate::tools::nexa_desktop::LOCAL_RECEIPT.with(|v| *v));
+                assert!(
+                    crate::tools::nexa_desktop::HINT_QUERY.with(|q| q.as_deref() == Some(self.2))
+                );
+            }
+            if action != "observe" {
+                assert_eq!(args["frame"], n, "{args}");
+            }
+            let page = steps.iter().filter(|a| a.as_str() == "click").count()
+                + usize::from(action == "click");
+            let mut output = ToolOutput::text("fixture");
+            let inspect = action == "observe";
+            output.data = Some(if action == "highlight" {
+                assert_eq!(args["highlight_style"], "box");
+                json!({"frame":n,"status":"guide_shown","guideCount":1,
+                    "evidence":{"delivery":"not_sent","uncertain":false}})
+            } else {
+                self.1.publish_test_frame((n + 1) as u64);
+                output.llm_content = format!(
+                    "FRAME {} {} Host observation\n{}",
+                    n + 1,
+                    if self.2 == CURRENT {
+                        ["账单详情", "账单状态为已结清"][page]
+                    } else {
+                        ["Browser", "Dashboard", "Plan", "Remaining 120"][page]
+                    },
+                    json!({"frame":n+1, "controlCount":1, "controlHints":[{"match":"details","x":470,"y":250}]})
+                );
+                output.attachments.push(crate::tools::ToolOutputAttachment {
+                    name: format!("desktop-{}.png", n + 1),
+                    mime_type: "image/png".into(),
+                    data: json!({"base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}),
+                });
+                json!({"frame":n+1,"captureMs":2,"status":if inspect{"inspection"}else{"input_delivered"},
+                    "sourceFrame":n,"baselineFrame":n,"fullDesktop":true,"screenChanged":true,
+                    "targetRegionChanged":true,"sameReceiver":true,"inputEpochMatched":true,
+                    "controlCount":1,"controlHints":[{"match":"details","x":470,"y":250}],
+                    "evidence":{"delivery":if inspect{"not_sent"}else{"delivered"},"effectObserved":!inspect,
+                        "effectVerified":false,"uncertain":false}})
+            });
+            steps.push(action.to_owned());
+            Ok(ToolResult::from_output(ctx.call_id, false, output))
+        }
+    }
+    let db = Database::open_memory().unwrap();
+    let chat = "fast-control-console";
+    db.conn().execute_batch("INSERT INTO conversations(id,provider,model) VALUES('fast-control-console','fixture','mock-model');
+        INSERT INTO messages(id,conversation_id,role,content,artifacts_json,sort_order)
+        VALUES('u','fast-control-console','user','fixture','{\"kind\":\"fastComputerUse\"}',0);
+        INSERT INTO conversation_turns(id,conversation_id,user_message_id) VALUES('t','fast-control-console','u');
+        INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status)
+        VALUES('r','t','fast-control-console','u','mock-model','fixture','running');").unwrap();
+    let gestures = Arc::new(Mutex::new(Vec::new()));
+    let samples = Arc::new(AtomicUsize::new(0));
+    let mut tools =
+        ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+    tools.register(Box::new(Screen(gestures.clone(), Arc::default(), WORDS)));
+    let executor = AgentExecutor::new(
+        Box::new(Actor(samples.clone(), gestures.clone(), "open")),
+        tools,
+        AgentConfig {
+            model: Some("mock-model".into()),
+            system_prompt: format!("{FAST_COMPUTER_USE_PROMPT}\nUse concise replies."),
+            native_vision: Some(true),
+            request_kind: AgentRequestKind::FastComputerUse {
+                minimum_reasoning: false,
+            },
+            panel_plan: Some(
+                crate::nexa_mode::hybrid::Plan::resolve(&db, WORDS, "auto", None).unwrap(),
+            ),
+            tool_approval_mode: ToolApprovalMode::AllowAll,
+            max_iterations: 12,
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = mpsc::channel(1024);
+    let result = executor
+        .run(
+            vec![],
+            vec![ContentPart::Text { text: WORDS.into() }],
+            &db,
+            Some(chat),
+            Some("t"),
+            tx,
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *gestures.lock().unwrap(),
+        ["observe", "click", "click", "click", "highlight"]
+    );
+    assert_eq!(samples.load(Ordering::SeqCst), 8);
+    assert_eq!(result.text_content(), "还剩 120 次，已用方框标注。");
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::TextDelta { delta } = event {
+            assert!(!delta.contains("已打开控制台") && !delta.contains("Qwen3.8"));
+        }
+    }
+
+    // The next three runs use the real note store and launch rows. The
+    // second has only a short follow-up and a stale assistant message.
+    let db = Database::open_memory().unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO conversations(id,provider,model) VALUES(?1,'fixture','mock-model')",
+            [chat],
+        )
+        .unwrap();
+    for (i, (phase, words)) in [
+        ("stall", CURRENT),
+        ("resume", "那你查一下"),
+        ("unbound", "那你查一下"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let turn = format!("turn-{i}");
+        let run = format!("run-{i}");
+        let user = format!("user-{i}");
+        let order = 100 * i as i64;
+        db.conn()
+            .execute(
+                "INSERT INTO messages(id,conversation_id,role,content,artifacts_json,sort_order)
+            VALUES(?1,?2,'user',?3,'{\"kind\":\"fastComputerUse\"}',?4)",
+                rusqlite::params![user, chat, words, order],
+            )
+            .unwrap();
+        db.conn().execute("INSERT INTO conversation_turns(id,conversation_id,user_message_id) VALUES(?1,?2,?3)",
+            rusqlite::params![turn,chat,user]).unwrap();
+        db.conn().execute("INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status)
+            VALUES(?1,?2,?3,?4,'mock-model','fixture','running')",rusqlite::params![run,turn,chat,user]).unwrap();
+        gestures.lock().unwrap().clear();
+        samples.store(0, Ordering::SeqCst);
+        let mut tools =
+            ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        tools.register(Box::new(Screen(gestures.clone(), Arc::default(), CURRENT)));
+        let executor = AgentExecutor::new(
+            Box::new(Actor(samples.clone(), gestures.clone(), phase)),
+            tools,
+            AgentConfig {
+                model: Some("mock-model".into()),
+                system_prompt: FAST_COMPUTER_USE_PROMPT.into(),
+                native_vision: Some(true),
+                request_kind: AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: true,
+                },
+                panel_plan: Some(
+                    crate::nexa_mode::hybrid::Plan::resolve(&db, words, "auto", None).unwrap(),
+                ),
+                tool_approval_mode: ToolApprovalMode::AllowAll,
+                max_iterations: 8,
+                ..Default::default()
+            },
+        );
+        let (tx, _rx) = mpsc::channel(512);
+        let result = executor
+            .run(
+                vec![Message::text(Role::Assistant, "stale answer")],
+                vec![ContentPart::Text { text: words.into() }],
+                &db,
+                Some(chat),
+                Some(&turn),
+                tx,
+                order + 1,
+            )
+            .await
+            .unwrap();
+        let answer = result.text_content();
+        match phase {
+            "stall" => {
+                assert!(answer.contains("暂停"), "{answer}");
+                assert_eq!(*gestures.lock().unwrap(), ["observe"]);
+                assert_eq!(samples.load(Ordering::SeqCst), 3);
+            }
+            "resume" => {
+                assert_eq!(answer, "账单状态为已结清。");
+                assert_eq!(*gestures.lock().unwrap(), ["observe", "click"]);
+                assert_eq!(samples.load(Ordering::SeqCst), 2);
+            }
+            _ => {
+                assert!(answer.contains("哪一项"), "{answer}");
+                assert!(gestures.lock().unwrap().is_empty());
+                assert_eq!(samples.load(Ordering::SeqCst), 0);
+            }
+        }
+        db.finish_agent_task_run(&run, "completed", None, None, None)
+            .unwrap();
+    }
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]

@@ -233,6 +233,31 @@ fn project_phone_nodes(content: &str, budget: usize) -> Option<String> {
     let Value::Object(mut root) = serde_json::from_str(content).ok()? else {
         return None;
     };
+    if let Some(Value::Array(apps)) = root.remove("apps") {
+        // Keep a contiguous prefix of complete entries, including canOpen.
+        // A page cut for model context must resume at its first unseen app.
+        let start = root.get("offset").and_then(Value::as_u64);
+        let mut count = apps.len();
+        let mut page = Value::Object(root);
+        page["apps"] = Value::Array(apps);
+        while count > 0 {
+            if page.to_string().len() <= budget {
+                return Some(page.to_string());
+            }
+            page["apps"].as_array_mut()?.pop();
+            count -= 1;
+            page["hasMore"] = json!(true);
+            if let Some(offset) = start.and_then(|v| v.checked_add(count as u64)) {
+                page["nextOffset"] = json!(offset);
+            } else {
+                page.as_object_mut()?.remove("nextOffset");
+                page["recovery"] = json!("Use a narrower app name or package query.");
+            }
+        }
+        page.as_object_mut()?.remove("nextOffset");
+        page["recovery"] = json!("Use a narrower app name or package query.");
+        return Some(page.to_string());
+    }
     if !valid_handle(root.get("observationId")) || !valid_handle(root.get("packageName")) {
         return None;
     }
@@ -475,6 +500,21 @@ fn update_counts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_app_pages_resume_at_the_first_entry_omitted_from_model_context() {
+        let rows = (0..40).map(|i| json!({"packageName":format!("app.{i}"),"name":"时钟".repeat(12),"canOpen":i==0})).collect::<Vec<_>>();
+        let input =
+            json!({"deviceId":"local","apps":rows,"offset":40,"hasMore":true,"nextOffset":80});
+        let text = project_observation("phone_control", &input.to_string(), 660).unwrap();
+        assert!(text.len() <= 660);
+        let page: Value = serde_json::from_str(&text).unwrap();
+        let n = page["apps"].as_array().unwrap().len();
+        assert!(n > 0 && n < 40);
+        assert_eq!(page["apps"], json!(&rows[..n]));
+        assert_eq!(page["nextOffset"], 40 + n);
+        assert_eq!(page["deviceId"], "local");
+    }
 
     #[test]
     fn fast_hint_projection_omits_whole_labels_and_preserves_the_receipt() {

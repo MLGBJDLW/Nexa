@@ -65,7 +65,9 @@ pub(super) fn tool_declarations(
             }
             function["parameters"] = if matches!(
                 protocol,
-                NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::GrokVoice
+                NativeLiveProtocol::OpenAiRealtime
+                    | NativeLiveProtocol::OpenRouterRealtime
+                    | NativeLiveProtocol::GrokVoice
             ) {
                 crate::llm::tool_schema::object_parameters(&definition.parameters)
             } else {

@@ -105,11 +105,13 @@ export function registerWorkflowTrials(test: typeof import('../../apps/desktop/e
         await page.getByTestId('open-computer-use-panel').click();
         const bar=page.getByTestId('computer-use-panel');
         const editor=bar.getByRole('textbox');
+        if(scheduling) await editor.fill(prompt);
+        await bar.locator('.cu-avatar').click({button:'right'});
+        await bar.getByTestId('fast-task-tools').click();
         if(!scheduling) {
-          await bar.getByTestId('fast-task-tools').click();
           if (await bar.getByTestId('fast-task-opt-in').isChecked()) throw new Error('Automatic continuation was enabled at startup.');
+          await editor.fill(prompt);
         }
-        await editor.fill(prompt);
         if(scheduling) await bar.getByTestId('fast-task-direct').waitFor();
         await page.evaluate(()=>{ (window as any).__paired.zero=performance.now(); });
         if(scheduling) await bar.getByTestId('fast-task-direct').click();

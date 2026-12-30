@@ -688,6 +688,7 @@ fn trusted_budget_target(tag: &str, role: &str, input_type: Option<&str>) -> Bro
         value: None,
         value_truncated: None,
         checked: None,
+        pressed: None,
         options: None,
         option_count: None,
         selected_values: None,
@@ -708,6 +709,23 @@ fn trusted_budget_target(tag: &str, role: &str, input_type: Option<&str>) -> Bro
             css_path: None,
             text_hash: None,
         },
+    }
+}
+
+#[test]
+fn browser_button_pressed_state_survives_the_native_observation_roundtrip() {
+    let element = trusted_budget_target("button", "button", Some("button"));
+    let mut wire = serde_json::to_value(element).unwrap();
+    assert!(wire.get("pressed").is_none());
+    // A general interaction result cannot be coerced into a control state.
+    wire["changed"] = serde_json::json!(true);
+    let legacy: BrowserElement = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(legacy.pressed, None);
+    for pressed in [false, true] {
+        wire["pressed"] = serde_json::json!(pressed);
+        let measured: BrowserElement = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(measured.pressed, Some(pressed));
+        assert_eq!(serde_json::to_value(measured).unwrap()["pressed"], pressed);
     }
 }
 

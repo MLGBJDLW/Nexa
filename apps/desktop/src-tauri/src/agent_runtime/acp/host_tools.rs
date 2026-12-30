@@ -146,12 +146,17 @@ impl Bridge {
         })
     }
 
-    pub(super) async fn isolated_server(&mut self) -> Result<nexa_core::mcp::McpServer> {
+    pub(super) async fn isolated_server(
+        &mut self,
+        distribution: Option<&str>,
+    ) -> Result<nexa_core::mcp::McpServer> {
+        #[cfg(not(windows))]
+        let _ = distribution;
         // The peer can start only executables inside its sandbox. It can use the
         // authenticated loopback endpoint directly when its handshake advertises HTTP.
         #[cfg(windows)]
         let port = {
-            let relay = wsl_relay::WslRelay::start(self.state.clone()).await?;
+            let relay = wsl_relay::WslRelay::start(self.state.clone(), distribution).await?;
             let port = relay.port;
             self.wsl = Some(relay);
             port
@@ -373,7 +378,11 @@ mod tests {
             .unwrap();
         let (export, _) = KnowledgeExport::scoped(&db, std::slice::from_ref(&source.id)).unwrap();
         let mut bridge = Bridge::knowledge(export).await.unwrap();
-        let server = bridge.isolated_server().await.unwrap();
+        let distribution = std::env::var("NEXA_TEST_WSL_DISTRIBUTION").ok();
+        let server = bridge
+            .isolated_server(distribution.as_deref())
+            .await
+            .unwrap();
         let stdio =
             super::super::mcp::project_worker(std::slice::from_ref(&server), &json!({})).unwrap();
         let http =
@@ -383,7 +392,11 @@ mod tests {
         assert!(stdio[0].get("url").is_none());
         assert_eq!(http[0]["type"], "http");
         assert!(http[0].get("command").is_none());
-        let mut args = vec!["--exec".into(), server.command.unwrap()];
+        let mut args = Vec::new();
+        if let Some(name) = distribution {
+            args.extend(["--distribution".into(), name]);
+        }
+        args.extend(["--exec".into(), server.command.unwrap()]);
         args.extend(serde_json::from_str::<Vec<String>>(&server.args.unwrap()).unwrap());
         let launch = ExternalAgentLaunch {
             executable: Some("wsl.exe".into()),

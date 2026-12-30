@@ -7535,6 +7535,44 @@ data: [DONE]
     }
 
     #[test]
+    fn qwen4_token_plan_effort_and_explicit_budget_are_distinct_on_the_wire() {
+        for endpoint in [
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        ] {
+            let config = endpoint_config(ProviderType::Qwen, endpoint);
+            let mut request = endpoint_reasoning_request("qwen4-max");
+            request.reasoning_enabled = Some(true);
+            for stream in [false, true] {
+                for effort in [None, Some(ReasoningEffort::High)] {
+                    request.thinking_budget = effort.as_ref().map(|_| 131_072);
+                    request.reasoning_effort = effort;
+                    let body = serde_json::to_value(build_request_body_with_config(
+                        &request,
+                        stream,
+                        Some(&config),
+                    ))
+                    .unwrap();
+                    assert_eq!(body["reasoning_effort"], "high");
+                    assert!(body.get("thinking_budget").is_none());
+                }
+                for tokens in [8_192, 131_072] {
+                    request.reasoning_effort = None;
+                    request.thinking_budget = Some(tokens);
+                    let body = serde_json::to_value(build_request_body_with_config(
+                        &request,
+                        stream,
+                        Some(&config),
+                    ))
+                    .unwrap();
+                    assert_eq!(body["thinking_budget"], tokens);
+                    assert!(body.get("reasoning_effort").is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn qwen38_effort_aliases_and_budget_are_mutually_exclusive_on_token_plan() {
         let mut request = endpoint_reasoning_request("qwen3.8-max");
         request.reasoning_enabled = Some(true);

@@ -1,0 +1,62 @@
+{
+  "noise": [
+    "[noise] [keyboard typing]",
+    "【风扇声】（咳嗽声）",
+    "[typing] [chime]",
+    "[noise][music]",
+    "（键盘声）[cough]",
+    "<fan> [breathing]",
+    "[keyboard] [typing] [fan noise]",
+    "[chime] [noise]"
+  ],
+  "stop": [
+    "停止",
+    "stop",
+    "pause",
+    "暂停",
+    "暫停",
+    "[noise] [typing] stop",
+    "[noise] 我来接管",
+    "I will take over",
+    "стоп",
+    "ストップ",
+    "멈춰",
+    "정지",
+    "arrête",
+    "detente",
+    "para",
+    "pare",
+    "stopp",
+    "让我接管"
+  ],
+  "commands": [
+    "暂停正在播放的视频",
+    "Pause the video",
+    "Para abrir este documento",
+    "[noise] 不对，换第二个",
+    "输入 [noise] Stop!",
+    "播放背景音乐",
+    "turn off keyboard noise",
+    "Перейди на следующую страницу",
+    "資料を開く",
+    "다음 페이지를 열어",
+    "Öffne die Datei",
+    "ouvrez le dossier"
+  ],
+  "scores": {
+    "baseline": {
+      "noise_turns_with_partial_interruption": "8/8",
+      "final_ambient": "0/8",
+      "noise_actionable": "8/8",
+      "stop": "4/18",
+      "preserved_real_words": "12/12"
+    },
+    "candidate": {
+      "noise_turns_with_partial_interruption": "0/8",
+      "final_ambient": "8/8",
+      "noise_actionable": "0/8",
+      "stop": "18/18",
+      "preserved_real_words": "12/12"
+    }
+  }
+}

@@ -3,6 +3,34 @@ use super::AgentConfig;
 use crate::error::CoreError;
 use serde::{Deserialize, Serialize};
 
+/// Older clients could save both the selected level and the suggested
+/// numeric budget. Resolve that conflict only on routes that explicitly
+/// declare these controls exclusive. The same number on its own is a valid
+/// user-selected budget.
+pub(super) fn selected_thinking_budget(
+    provider: &str,
+    base_url: Option<&str>,
+    model: &str,
+    effort: Option<&str>,
+    budget: Option<i64>,
+) -> Option<i64> {
+    let (Some(level), Some(_)) = (effort, budget) else {
+        return budget;
+    };
+    let exclusive = crate::provider_catalog::find_endpoint_model_preset(provider, base_url, model)
+        .and_then(|preset| preset.capabilities.as_ref())
+        .and_then(|caps| caps.reasoning.as_ref())
+        .is_some_and(|reasoning| {
+            reasoning.effort_budget_exclusive
+                && reasoning.effort_levels.iter().any(|option| option == level)
+        });
+    if exclusive {
+        None
+    } else {
+        budget
+    }
+}
+
 pub(crate) fn read_selection(
     row: &rusqlite::Row<'_>,
     column: usize,
@@ -27,7 +55,13 @@ impl From<&AgentConfig> for TurnModelSelection {
             reasoning_enabled: config.reasoning_enabled,
             service_tier: config.service_tier,
             reasoning_effort: config.reasoning_effort.clone(),
-            thinking_budget: config.thinking_budget,
+            thinking_budget: selected_thinking_budget(
+                &config.provider,
+                config.base_url.as_deref(),
+                &config.model,
+                config.reasoning_effort.as_deref(),
+                config.thinking_budget,
+            ),
         }
     }
 }
@@ -39,7 +73,13 @@ impl From<&crate::connection_sync::SharedModelConnection> for TurnModelSelection
             reasoning_enabled: connection.reasoning_enabled,
             service_tier: connection.service_tier,
             reasoning_effort: connection.reasoning_effort.clone(),
-            thinking_budget: connection.thinking_budget,
+            thinking_budget: selected_thinking_budget(
+                &connection.provider,
+                connection.base_url.as_deref(),
+                &connection.model,
+                connection.reasoning_effort.as_deref(),
+                connection.thinking_budget,
+            ),
         }
     }
 }
@@ -263,7 +303,13 @@ impl TurnModelSelection {
         selected.reasoning_effort =
             self.selected_effort(&saved.provider, saved.base_url.as_deref());
         selected.reasoning_enabled = Some(selected.reasoning_effort.as_deref() != Some("none"));
-        selected.thinking_budget = self.thinking_budget.filter(|budget| *budget > 0);
+        selected.thinking_budget = selected_thinking_budget(
+            &saved.provider,
+            saved.base_url.as_deref(),
+            &selected.model,
+            selected.reasoning_effort.as_deref(),
+            self.thinking_budget.filter(|budget| *budget > 0),
+        );
         Ok(selected)
     }
 
@@ -276,7 +322,13 @@ impl TurnModelSelection {
         saved.service_tier = self.service_tier_for(&saved.provider, saved.base_url.as_deref());
         saved.reasoning_effort = self.selected_effort(&saved.provider, saved.base_url.as_deref());
         saved.reasoning_enabled = Some(saved.reasoning_effort.as_deref() != Some("none"));
-        saved.thinking_budget = self.thinking_budget.filter(|budget| *budget > 0);
+        saved.thinking_budget = selected_thinking_budget(
+            &saved.provider,
+            saved.base_url.as_deref(),
+            &saved.model,
+            saved.reasoning_effort.as_deref(),
+            self.thinking_budget.filter(|budget| *budget > 0),
+        );
         Ok(())
     }
 
@@ -352,6 +404,72 @@ impl TurnModelSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qwen4_token_plan_legacy_budget_is_removed_only_with_an_exclusive_level() {
+        let db = crate::db::Database::open_memory().unwrap();
+        let endpoint = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+        let mut input: super::super::SaveAgentConfigInput =
+            serde_json::from_value(serde_json::json!({
+                "id":"token-fixture", "name":"Token Plan", "provider":"qwen", "baseUrl":endpoint,
+                "model":"qwen4-max", "apiKey":"sk-sp-not-a-credential", "isDefault":true,
+                "reasoningEnabled":true, "reasoningEffort":"high", "thinkingBudget":131072
+            }))
+            .unwrap();
+        let saved = db.save_agent_config(&input).unwrap();
+        assert_eq!(saved.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(saved.thinking_budget, None);
+        let stored: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT thinking_budget FROM agent_configs WHERE id=?1",
+                [&saved.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, None);
+        db.conn()
+            .execute(
+                "UPDATE agent_configs SET thinking_budget=131072 WHERE id=?1",
+                [&saved.id],
+            )
+            .unwrap();
+        for loaded in [
+            db.get_agent_config(&saved.id).unwrap(),
+            db.get_default_agent_config().unwrap().unwrap(),
+            db.list_agent_configs().unwrap().remove(0),
+        ] {
+            assert_eq!(loaded.reasoning_effort.as_deref(), Some("high"));
+            assert_eq!(loaded.thinking_budget, None);
+        }
+        let mut selection = TurnModelSelection::from(&saved);
+        selection.thinking_budget = Some(131_072);
+        assert_eq!(selection.apply(&saved).unwrap().thinking_budget, None);
+        selection.reasoning_effort = None;
+        assert_eq!(
+            selection.apply(&saved).unwrap().thinking_budget,
+            Some(131_072)
+        );
+        input.reasoning_effort = None;
+        for tokens in [131_072, 8_192] {
+            input.thinking_budget = Some(tokens);
+            assert_eq!(
+                db.save_agent_config(&input).unwrap().thinking_budget,
+                Some(tokens)
+            );
+        }
+        assert_eq!(
+            selected_thinking_budget(
+                "qwen",
+                Some("https://custom.invalid/v1"),
+                "qwen4-max",
+                Some("high"),
+                Some(131_072)
+            ),
+            Some(131_072)
+        );
+    }
+
     #[test]
     fn conversation_choice_survives_connection_edits_and_default_changes() {
         let db = crate::db::Database::open_memory().unwrap();

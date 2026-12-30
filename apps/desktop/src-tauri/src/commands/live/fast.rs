@@ -83,6 +83,8 @@ fn route(
             .is_some_and(|models| models.contains(&model.as_str()))
         || !protocol.supports_function_tools(&model)
         || protocol.is_voice_only(&model)
+        || (protocol == NativeLiveProtocol::OpenRouterRealtime
+            && !voice_input::supported(protocol, &model))
     {
         return Err(
             "Choose a visual realtime model with native tools in Nexa Mode settings.".into(),
@@ -109,16 +111,13 @@ fn input_recognizer(
     account: &str,
     protocol: NativeLiveProtocol,
 ) -> Option<String> {
+    // Omni only accepts its built-in transcriber, even if a separate ASR
+    // model has been selected under the same Model Studio connection.
     (speech.connection_id.as_deref() == Some(account)
-        && matches!(
-            (protocol, speech.api_style.as_str()),
-            (
-                NativeLiveProtocol::OpenAiRealtime,
-                "openai_realtime_transcription"
-            ) | (NativeLiveProtocol::QwenRealtime, "dashscope_realtime_asr")
-        ))
-    .then(|| speech.model.trim().to_owned())
-    .filter(|s| !s.is_empty())
+        && protocol == NativeLiveProtocol::OpenAiRealtime
+        && speech.api_style == "openai_realtime_transcription")
+        .then(|| speech.model.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 pub(super) struct Active {
@@ -1466,13 +1465,11 @@ mod tests {
         assert_eq!(input_recognizer(&speech, "other", OpenAiRealtime), None);
         assert_eq!(input_recognizer(&speech, "voice", QwenRealtime), None);
         speech.api_style = "dashscope_realtime_asr".into();
-        assert_eq!(
-            input_recognizer(&speech, "voice", QwenRealtime).as_deref(),
-            Some("selected-asr")
-        );
-        assert_eq!(input_recognizer(&speech, "voice", GeminiLive), None);
-        speech.model = " ".into();
         assert_eq!(input_recognizer(&speech, "voice", QwenRealtime), None);
+        assert_eq!(input_recognizer(&speech, "voice", GeminiLive), None);
+        speech.api_style = "openai_realtime_transcription".into();
+        speech.model = " ".into();
+        assert_eq!(input_recognizer(&speech, "voice", OpenAiRealtime), None);
     }
 
     #[cfg(windows)]

@@ -214,6 +214,9 @@ export type AppShellOutletContext = {
 const router = createBrowserRouter(
   createRoutesFromElements(
     <>
+      <Route path="/fast-drawing" hydrateFallbackElement={null} lazy={async () => {
+        return { Component: (await import('./features/computerUse/DesktopDrawing')).DesktopDrawing };
+      }} />
       <Route path="/fast-pointer-reply" hydrateFallbackElement={null} lazy={async () => {
         const { FastPointerReplyPage } = await import('./features/computerUse/FastPointerReply');
         return { Component: FastPointerReplyPage };

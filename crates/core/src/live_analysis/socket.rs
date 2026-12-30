@@ -61,7 +61,18 @@ pub(super) fn client_builder() -> reqwest::ClientBuilder {
 }
 
 pub(super) async fn connect(config: &NativeLiveConfig) -> Result<Socket, LinkError> {
-    let request = config.request()?;
+    connect_for(config, false).await
+}
+
+pub(super) async fn connect_for(
+    config: &NativeLiveConfig,
+    transcribe: bool,
+) -> Result<Socket, LinkError> {
+    let request = if transcribe {
+        config.request_with_transcription(true)?
+    } else {
+        config.request()?
+    };
     let client = client_builder()
         .build()
         .map_err(|_| "Unable to initialize the Live network client")?;

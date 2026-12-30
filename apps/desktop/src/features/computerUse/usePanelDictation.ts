@@ -1,5 +1,6 @@
 import { panelErrorKey } from './panel';
 import { captureMeter } from './voiceMeter';
+import { isPanelStop } from './controlSpeech';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
@@ -12,6 +13,8 @@ export function usePanelDictation(options: {
   scope: string;
   enabled: boolean;
   autoFinish: boolean;
+  continuous: boolean;
+  onAddressedStop: (id: string) => void;
   onFinal: (id: string, text: string, interrupted: boolean, playback: boolean) => void;
   onError: (message: string) => void;
 }) {
@@ -25,6 +28,7 @@ export function usePanelDictation(options: {
   const operating = useRef(false);
   const [levels, setLevels] = useState<number[]>([]);
   const playback = useRef(false);
+  const interim = useRef<((text:string)=>void) | null>(null);
   const [pending, setPending] = useState(false);
   const cancel = useCallback((expected?: string) => {
     if (owner.current === null || (expected && owner.current !== expected)) return false;
@@ -77,19 +81,38 @@ export function usePanelDictation(options: {
 
   // Only incoming microphone PCM may trigger an automatic pause.
   // Only normalized levels cross to the small native bar, never microphone PCM.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const analyser = runtime.analyser;
     if (!options.enabled || !runtime.isRecording || !analyser) return;
     let lastProbe = -Infinity;
     let probing:Promise<void> | undefined;
     let active = true;
     let ending=false;
+    let heard = false;
+    let shortStop = false;
+    let revision = 0;
+    // Interim captions may precede real microphone audio or be replaced
+    // while a playback probe is outstanding. Neither case can stop a task.
+    interim.current = text => {
+      const id = owner.current;
+      const current = ++revision;
+      shortStop = heard && !playback.current && latest.current.options.continuous && isPanelStop(text);
+      if (!id || !shortStop || ending || !isPanelStop(text,true)) return;
+      void Promise.resolve(probing).then(() => {
+        const {runtime, options} = latest.current;
+        if (active && owner.current === id && revision === current && !operating.current && !ending &&
+            !playback.current && options.continuous && runtime.isRecording && runtime.partialTranscript === text) {
+          options.onAddressedStop(id);
+        }
+      });
+    };
     const current=captureMeter(setLevels,options.autoFinish ? edge=>{
       const id = owner.current;
       if (!id || operating.current) return;
       if (ending) return;
       const now = performance.now();
       if (edge === 'speech') {
+        heard = true;
         if (isTauri() && !probing && !playback.current && now - lastProbe >= 135) {
           lastProbe = now;
           probing = invoke<boolean>('computer_use_playback_active_cmd').then(result => {
@@ -106,14 +129,17 @@ export function usePanelDictation(options: {
           if (active && owner.current===id && !operating.current) void record(id,true,true);
         });
       }
-    } : undefined);
+    } : undefined, () => shortStop && !playback.current);
     meter.current=current;
     const close=current.fallback(analyser);
-    return () => { active=false;close();if(meter.current===current)meter.current=null; };
+    return () => { active=false;close();interim.current=null;if(meter.current===current)meter.current=null; };
   }, [runtime.analyser, runtime.isRecording, options.enabled, options.autoFinish, record]);
+  useLayoutEffect(() => {
+    interim.current?.(runtime.partialTranscript);
+  }, [runtime.partialTranscript]);
   return {
     record, cancel, id: owner.current, recording: runtime.isRecording, processing: pending || runtime.busy,
     active: pending || runtime.isRecording || runtime.busy,
-    levels, playback: playback.current, partial: runtime.partialTranscript,
+    levels,
   };
 }

@@ -451,6 +451,10 @@ impl Tool for NativeBrowserSessionTool {
         "browser_session"
     }
 
+    fn active_browser_tab(&self, conversation_id: &str) -> Option<(String, String, u64)> {
+        self.state.active_read_target(conversation_id)
+    }
+
     fn description(&self) -> &str {
         "Operate the user-visible Nexa Browser Workspace. The Agent and user share the same native WebView session, tabs, cookies, DOM, and control lease. Use list_sessions/list_tabs to recover existing pages. create_session with url or open_tab returns the initial page screenshot and observation-scoped refs in one call. show_workspace expands the existing browser; hide_workspace collapses it while preserving tabs and revoking pending inputs. Use fresh observations before interactions; refs are rejected after user takeover, collapse, or page changes. Action receipts separate input delivery, observed change and requested state matching; a page change alone does not verify the user goal."
     }
@@ -1281,6 +1285,9 @@ impl Tool for NativeBrowserSessionTool {
                     .state
                     .act(BrowserActRequest {
                         mode: context.computer_use_mode(),
+                        allow_short_feedback: context.computer_use_mode().is_fast()
+                            || matches!(context.db.desktop_action_pace(),
+                                Ok(nexa_core::tools::computer_use_tool::pacing::DesktopActionPace::Fast)),
                         highlight_style: args.highlight_style.as_deref(),
                         guide_label: args.guide_label.as_ref(),
                         coordinate_space: args.coordinate_space.unwrap_or_default(),

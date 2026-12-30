@@ -65,6 +65,8 @@ pub struct Command {
 pub struct Status {
     id: String,
     state: &'static str,
+    matched_steps: usize,
+    total_steps: usize,
     remaining: u8,
     limit: u8,
     expires_at: i64,
@@ -246,6 +248,8 @@ impl Grant {
         Status {
             id,
             state,
+            matched_steps: self.task.position(),
+            total_steps: self.task.position() + self.task.remaining(),
             remaining: self.remaining,
             limit: budget(self.task.position() + self.task.remaining()).0,
             expires_at: self.expires,
@@ -597,6 +601,11 @@ fn command(conn: &Connection, cmd: Command) -> Result<Status, CoreError> {
             g.observed = false;
         } else if g.owner != owner {
             return Err(refused());
+        } else if cmd.action == "progress" {
+            // An active stream can outlive the database commit. A UI refresh
+            // must never settle the run, consume a renewal or issue a ticket.
+            g.valid(conn, chat)?;
+            return Ok(g.status(id, None));
         } else if !g.state.is_terminal() {
             if cmd.action == "cancel" {
                 g.transition(State::Cancelled)?;
@@ -728,7 +737,10 @@ impl Lease {
                 || g.origin_turn.as_deref() != Some(note.task_id.as_deref().unwrap_or(&self.turn)) {
                 return Err(refused());
             }
-            Ok(format!("The host matched the first {} operations. Next is step {} in the original window, class {}. There are {} steps left. Observe first, then use one fresh frame-bound gesture per tool call. Continue through the remaining requested steps in this run as the host confirms each effect. Never replay a completed step, submit, change apps or combine gestures. Only an explicit Tab or ReverseTab step permits press with tab or shift+tab respectively, after review. Stop on ambiguity, refusal, cancellation or unconfirmed effects. Report the outcome after all steps or a blocker.",g.task.position(),g.task.position()+1,g.task.workflow_action().ok_or_else(refused)?,g.task.remaining()))
+            if g.task.workflow_action().is_none() {
+                return Err(refused());
+            }
+            Ok(format!("This run starts with {} operations matched. Use the current computer_use definition for the next step as the host confirms each effect. Continue in the original window with one fresh frame-bound gesture at a time. Never replay a completed step, submit, change apps or combine gestures. Only an explicit Tab or ReverseTab step permits press with tab or shift+tab respectively, after review. Stop on ambiguity, refusal, cancellation or unconfirmed effects. Report the outcome after all steps or a blocker.",g.task.position()))
         })
     }
     pub(crate) fn receipt(
@@ -864,24 +876,66 @@ impl Lease {
     }
 }
 
+fn gesture_fields(action: &str) -> Option<&'static [&'static str]> {
+    Some(match action {
+        "click" => &["action", "frame", "x", "y", "button", "click_count"],
+        "move" => &["action", "frame", "x", "y"],
+        "type" => &["action", "frame", "text"],
+        "press" => &["action", "frame", "key_sequence"],
+        "drag" => &["action", "frame", "x", "y", "to_x", "to_y"],
+        "scroll" => &["action", "frame", "x", "y", "scroll_x", "scroll_y"],
+        _ => return None,
+    })
+}
+
+/// Project only the current approved operation and a fresh observation.
+/// Never advertise a compound click/type or a batch the lease would deny.
+/// The projection cannot enable an action the original tool did not offer.
+pub(crate) fn step_definition(
+    original: &crate::llm::ToolDefinition,
+    task: &Checklist,
+) -> Option<crate::llm::ToolDefinition> {
+    let action = task.workflow_action()?;
+    let allowed = gesture_fields(action)?;
+    let mut tool = original.clone();
+    let fields = tool.parameters["properties"].as_object_mut()?;
+    let actions = fields.get_mut("action")?["enum"].as_array_mut()?;
+    actions.retain(|op| op == "observe" || op == action);
+    if !actions.iter().any(|op| op == action) || !actions.iter().any(|op| op == "observe") {
+        return None;
+    }
+    fields.retain(|name, _| {
+        allowed.contains(&name.as_str())
+            || name == "wait_ms"
+            || (name == "wait_for" && !matches!(action, "type" | "press"))
+    });
+    if let Some(key) = task.workflow_key() {
+        *fields.get_mut("key_sequence")? = serde_json::json!({"type":"string","enum":[key]});
+    }
+    if let Some(button) = fields.get_mut("button") {
+        *button = serde_json::json!({"type":"string","enum":["left"]});
+    }
+    if let Some(count) = fields.get_mut("click_count") {
+        *count = serde_json::json!({"type":"integer","enum":[1]});
+    }
+    tool.description = format!(
+        "Step {} of {}. Use {action} for the next requested target in the original window. Use only the latest FRAME number for input. Coordinates are normalized 0 to 1000 over the entire image. One gesture only. If the target is still loading, use observe without a frame. A receipt includes the next view. Never repeat a previous step. Stop on a blocker or uncertain effect.",
+        task.position() + 1, task.position() + task.remaining()
+    );
+    Some(tool)
+}
+
 impl Grant {
     #[cfg(any(test, all(windows, feature = "desktop-control")))]
     fn reserve_input(&mut self, args: &Value, target: Receiver) -> Result<(), CoreError> {
         let action = args["action"].as_str().ok_or_else(refused)?;
-        let allowed = match action {
-            "click" => &["action", "frame", "x", "y", "button", "click_count"] as &[&str],
-            "move" => &["action", "frame", "x", "y"],
-            "type" => &["action", "frame", "text"],
-            "press"
-                if self.task.workflow_key().is_some()
-                    && self.task.workflow_key() == args["key_sequence"].as_str() =>
-            {
-                &["action", "frame", "key_sequence"]
-            }
-            "drag" => &["action", "frame", "x", "y", "to_x", "to_y"],
-            "scroll" => &["action", "frame", "x", "y", "scroll_x", "scroll_y"],
-            _ => return Err(refused()),
-        };
+        let allowed = gesture_fields(action).ok_or_else(refused)?;
+        if action == "press"
+            && (self.task.workflow_key().is_none()
+                || self.task.workflow_key() != args["key_sequence"].as_str())
+        {
+            return Err(refused());
+        }
         let frame = args["frame"]
             .as_u64()
             .filter(|n| *n > 0)
@@ -1183,6 +1237,64 @@ mod tests {
     }
 
     #[test]
+    fn control_workflow_step_definition_tracks_only_the_next_authorized_gesture() {
+        use crate::live_analysis::fast_control;
+        let mut tool = fast_control::desktop_definition(fast_control::definition(), false, true);
+        let mut task = Checklist::start("点击搜索再输入杭州再按下 Tab");
+        let click = step_definition(&tool, &task).unwrap();
+        let properties = &click.parameters["properties"];
+        let actions = properties["action"]["enum"].as_array().unwrap();
+        assert!(
+            actions.len() == 2
+                && actions.contains(&json!("observe"))
+                && actions.contains(&json!("click"))
+        );
+        assert_eq!(properties["button"]["enum"], json!(["left"]));
+        assert_eq!(properties["click_count"]["enum"], json!([1]));
+        for forbidden in [
+            "text",
+            "submit",
+            "intent",
+            "commands",
+            "key_sequence",
+            "hover_ms",
+        ] {
+            assert!(properties.get(forbidden).is_none(), "{forbidden}");
+        }
+        let mut receipt = json!({"data":{"status":"input_delivered","inputEpochMatched":true,
+            "frame":2,"sourceFrame":1,"baselineFrame":1,"sameView":true,"sameReceiver":true,
+            "foregroundChanged":false,"focusChanged":true,
+            "evidence":{"delivery":"delivered","effectObserved":true,"effectVerified":false,
+            "viewCheck":"focus_changed","uncertain":false}}});
+        task.observe(
+            &json!({"action":"click","frame":1,"x":200,"y":300}),
+            &receipt,
+            false,
+        );
+        let typing = step_definition(&tool, &task).unwrap();
+        let properties = &typing.parameters["properties"];
+        assert!(properties.get("text").is_some() && properties.get("x").is_none());
+        assert!(typing.description.contains("Step 2 of 3"));
+        receipt["data"]["status"] = json!("field_filled");
+        receipt["data"]["taskCheck"] = json!("field_value_matched");
+        receipt["data"]["focusChanged"] = json!(false);
+        receipt["data"]["evidence"]["viewCheck"] = json!("inspect_view");
+        task.observe(
+            &json!({"action":"type","frame":1,"text":"杭州"}),
+            &receipt,
+            false,
+        );
+        let tab = step_definition(&tool, &task).unwrap();
+        assert_eq!(
+            tab.parameters["properties"]["key_sequence"]["enum"],
+            json!(["tab"])
+        );
+        assert!(tab.description.contains("Step 3 of 3"));
+        tool.parameters["properties"]["action"]["enum"] = json!(["observe"]);
+        assert!(step_definition(&tool, &task).is_none());
+    }
+
+    #[test]
     fn control_workflow_focus_step_is_exact_and_pinned_to_verified_focus_change() {
         let db = Database::open_memory().unwrap();
         let chat = prepare(&db);
@@ -1461,6 +1573,13 @@ mod tests {
             assert_eq!(note.task.position(), i + 1);
             db.save_control_note(&chat, &lease.turn, &note).unwrap();
             lease.receipt(&db, &note, true).unwrap();
+            let progress = db
+                .control_workflow_command(command_for(&chat, Some(&status.id), "progress"))
+                .unwrap();
+            assert_eq!(progress.matched_steps, i + 1);
+            assert_eq!(progress.total_steps, 6);
+            assert_eq!(progress.remaining, status.limit);
+            assert!(progress.ticket.is_none());
             assert_eq!(
                 db.control_workflow_command(command_for(&chat, Some(&status.id), "poll"))
                     .unwrap()

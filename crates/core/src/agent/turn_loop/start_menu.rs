@@ -12,6 +12,7 @@ enum Phase {
     Launching(u64),
     Start(u64),
     Search(u64),
+    Query(u64),
     Results,
 }
 
@@ -73,6 +74,53 @@ impl StartMenu {
     #[cfg(all(windows, feature = "desktop-control"))]
     pub(super) fn take_launch(&mut self) -> Option<crate::tools::nexa_desktop::native::Launch> {
         self.launch.take()
+    }
+
+    /// Only the exact, host-issued app query can own a delayed readback.
+    /// A field being ready before typing does not establish the result.
+    #[cfg(any(test, all(windows, feature = "desktop-control")))]
+    pub(super) fn search_result(
+        &self,
+        calls: &[ToolCallRequest],
+        results: &[ToolDispatchSummary],
+    ) -> Option<u64> {
+        let (Phase::Query(source), [call], [summary]) = (&self.phase, calls, results) else {
+            return None;
+        };
+        if !self.standalone
+            || self.existing_only
+            || call.name != "computer_use"
+            || call.id != summary.call_id
+            || summary.is_error
+        {
+            return None;
+        }
+        let args: Value = serde_json::from_str(&call.arguments).ok()?;
+        let data = &summary.artifacts.as_ref()?["data"];
+        let frame = data["frame"].as_u64()?;
+        let proof = &data["evidence"];
+        (args == json!({"action":"type","frame":source,"text":self.query})
+            && frame > *source
+            && *source > 0
+            && data["sourceFrame"] == *source
+            && data["baselineFrame"] == *source
+            && data["captureMs"].is_u64()
+            && data["fullDesktop"] == true
+            && data["cropped"] == false
+            && data["status"] == "field_filled"
+            && data["startSurface"] == "search"
+            && data["sameReceiver"] == true
+            && data["sameView"] == true
+            && data["inputEpochMatched"] == true
+            && data["foregroundChanged"] != true
+            && !matches!(
+                data["desktopContext"].as_str(),
+                Some("outside_masked" | "limited_view")
+            )
+            && proof["delivery"] == "delivered"
+            && proof["effectObserved"] == true
+            && proof["uncertain"] == false)
+            .then_some(frame)
     }
 
     // Only replace the first Win gesture for an explicitly absent app.
@@ -278,7 +326,7 @@ impl StartMenu {
             }
             #[cfg(any(test, all(windows, feature = "desktop-control")))]
             Phase::Launching(_) => return None,
-            Phase::Results | Phase::Switching(_) => return None,
+            Phase::Query(_) | Phase::Results | Phase::Switching(_) => return None,
         }
         match surface {
             Some("start") => {
@@ -286,11 +334,198 @@ impl StartMenu {
                 Some(press("win+s"))
             }
             Some("search") if d["startSearchReady"] == true => {
+                self.phase = Phase::Query(frame);
                 Some(json!({"action":"type","frame":frame,"text":self.query}))
             }
             _ => None,
         }
     }
+}
+
+/// Restrict the label to sorting a system-layer observation. The action
+/// path and its independent verified-icon check never consult this hint.
+#[cfg(any(test, all(windows, feature = "desktop-control")))]
+pub(super) fn shell_hint(icon: Option<&str>, calls: &[ToolCallRequest]) -> Option<String> {
+    let icon = icon?;
+    let [call] = calls else {
+        return None;
+    };
+    if call.name != "computer_use" {
+        return None;
+    }
+    let args: Value = serde_json::from_str(&call.arguments).ok()?;
+    let whole = match args["action"].as_str()? {
+        "observe" => args.get("view").is_none(),
+        "look" => matches!(args["view"].as_str(), Some("desktop" | "active")),
+        _ => false,
+    };
+    (whole
+        && args
+            .as_object()?
+            .keys()
+            .all(|k| matches!(k.as_str(), "action" | "view" | "wait_ms" | "frame"))
+        && crate::live_analysis::fast_control::valid_proposal(&args))
+    .then(|| icon.to_owned())
+}
+
+#[cfg(any(test, all(windows, feature = "desktop-control")))]
+pub(super) fn delayed_search_view() -> Value {
+    json!({"action":"look","view":"desktop","wait_ms":450})
+}
+
+/// A short, provisional negative about the visible results can be the
+/// SearchHost loading window. A completed request, definitive finding,
+/// permission failure or question must remain the original answer.
+#[cfg(any(test, all(windows, feature = "desktop-control")))]
+pub(super) fn search_still_loading(answer: &str, app: Option<&str>) -> bool {
+    let text = answer.trim().to_lowercase();
+    if text.is_empty() || text.len() > 640 || text.contains(['?', '？']) {
+        return false;
+    }
+    let has = |terms: &[&str]| terms.iter().any(|s| text.contains(s));
+    if has(&[
+        "未安装",
+        "未安裝",
+        "没有安装",
+        "没安装",
+        "未装",
+        "没有装",
+        "未找到安装",
+        "未发现安装",
+        "已打开",
+        "打开了",
+        "已启动",
+        "启动了",
+        "已切换",
+        "已进入",
+        "已经打开",
+        "已经启动",
+        "成功打开",
+        "成功启动",
+        "正在运行",
+        "已经运行",
+        "已在前台",
+        "已完成",
+        "隐私",
+        "保护",
+        "受限",
+        "权限",
+        "授权",
+        "拒绝",
+        "禁止",
+        "不允许",
+        "屏蔽",
+        "遮罩",
+        "密码",
+        "登录",
+        "验证",
+        "接管",
+        "接手",
+        "暂停",
+        "取消",
+        "停止",
+        "不要",
+        "不再",
+        "请勿",
+        "不得",
+        "无需",
+        "请确认",
+        "请选择",
+        "让我",
+        "由你",
+        "not installed",
+        "isn't installed",
+        "not on this computer",
+        "already open",
+        "opened",
+        "launched",
+        "started successfully",
+        "in the foreground",
+        "permission",
+        "authoriz",
+        "denied",
+        "privacy",
+        "protected",
+        "redacted",
+        "masked",
+        "blocked",
+        "sign in",
+        "login",
+        "password",
+        "stop",
+        "cancel",
+        "take over",
+        "takeover",
+        "took over",
+        "do not continue",
+        "do not inspect",
+        "don't continue",
+        "paused",
+        "confirm",
+        "choose",
+    ]) {
+        return false;
+    }
+    let context = app.is_some_and(|name| !name.is_empty() && text.contains(&name.to_lowercase()))
+        || has(&[
+            "开始菜单",
+            "搜索",
+            "应用",
+            "程序",
+            "结果",
+            "列表",
+            "菜单",
+            "start menu",
+            "search",
+            "results",
+            "application",
+            " app",
+        ]);
+    context
+        && has(&[
+            "没看到",
+            "没看见",
+            "没有看到",
+            "没有找到",
+            "没找到",
+            "未找到",
+            "找不到",
+            "未显示",
+            "还没显示",
+            "没有显示",
+            "暂未",
+            "暂无",
+            "还没有",
+            "没有可",
+            "没有结果",
+            "无结果",
+            "看不到",
+            "只有菜单",
+            "只有开始菜单",
+            "只有搜索",
+            "只看到开始菜单",
+            "只看到搜索",
+            "只能看到开始菜单",
+            "只能看到搜索",
+            "正在加载",
+            "还在加载",
+            "加载中",
+            "no results",
+            "no matching",
+            "not found",
+            "can't see",
+            "cannot see",
+            "don't see",
+            "do not see",
+            "couldn't find",
+            "only see the start menu",
+            "only see the search",
+            "only the start menu",
+            "only the search box",
+            "still loading",
+            "not visible",
+            "hasn't appeared",
+        ])
 }
 
 // Recognize only a complete, explicit switch. Never infer an application
@@ -405,6 +640,127 @@ fn switch_label(words: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_desktop_taskbar_hint_only_labels_authorized_overviews() {
+        let icon = icon_destination("点击任务栏上的 Chrome 图标，然后看一下页面").unwrap();
+        let call = |args: Value| ToolCallRequest {
+            id: "test".into(),
+            name: "computer_use".into(),
+            arguments: args.to_string(),
+            thought_signature: None,
+        };
+        for args in [
+            json!({"action":"observe"}),
+            json!({"action":"look","view":"desktop"}),
+            json!({"action":"look","view":"active","wait_ms":450}),
+        ] {
+            let view = call(args);
+            assert_eq!(
+                shell_hint(Some(&icon), std::slice::from_ref(&view)),
+                Some(icon.clone())
+            );
+            assert!(shell_hint(None, std::slice::from_ref(&view)).is_none());
+            assert!(shell_hint(Some(&icon), &[view.clone(), view]).is_none());
+        }
+        for args in [
+            json!({"action":"switch_app","frame":4}),
+            json!({"action":"observe","inventory_id":"a","window_id":4}),
+            json!({"action":"click","frame":4,"x":2,"y":3}),
+            json!({"action":"look","view":"detail","frame":4,"x":2,"y":3}),
+            json!({"action":"observe","target":{"kind":"phone"}}),
+            json!({"action":"type","text":"chrome","frame":4}),
+        ] {
+            assert!(shell_hint(Some(&icon), &[call(args)]).is_none());
+        }
+    }
+
+    #[test]
+    fn fast_desktop_search_review_preserves_definitive_blockers_and_completion() {
+        for summary in [
+            "我只能看到开始菜单。",
+            "没有找到匹配的应用",
+            "搜索结果中没有可核实的应用。",
+            "搜索结果正在加载。",
+            "No matching app is visible in Search.",
+            "The search results are still loading.",
+        ] {
+            assert!(search_still_loading(summary, None), "{summary}");
+        }
+        for summary in [
+            "微信未安装，搜索结果中没有可核实的应用。",
+            "已打开微信，菜单中没有结果。",
+            "搜索结果因隐私保护未显示。",
+            "未找到应用，权限被拒绝。",
+            "菜单还在加载，用户已接管。",
+            "不要再查看搜索结果。",
+            "只有开始菜单，要我继续吗？",
+            "The app is not installed. No results.",
+            "There are no results because permission was denied.",
+            "I opened the app. The search list is not visible.",
+            "Please stop. No search results.",
+            "没有找到",
+            "文件夹加载中",
+            "",
+        ] {
+            assert!(!search_still_loading(summary, None), "{summary}");
+        }
+        assert!(search_still_loading("没看到微信。", Some("微信")));
+        assert!(!search_still_loading("没看到微信。", Some("计算器")));
+        assert!(!search_still_loading("搜索结果里只有微信。", Some("微信")));
+        assert!(!search_still_loading(
+            "开始菜单中没看到，但已成功启动微信。",
+            Some("微信")
+        ));
+    }
+
+    #[test]
+    fn fast_desktop_search_review_needs_one_verified_local_query() {
+        let mut path = StartMenu::from_request("打开微信").unwrap();
+        let call = ToolCallRequest {
+            id: "query".into(),
+            name: "computer_use".into(),
+            arguments: json!({"action":"type","frame":5,"text":"微信"}).to_string(),
+            thought_signature: None,
+        };
+        let data = json!({"frame":6,"sourceFrame":5,"baselineFrame":5,"fullDesktop":true,
+            "cropped":false,"status":"field_filled","captureMs":3,"inputEpochMatched":true,
+            "sameReceiver":true,"sameView":true,"startSurface":"search","evidence":{
+                "delivery":"delivered","effectObserved":true,"uncertain":false}});
+        let check = |path: &StartMenu, data: &Value| {
+            path.search_result(
+                std::slice::from_ref(&call),
+                &[ToolDispatchSummary {
+                    call_id: "query".into(),
+                    content: String::new(),
+                    is_error: false,
+                    artifacts: Some(json!({"data":data})),
+                }],
+            )
+        };
+        assert_eq!(check(&path, &data), None);
+        path.phase = Phase::Query(5);
+        assert_eq!(check(&path, &data), Some(6));
+        for field in data.as_object().unwrap().keys() {
+            let mut missing = data.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert_eq!(check(&path, &missing), None, "{field}");
+        }
+        for extra in [
+            json!({"foregroundChanged":true}),
+            json!({"desktopContext":"outside_masked"}),
+            json!({"startSurface":"start"}),
+            json!({"inputEpochMatched":false}),
+            json!({"frame":5}),
+        ] {
+            let mut invalid = data.clone();
+            invalid
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(check(&path, &invalid), None);
+        }
+    }
 
     #[test]
     fn fast_desktop_taskbar_identity_is_readback_only_and_never_an_implicit_switch() {

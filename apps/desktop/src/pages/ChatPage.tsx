@@ -906,6 +906,7 @@ export function ChatPage() {
               collaborationMode: inputOptions?.collaborationMode,
               moaPreset: inputOptions?.moaPreset,
               moaRoles: inputOptions?.moaRoles,
+              workerRoutes: inputOptions?.workerRoutes,
               orchestrationProfile: inputOptions?.orchestrationProfile,
               customOrchestration: inputOptions?.customOrchestration,
               visionTurnOverride: inputOptions?.visionTurnOverride,

@@ -127,54 +127,65 @@ impl VoiceCorrection {
             !cancel.is_cancelled()
         };
         tokio::pin!(progress);
-        let mut held = None;
-        let pending = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                request.close();
-                retire();
-                return Err(None);
-            }
-            pending = &mut request => pending.ok(),
-            result = &mut progress => {
-                request.close();
-                if !retire() {
+        loop {
+            let mut held = None;
+            let mut pending = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    request.close();
+                    retire();
                     return Err(None);
                 }
-                match request.try_recv() {
-                    Ok(pending) => {
-                        held = Some(result);
-                        Some(pending)
+                signal = &mut request => match signal {
+                    Ok(signal) => signal,
+                    Err(_) => return Err(None),
+                },
+                result = &mut progress => {
+                    // Serialize an already accepted interruption with a
+                    // concurrently ready provider event.
+                    request.close();
+                    if !retire() { return Err(None); }
+                    match request.try_recv() {
+                        Ok(signal) => { held = Some(result); signal }
+                        Err(_) => return Ok(result),
                     }
-                    Err(_) => return Ok(result),
+                }
+            };
+            // Listening may overlap the provider wait, never dispatch.
+            // Buffer at most this one provider event. A confirmed edit or
+            // stop discards it and late decoders cannot release another turn.
+            let deadline = tokio::time::sleep(std::time::Duration::from_secs(15));
+            tokio::pin!(deadline);
+            let resolution = loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break None,
+                    _ = &mut deadline => break None,
+                    result = &mut pending => break result.ok(),
+                    value = &mut progress, if held.is_none() => {held=Some(value);}
+                }
+            };
+            match resolution {
+                Some(Resolution::Correction(text)) => return Err(retire().then_some(text)),
+                Some(Resolution::BackgroundSound) => {
+                    if let Some(value) = held {
+                        return if retire() { Ok(value) } else { Err(None) };
+                    }
+                    // The same network wait can span multiple sounds. The
+                    // next real correction still needs a live pause window.
+                    let (interrupt, next) = oneshot::channel();
+                    let mut state = self.0.lock().unwrap();
+                    if state.generation != generation || cancel.is_cancelled() {
+                        return Err(None);
+                    }
+                    state.window = Some(Window { frame, interrupt });
+                    request = next;
+                }
+                None => {
+                    retire();
+                    return Err(None);
                 }
             }
-        };
-        let Some(pending) = pending else {
-            return Err(None);
-        };
-        let resolution = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(None),
-            result = tokio::time::timeout(std::time::Duration::from_secs(15), pending) =>
-                result.ok().and_then(Result::ok),
-        };
-        let result = match resolution {
-            Some(Resolution::Correction(text)) => Err(Some(text)),
-            Some(Resolution::BackgroundSound) => match held {
-                Some(value) => Ok(value),
-                None => tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => Err(None),
-                    value = &mut progress => Ok(value),
-                },
-            },
-            None => Err(None),
-        };
-        if retire() {
-            result
-        } else {
-            Err(None)
         }
     }
 }
@@ -182,6 +193,56 @@ impl VoiceCorrection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn nexa_mode_listening_keeps_sampling_but_cannot_commit_before_resolution() {
+        for correction in [false, true] {
+            let voice = VoiceCorrection::default();
+            let cancel = CancellationToken::new();
+            let (send, decoded) = oneshot::channel();
+            let ready = std::sync::atomic::AtomicBool::new(false);
+            let event = voice.wait(80, &cancel, async {
+                let value = decoded.await.unwrap();
+                ready.store(true, std::sync::atomic::Ordering::SeqCst);
+                value
+            });
+            tokio::pin!(event);
+            assert!(futures::poll!(&mut event).is_pending());
+            let paused = voice.pause().unwrap();
+            assert!(futures::poll!(&mut event).is_pending());
+            send.send("one provider event").unwrap();
+            assert!(futures::poll!(&mut event).is_pending());
+            assert!(ready.load(std::sync::atomic::Ordering::SeqCst));
+            if correction {
+                assert!(paused.steer("改成第二个"));
+                assert_eq!(event.await, Err(Some("改成第二个".into())));
+            } else {
+                assert!(paused.background_sound());
+                assert_eq!(event.await, Ok("one provider event"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn nexa_mode_repeated_noise_does_not_disable_the_next_real_interruption() {
+        let voice = VoiceCorrection::default();
+        let cancel = CancellationToken::new();
+        let (send, ready) = oneshot::channel::<()>();
+        let event = voice.wait(33, &cancel, ready);
+        tokio::pin!(event);
+        assert!(futures::poll!(&mut event).is_pending());
+        for _ in 0..8 {
+            let pause = voice.pause().expect("listener should be armed");
+            assert_eq!(pause.frame, 33);
+            assert!(pause.background_sound());
+            assert!(futures::poll!(&mut event).is_pending());
+        }
+        let last = voice.pause().unwrap();
+        assert!(last.steer("换一个位置"));
+        send.send(()).unwrap();
+        assert!(matches!(event.await,Err(Some(text)) if text=="换一个位置"));
+        assert!(voice.pause().is_none());
+    }
 
     #[tokio::test]
     async fn nexa_mode_new_generation_retires_held_sound_and_corrections_on_same_frame() {

@@ -21,6 +21,63 @@ const WAVES: usize = 5;
 const IMAGE_COUNT: usize = 12;
 const TEXT_UNIT: &str = "source evidence alpha beta gamma delta epsilon;\n";
 
+/// Paired cost of diagnostics/compaction after the physical request has been
+/// budgeted. Both arms use the current tokenizer, isolating projection reuse.
+#[test]
+#[ignore = "manual, synthetic paired projection reuse probe"]
+fn context_metrics_projection_reuse_pairs() {
+    crate::conversation::memory::warm_chat_tokenizers();
+    let key = resolve_prompt_cache_profile(
+        ProviderType::OpenAi,
+        None,
+        PromptCacheApiStyle::OpenAiCompatible,
+        MODEL,
+    )
+    .key;
+    for (count, repeats) in [(8, 5), (64, 24), (128, 48)] {
+        let messages = (0..count)
+            .map(|i| {
+                Message::text(
+                    if i % 2 == 0 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    format!(
+                        "{i} {}",
+                        "核对这条记录的时间和单位。Check the date and units before replying.\n"
+                            .repeat(repeats)
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut projected = ContextMetrics::default();
+        let expected = projected.snapshot(key.clone(), MODEL, &messages, &[]);
+        let sample = |reuse| {
+            let mut canonical = ContextMetrics::default();
+            let start = Instant::now();
+            if reuse {
+                canonical.reuse_projection(&projected, &key, MODEL, &messages, &[]);
+            }
+            let result = black_box(canonical.snapshot(key.clone(), MODEL, &messages, &[]));
+            let elapsed = start.elapsed().as_secs_f64() * 1_000.0;
+            assert_eq!(result.prefix_hashes, expected.prefix_hashes);
+            assert_eq!(result.breakdown(None), expected.breakdown(None));
+            assert_eq!(canonical.analyzed_messages, if reuse { 0 } else { count });
+            elapsed
+        };
+        for pair in 0..30 {
+            let (plain, reused) = if pair % 2 == 0 {
+                (sample(false), sample(true))
+            } else {
+                let reused = sample(true);
+                (sample(false), reused)
+            };
+            println!("CONTEXT_REUSE_PAIR messages={count} pair={pair} baseline_ms={plain:.4} reuse_ms={reused:.4}");
+        }
+    }
+}
+
 struct Fixture {
     messages: Vec<Message>,
     tools: Vec<ToolDefinition>,

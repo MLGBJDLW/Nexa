@@ -198,6 +198,7 @@ export type {
   CustomOrchestrationOptions,
   MoaPresetId,
   MoaRoleModels,
+  WorkerRoutes,
   OrchestrationProfile,
 } from "./agentChatRequest";
 

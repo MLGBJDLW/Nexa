@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Chat reply timing</title></head>
+<body>
+  <main id="reply"></main>
+  <script type="module">
+    import '../../src/index.css';
+    import { createElement } from 'react';
+    import { flushSync } from 'react-dom';
+    import { createRoot } from 'react-dom/client';
+    import { I18nProvider } from '../../src/i18n';
+    import { StreamingMarkdown } from '../../src/components/chat/StreamingMarkdown';
+    import { updateDisplayPreferences } from '../../src/lib/displayPreferences';
+
+    const node = document.getElementById('reply');
+    const root = createRoot(node);
+    let key = 0;
+    const show = child => flushSync(() => root.render(createElement(I18nProvider, null, child)));
+    show(createElement('span', {id: 'ready'}));
+    window.replyFixture = {
+      mode(streamingMode) { flushSync(() => updateDisplayPreferences({ streamingMode })); },
+      reset() { key++; show(null); },
+      render(content, liveAnswer, isStreaming = true, partial = false) {
+        show(createElement(StreamingMarkdown, { key, content, liveAnswer, isStreaming, partial, reduceMotion: false }));
+        return node.textContent.trim();
+      },
+    };
+  </script>
+</body>
+</html>

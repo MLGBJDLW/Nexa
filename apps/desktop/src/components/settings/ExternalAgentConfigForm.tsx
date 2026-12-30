@@ -13,6 +13,7 @@ import type { AgentConfig, SaveAgentConfigInput } from '../../types/conversation
 import { Button } from '../ui/Button';
 import { TerminalDock } from '../chat/TerminalDock';
 import { WorkspaceFolderActions } from '../chat/WorkspaceFolderActions';
+import { WorkerWslSetup } from './WorkerWslSetup';
 
 const isNativeModel = (option: ExternalAgentConfigOption) => option.category === 'model' || (!option.category && option.id === 'model');
 const isNativeReasoning = (option: ExternalAgentConfigOption) => option.category === 'thought_level'
@@ -246,6 +247,13 @@ export function ExternalAgentConfigForm({ preset: initialPreset, config, onSave,
     <p className="text-xs leading-5 text-text-tertiary">{t('settings.externalAgentDirectoryHint')}</p>
     <details className="rounded-lg border border-border p-3" open={Boolean(initialLaunch?.workingDirectory || initialLaunch?.executable) || undefined}>
       <summary className="cursor-pointer text-xs font-medium text-text-secondary">{t('settings.advanced')}</summary>
+      {!config && navigator.platform.startsWith('Win') && <WorkerWslSetup key={preset.provider} preset={preset}
+        disabled={!initialLaunch || loading || saving || !!authTerminal}
+        onPrepare={(executable,args)=>{
+          setArgsText(JSON.stringify(args,null,2));
+          setModel('');
+          changeLaunch({...launch,executable,args,configOptions:{},configOptionsModel:undefined,authenticationMethod:undefined});
+        }}/>}
     <label className="mt-3 block text-xs font-medium text-text-secondary">{t('settings.externalAgentExecutable')}
       <input className={inputClass} value={launch.executable ?? ''} placeholder={preset.command} disabled={!initialLaunch}
         onChange={event => changeLaunch({ ...launch, executable: event.target.value || null })} />

@@ -412,6 +412,18 @@ pub async fn computer_use_playback_active_cmd(webview: Webview) -> Result<bool, 
 }
 
 impl PanelView {
+    pub(super) fn permits_drawing(&self, owner: &str, epoch: &str) -> bool {
+        self.owner == owner
+            && self.data["epoch"] == epoch
+            && !self.collapsed
+            && self.data["annotationAvailable"] == true
+            && self.data["busy"] == false
+            && self.data["approval"] != true
+            && self.data["review"].is_null()
+            && self.data["dictation"].is_null()
+            && self.data["handsFree"] != true
+    }
+
     pub(super) fn has_pet(&self) -> bool {
         self.data.get("pet").and_then(Value::as_bool) != Some(false)
     }
@@ -892,9 +904,12 @@ pub fn sync_computer_use_panel_cmd(
     });
     let mut placement_changed = true;
     let mut retired = None;
-    if let Some(view) = view {
+    if let Some(mut view) = view {
         if view.owner != owner || !view.data.is_object() {
             return Err("Invalid Computer Use display.".into());
+        }
+        if view.data["annotationAvailable"] == true && !super::drawing::enabled() {
+            view.data["annotationAvailable"] = json!(false);
         }
         if let Some(actions) = actions {
             if active.as_ref().is_some_and(|binding| {
@@ -948,7 +963,13 @@ pub fn sync_computer_use_panel_cmd(
     // above. Collapsing the editor leaves its display-local work visible.
     #[cfg(windows)]
     retire_drawings(old_drawing_owner, active.as_ref().map(|b| &b.view));
+    let retire_pen = state
+        .drawing
+        .inactive_token(active.as_ref().map(|b| &b.view));
     drop(active);
+    if let Some(token) = retire_pen {
+        super::drawing::retire(&app, &token);
+    }
     #[cfg(windows)]
     if let Some(protocol) = preload {
         tauri::async_runtime::spawn(
@@ -1183,18 +1204,34 @@ pub fn dismiss_computer_use_guides_cmd(
     app: AppHandle,
     webview: Webview,
     owner: String,
+    epoch: Option<String>,
     conversation_id: Option<String>,
+    drawings: Option<bool>,
 ) -> Result<(), String> {
     if !owns_view(&webview, "main") {
         return Err("Only the main chat can clear Computer Use guides.".into());
     }
     let state = app.state::<DesktopControlStatusState>();
-    if !state
+    let view = state
         .panel
         .snapshot()
-        .is_some_and(|view| view.owner == owner)
-    {
-        return Err("This Computer Use session ended".into());
+        .filter(|view| view.owner == owner)
+        .ok_or("This Computer Use session ended")?;
+    // Explicit erasing also removes persistent ink. Expiring a short guide
+    // between turns must leave existing shapes available for follow-up edits.
+    if drawings == Some(true) {
+        let epoch = epoch
+            .filter(|epoch| view.data["epoch"] == *epoch)
+            .ok_or("This Computer Use session ended")?;
+        super::drawing::clear(&app, &owner, &epoch);
+        #[cfg(windows)]
+        if let Some((_, _, workspace)) = drawing_owner(&view) {
+            if conversation_id.as_deref() == Some(workspace.as_str()) {
+                nexa_core::tools::computer_use_tool::fast_live::annotation_panel(
+                    &workspace, 0, "dismiss",
+                )?;
+            }
+        }
     }
     if let Some(browser) = app.try_state::<crate::browser::BrowserState>() {
         browser.dismiss_guides(conversation_id.as_deref());
@@ -1337,6 +1374,26 @@ mod tests {
         state.forget_renderer();
         state.send(None);
         assert_eq!(receive.try_iter().collect::<Vec<_>>(), ["new"]);
+    }
+
+    #[test]
+    fn local_drawing_is_scoped_to_an_idle_native_panel_without_a_camera_or_workspace() {
+        let mut view = serde_json::from_value::<PanelView>(json!({
+            "owner":"bar","revision":1,"collapsed":false,
+            "data":{"epoch":"a","annotationAvailable":true,"busy":false}
+        }))
+        .unwrap();
+        assert!(view.permits_drawing("bar", "a"));
+        assert!(!view.permits_drawing("bar", "b"));
+        assert!(!view.permits_drawing("other", "a"));
+        view.collapsed = true;
+        assert!(!view.permits_drawing("bar", "a"));
+        view.collapsed = false;
+        for field in ["busy", "dictation", "approval", "review", "handsFree"] {
+            let mut blocked = view.clone();
+            blocked.data[field] = json!(true);
+            assert!(!blocked.permits_drawing("bar", "a"));
+        }
     }
 
     #[test]

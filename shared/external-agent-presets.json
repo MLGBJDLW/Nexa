@@ -1421,13 +1421,13 @@
     "env": {},
     "docsUrl": "https://kimchi.dev",
     "registryId": "kimchi",
-    "registryVersion": "1.70.1",
+    "registryVersion": "1.71.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.70.1/kimchi_darwin_arm64.tar.gz",
-          "sha256": "9a88e8a72435f723c62792d93f6d9a8e1cba0393e0f74d215a46171b254cc2ff",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.71.0/kimchi_darwin_arm64.tar.gz",
+          "sha256": "106cbd604a63d1ee2d19974174f7228c99d88437691fe6fa9582f8d6afc2ca28",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1435,8 +1435,8 @@
           ]
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.70.1/kimchi_darwin_amd64.tar.gz",
-          "sha256": "06b8fc0f881a637f1bc6fbb4bd69085a28c1ee92233da6bc16bf74b941fd53c7",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.71.0/kimchi_darwin_amd64.tar.gz",
+          "sha256": "93b88775f0057de1f8161181ac4aa2a58576afbbd64f4ae8c500830df4695e75",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1444,8 +1444,8 @@
           ]
         },
         "linux-aarch64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.70.1/kimchi_linux_arm64.tar.gz",
-          "sha256": "bfc946530621bc800f5731cfbe56009db821fdbab52bf1166ddda429e6d7cafc",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.71.0/kimchi_linux_arm64.tar.gz",
+          "sha256": "d4d9dcbf3aae93dacab4268af758a4ca45a8912e67dc9fbd06bfdae240a36202",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1453,8 +1453,8 @@
           ]
         },
         "linux-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.70.1/kimchi_linux_amd64.tar.gz",
-          "sha256": "672db0365dde6b1ebba0d3177dc488ead41544f1871b054e3f3bb14b962fc211",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.71.0/kimchi_linux_amd64.tar.gz",
+          "sha256": "1a8f2bf42010e1adaa7c9f0287704edcd1462e518150965093fabcde93458e31",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1462,8 +1462,8 @@
           ]
         },
         "windows-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.70.1/kimchi_windows_amd64.zip",
-          "sha256": "05d0369b13b638b9cac1323e702e4d2d71847ff950c9cf2ac074796e94310b3d",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.71.0/kimchi_windows_amd64.zip",
+          "sha256": "8d8a28309d8856cd12cf843a82eede09b1a14661a9184c010717f3d778e7e775",
           "cmd": "./bin/kimchi.exe",
           "args": [
             "--mode",
@@ -1588,17 +1588,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@minimax-ai/code-acp@0.9.3",
+      "@minimax-ai/code-acp@0.9.4",
       "acp"
     ],
     "env": {},
     "docsUrl": "https://agent.minimax.io",
     "registryId": "minimax-code",
-    "registryVersion": "0.9.3",
+    "registryVersion": "0.9.4",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@minimax-ai/code-acp@0.9.3",
+        "package": "@minimax-ai/code-acp@0.9.4",
         "args": [
           "acp"
         ]
@@ -1797,17 +1797,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@compass-ai/nova@1.1.71",
+      "@compass-ai/nova@1.1.72",
       "acp"
     ],
     "env": {},
     "docsUrl": "https://www.compassap.ai/portfolio/nova.html",
     "registryId": "nova",
-    "registryVersion": "1.1.71",
+    "registryVersion": "1.1.72",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@compass-ai/nova@1.1.71",
+        "package": "@compass-ai/nova@1.1.72",
         "args": [
           "acp"
         ]
@@ -1831,73 +1831,73 @@
     "env": {},
     "docsUrl": "https://opencode.ai",
     "registryId": "opencode",
-    "registryVersion": "2.6.7",
+    "registryVersion": "2.7.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-arm64.zip",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-darwin-arm64.zip",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51"
+          "sha256": "241b846a3008c6b5ca091f50d9cedcfcebd21b298d51e9b83c451bb2821a055c"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-x64.zip",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-darwin-x64.zip",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "b13e35a091aa5660a878ec47f572665c954259de610bdcbbe8377f2a6ee9350c"
+          "sha256": "d6de7ff9c2d230d1db7b0ef7be6b94c586c6bf88c719b9b2c35be849b8781061"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64.tar.gz",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-arm64.tar.gz",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184"
+          "sha256": "15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64.tar.gz",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-x64.tar.gz",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217"
+          "sha256": "da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60"
         },
         "linux-aarch64-musl": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64-musl.tar.gz",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-arm64-musl.tar.gz",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "5395ecbc685f6ead39d783c8fbb9cbdd0fbbd09b6435283e1ca7cb15f96074cc"
+          "sha256": "f20b75477ccf5240b260adece64540e8b597f7999ee1ff7c0eee8fa029814202"
         },
         "linux-x86_64-musl": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64-musl.tar.gz",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-x64-musl.tar.gz",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "18c3cc58bf2b81da9722d435e7af45609d194b3a504dc2cbf5806785176451a6"
+          "sha256": "36e0e3b5ab6675c37cbbb5311b46c295526e64d3bff998725e2dffe44f352383"
         },
         "windows-aarch64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-arm64.zip",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-windows-arm64.zip",
           "cmd": "./opencode.exe",
           "args": [
             "acp"
           ],
-          "sha256": "bef0125416678332c391f9ef3f806b4b83961350572017f8639c6ded2660c385"
+          "sha256": "72c504b5b96a5bb300c0603dd97d223ebd289a9f48e38c0cd08755eca74b1b71"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-x64.zip",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-windows-x64.zip",
           "cmd": "./opencode.exe",
           "args": [
             "acp"
           ],
-          "sha256": "f0714eb89b2dc8390b75f1a739f7ac6bd1a873b046db6673672dd9d8d939f1c2"
+          "sha256": "f4c6984bf4c2a1992ddaba521ffb6d2010928257b625a73c503f7f793c0dd7fa"
         }
       }
     }
@@ -1919,73 +1919,73 @@
     "env": {},
     "docsUrl": "https://opencode.ai",
     "registryId": "opencode-v2",
-    "registryVersion": "2.6.7",
+    "registryVersion": "2.7.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-arm64.zip",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-darwin-arm64.zip",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51"
+          "sha256": "241b846a3008c6b5ca091f50d9cedcfcebd21b298d51e9b83c451bb2821a055c"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-x64.zip",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-darwin-x64.zip",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "b13e35a091aa5660a878ec47f572665c954259de610bdcbbe8377f2a6ee9350c"
+          "sha256": "d6de7ff9c2d230d1db7b0ef7be6b94c586c6bf88c719b9b2c35be849b8781061"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64.tar.gz",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-arm64.tar.gz",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184"
+          "sha256": "15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64.tar.gz",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-x64.tar.gz",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217"
+          "sha256": "da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60"
         },
         "linux-aarch64-musl": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64-musl.tar.gz",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-arm64-musl.tar.gz",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "5395ecbc685f6ead39d783c8fbb9cbdd0fbbd09b6435283e1ca7cb15f96074cc"
+          "sha256": "f20b75477ccf5240b260adece64540e8b597f7999ee1ff7c0eee8fa029814202"
         },
         "linux-x86_64-musl": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64-musl.tar.gz",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-x64-musl.tar.gz",
           "cmd": "./opencode",
           "args": [
             "acp"
           ],
-          "sha256": "18c3cc58bf2b81da9722d435e7af45609d194b3a504dc2cbf5806785176451a6"
+          "sha256": "36e0e3b5ab6675c37cbbb5311b46c295526e64d3bff998725e2dffe44f352383"
         },
         "windows-aarch64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-arm64.zip",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-windows-arm64.zip",
           "cmd": "./opencode.exe",
           "args": [
             "acp"
           ],
-          "sha256": "bef0125416678332c391f9ef3f806b4b83961350572017f8639c6ded2660c385"
+          "sha256": "72c504b5b96a5bb300c0603dd97d223ebd289a9f48e38c0cd08755eca74b1b71"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-x64.zip",
+          "archive": "https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-windows-x64.zip",
           "cmd": "./opencode.exe",
           "args": [
             "acp"
           ],
-          "sha256": "f0714eb89b2dc8390b75f1a739f7ac6bd1a873b046db6673672dd9d8d939f1c2"
+          "sha256": "f4c6984bf4c2a1992ddaba521ffb6d2010928257b625a73c503f7f793c0dd7fa"
         }
       }
     }

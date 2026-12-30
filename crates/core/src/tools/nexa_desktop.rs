@@ -4,7 +4,7 @@
 use super::{
     computer_use_tool::{
         self,
-        fast_live::{tab_chord, windows_chord, Desktop, TextViewError},
+        fast_live::{tab_chord, windows_chord, Desktop, PendingHints, TextViewError},
     },
     desktop_app_catalog::{shortcuts, AppIndex, InstalledApplication, LookupError},
     Tool, ToolCategory, ToolExecutionContext, ToolOutput, ToolOutputAttachment, ToolRegistry,
@@ -22,16 +22,24 @@ use std::{
     time::{Duration, Instant},
 };
 pub const BACKEND: &str = "nexa_desktop";
+mod change_poll;
 pub(crate) mod draft;
 mod motion;
 pub(crate) mod native;
+mod page_search;
 mod preflight;
+mod reuse_search;
+mod search_document;
+pub(crate) mod selection;
 pub(crate) mod sequence;
 tokio::task_local! {
     static START_SOURCE: Option<&'static str>;
     // Read-only identity check after a real visible icon click. The label
     // originates exclusively in the caller's request, never a page or tool.
     pub(crate) static EXPECTED_APP: Option<String>;
+    // Ranking only, on a freshly verified, visible system layer. A taskbar
+    // icon request is not a grant to switch or launch a named application.
+    pub(crate) static SHELL_HINT_APP: Option<String>;
     // A single dispatch may attach an extra view only when the actual
     // per-turn policy permits it without another approval.
     pub(crate) static ALLOW_REVIEW: bool;
@@ -40,6 +48,18 @@ tokio::task_local! {
     pub(crate) static LOCAL_RECEIPT: bool;
     pub(crate) static CHECK_SHORTCUT: bool;
     pub(crate) static RECOVERY_VIEW: bool;
+    // Local ordering of already permitted, visible controls only. The
+    // caller's words are never serialized in a hint or a durable receipt.
+    pub(crate) static HINT_QUERY: Option<String>;
+    pub(crate) static LOOKUP_INPUT: Option<crate::nexa_mode::LookupScope>;
+    // Supplied only by the navigation controller, never a tool argument.
+    pub(crate) static SEARCH_ON_SITE: bool;
+    // A single host recovery can reuse an already verified value. This
+    // flag removes every input path except the bound submission.
+    pub(crate) static REUSE_SEARCH_ONLY: bool;
+    // An explicit checklist can request stronger readback for its next
+    // step. This does not change the input route, authority or arguments.
+    pub(crate) static CHECKLIST_STEP: Option<String>;
 }
 
 fn stale_before_input(artifacts: &Value) -> bool {
@@ -85,32 +105,123 @@ fn background_click(data: &Value, window: u64) -> Result<&'static str, CoreError
     ))
 }
 
-async fn observation(
+async fn observation_hints(
     camera: &Desktop,
     number: u64,
     ctx: &ToolExecutionContext<'_>,
-) -> Option<Value> {
-    // An overview, app switch and ordinary gesture read back pixels only.
-    // A deliberate single-monitor inspection may add bounded UIA hints.
-    if LOCAL_RECEIPT.try_with(|local| *local).unwrap_or(false)
-        || !(requests_control_hints(ctx.arguments)
-            || RECOVERY_VIEW.try_with(|v| *v).unwrap_or(false))
-    {
-        return (!stopped(ctx))
-            .then(|| camera.frame_metadata(number))
-            .flatten();
-    }
-    let stop = computer_use_tool::desktop_session_stop_token(ctx.conversation_id, ctx.turn_id);
-    let hints = tokio::select! {
-        biased;
-        _ = stop.cancelled() => return None,
-        _ = ctx.cancel_token.unwrap_or(&stop).cancelled() => return None,
-        hints = camera.probe_control_hints(number, ctx.db) => hints,
+    args: &Value,
+    pending: Option<PendingHints>,
+) -> Option<computer_use_tool::fast_live::FrameHints> {
+    let full_shell = matches!(args["action"].as_str(), Some("type" | "look" | "observe"))
+        && camera.shell_overview(number);
+    let query = match observation_probe(args, full_shell)? {
+        ObservationProbe::Controls => None,
+        ObservationProbe::Target(query) => Some(query),
     };
+    if let (Some(early), Some(target)) = (pending, query.as_deref()) {
+        if let Some(hints) = early.finish(camera, number, target).await {
+            return Some(hints);
+        }
+    }
     if stopped(ctx) {
         return None;
     }
-    camera.observation_metadata(number, hints)
+    Some(camera.probe_for_query(number, ctx.db, query).await)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ObservationProbe {
+    Controls,
+    Target(String),
+}
+
+// Only an active query requests a targeted index after navigation. A full
+// desktop look is usually a cheap image-only read. On a system layer keep
+// the named target available to both the visible window and masked OCR.
+fn observation_probe(args: &Value, full_shell: bool) -> Option<ObservationProbe> {
+    let action = args["action"].as_str()?;
+    let reading = matches!(action, "observe" | "look");
+    let shell_target = if full_shell && (reading || action == "type") {
+        EXPECTED_APP
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                if reading {
+                    SHELL_HINT_APP.try_with(Clone::clone).ok().flatten()
+                } else {
+                    None
+                }
+            })
+    } else {
+        None
+    };
+    if shell_target.is_none() && LOCAL_RECEIPT.try_with(|local| *local).unwrap_or(false) {
+        return None;
+    }
+    let query = HINT_QUERY
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .or(shell_target);
+    let targeted = query.is_some()
+        && (matches!(
+            action,
+            "observe" | "click" | "press" | "type" | "scroll" | "switch_app"
+        ) || action == "look"
+            && (args["view"] == "display" || full_shell && args["view"] == "desktop"));
+    if requests_control_hints(args) || RECOVERY_VIEW.try_with(|v| *v).unwrap_or(false) || targeted {
+        Some(query.map_or(ObservationProbe::Controls, ObservationProbe::Target))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn nexa_desktop_shell_full_look_uses_a_read_only_target_without_switch_permission() {
+    let desktop = json!({"action":"look","view":"desktop"});
+    let observe = json!({"action":"observe"});
+    let target = || Some(ObservationProbe::Target("Example Editor".into()));
+    assert_eq!(observation_probe(&desktop, true), None);
+    assert_eq!(observation_probe(&observe, true), None);
+    SHELL_HINT_APP
+        .scope(Some("Example Editor".into()), async {
+            assert_eq!(observation_probe(&desktop, true), target());
+            assert_eq!(observation_probe(&observe, true), target());
+            assert_eq!(observation_probe(&desktop, false), None);
+            assert_eq!(observation_probe(&observe, false), None);
+            assert_eq!(
+                observation_probe(&json!({"action":"look","view":"detail"}), true),
+                None
+            );
+            for action in ["click", "type", "switch_app", "open_app", "press"] {
+                assert_eq!(observation_probe(&json!({"action":action}), true), None);
+            }
+            assert!(EXPECTED_APP.try_with(Clone::clone).ok().flatten().is_none());
+            assert!(HINT_QUERY.try_with(Clone::clone).ok().flatten().is_none());
+        })
+        .await;
+    LOCAL_RECEIPT
+        .scope(
+            true,
+            EXPECTED_APP.scope(Some("Example Editor".into()), async {
+                assert_eq!(observation_probe(&desktop, true), target());
+                assert_eq!(observation_probe(&desktop, false), None);
+                assert_eq!(observation_probe(&json!({"action":"type"}), true), target());
+            }),
+        )
+        .await;
+    HINT_QUERY
+        .scope(Some("Example Editor".into()), async {
+            assert_eq!(observation_probe(&desktop, true), target());
+            assert_eq!(observation_probe(&desktop, false), None);
+            assert_eq!(
+                observation_probe(&json!({"action":"look","view":"display"}), false),
+                target()
+            );
+        })
+        .await;
 }
 
 // Only handles from the current numbered desktop can identify Windows
@@ -193,9 +304,8 @@ fn start_receipt(meta: &mut Value, args: &Value, surface: Option<&str>, ready: b
     );
 }
 
-fn requests_control_hints(arguments: &str) -> bool {
-    serde_json::from_str::<Value>(arguments)
-        .is_ok_and(|a| a["action"] == "look" && a["view"] == "active")
+fn requests_control_hints(args: &Value) -> bool {
+    args["action"] == "look" && args["view"] == "active"
 }
 
 #[test]
@@ -207,28 +317,43 @@ fn nexa_desktop_ordinary_frames_do_not_walk_the_control_tree() {
         json!({"action":"look","view":"desktop"}),
         json!({"action":"click","x":10,"y":20}),
     ] {
-        assert!(!requests_control_hints(&args.to_string()));
+        assert!(!requests_control_hints(&args));
     }
     assert!(requests_control_hints(
-        r#"{"action":"look","view":"active"}"#
+        &json!({"action":"look","view":"active"})
     ));
 }
 
 fn attach_observation(output: &mut ToolOutput, meta: &Value, jpeg: String) {
+    if meta["shellLayer"].is_string() {
+        output.llm_content.push_str(match meta["desktopContext"].as_str(){
+            Some("limited_view")=>" This is a temporary close-up. Use look view=desktop for the whole desktop before reasoning about another region.",
+            Some("outside_masked")=>" The system layer is visible but the surroundings are masked. Do not infer that another app is absent or expose hidden pixels.",
+            _=>" This FRAME covers the composed desktop. Start, Search or the taskbar is just a layer. Inspect the surrounding desktop too. Focused controls cover only one surface. outsideMenuMatches gives untrusted regions, never click coordinates. Recheck a full view after the layer closes.",
+        });
+    }
     // A separate JSON line lets constrained channels omit whole hints while
     // preserving the exact frame number, host facts and coordinate system.
     output
         .llm_content
         .push_str(&format!(" Host observation\n{meta}"));
     if let Some(data) = output.data.as_mut() {
+        if let Some(band) = meta.pointer("/image/band").and_then(Value::as_u64) {
+            data["labelBand"] = json!(band);
+        }
         for key in [
+            "redacted",
             "startSurface",
+            "shellLayer",
+            "desktopContext",
             "startSearchReady",
             "startTransitionVerified",
             "appForegroundVerified",
             "activationPath",
             "displayCount",
             "ageMs",
+            "inputToFrameMs",
+            "observationGapMs",
             "pointerDisplay",
             "peekDisplay",
             "startKeySent",
@@ -260,7 +385,9 @@ fn attach_observation(output: &mut ToolOutput, meta: &Value, jpeg: String) {
             "baselineFrame",
             "semanticStatus",
             "controlCount",
+            "controlProbeReason",
             "controlProbeMs",
+            "visualProbeStatus",
             "controlHints",
         ] {
             if let Some(value) = meta.get(key) {
@@ -816,6 +943,8 @@ pub(super) struct SessionTool {
     streaming: bool,
     guide_only: bool,
     visual_only: bool,
+    staged_search: std::sync::Mutex<Option<search_document::Trace>>,
+    reuse_search: std::sync::Mutex<reuse_search::Store>,
 }
 
 impl ToolRegistry {
@@ -873,6 +1002,8 @@ impl ToolRegistry {
             streaming,
             guide_only,
             visual_only,
+            staged_search: Default::default(),
+            reuse_search: Default::default(),
         }));
         out
     }
@@ -906,16 +1037,30 @@ impl SessionTool {
         camera: &Arc<Desktop>,
         turn: Option<&str>,
         ctx: &ToolExecutionContext<'_>,
-    ) -> Result<control_session::View, TextViewError> {
+        args: &Value,
+    ) -> Result<(control_session::View, Option<PendingHints>), TextViewError> {
         let screen = camera.clone();
         let turn = turn.map(str::to_owned);
         let stop = computer_use_tool::desktop_session_stop_token(ctx.conversation_id, ctx.turn_id);
+        let mut pending = match observation_probe(args, false) {
+            Some(ObservationProbe::Target(query)) => Some(PendingHints::new(
+                camera,
+                ctx.db,
+                query,
+                stop.clone(),
+                ctx.cancel_token.cloned().unwrap_or_default(),
+            )),
+            _ => None,
+        };
         let cancel = ctx.cancel_token.cloned().unwrap_or_default().child_token();
         let _until_drop = cancel.clone().drop_guard();
         tokio::task::spawn_blocking(move || {
-            screen.sample_text_view_guarded(turn.as_deref(), || {
-                !stop.is_cancelled() && !cancel.is_cancelled()
-            })
+            let view = screen.sample_text_view_guarded(
+                turn.as_deref(),
+                || !stop.is_cancelled() && !cancel.is_cancelled(),
+                pending.as_mut(),
+            )?;
+            Ok((view, pending))
         })
         .await
         .map_err(|_| TextViewError::CaptureUnavailable)?
@@ -936,9 +1081,47 @@ impl SessionTool {
         camera: &Arc<Desktop>,
         budget: u64,
         minimum: u64,
-    ) -> Result<(), CoreError> {
+    ) -> Result<Option<control_session::View>, CoreError> {
         let start = tokio::time::Instant::now();
         let input = super::computer_input::physical_epoch();
+        if !self.streaming {
+            let stop =
+                computer_use_tool::desktop_session_stop_token(ctx.conversation_id, ctx.turn_id);
+            let cancel = ctx.cancel_token.cloned().unwrap_or_default().child_token();
+            let _until_drop = cancel.clone().drop_guard();
+            let mut plan = change_poll::Schedule::new(budget, minimum);
+            let elapsed = || start.elapsed().as_millis() as u64;
+            loop {
+                settle(ctx, plan.sleep_ms(elapsed())).await?;
+                if stopped(ctx) || super::computer_input::physical_epoch() != input {
+                    return Err(invalid("Control interrupted before the next observation."));
+                }
+                let began = elapsed();
+                if plan.expired(began) {
+                    return Ok(None); // One ordinary final read, even on a static surface.
+                }
+                let screen = camera.clone();
+                let cancel = cancel.clone();
+                let stop = stop.clone();
+                let view = tokio::task::spawn_blocking(move || {
+                    screen.poll_input_change(|| {
+                        !stop.is_cancelled()
+                            && !cancel.is_cancelled()
+                            && super::computer_input::physical_epoch() == input
+                    })
+                })
+                .await
+                .map_err(|_| invalid("Desktop capture unavailable."))?
+                .map_err(invalid)?;
+                if stopped(ctx) || super::computer_input::physical_epoch() != input {
+                    return Err(invalid("Control interrupted during readback."));
+                }
+                if view.is_some() {
+                    return Ok(view);
+                }
+                plan.sampled(began, elapsed());
+            }
+        }
         let mut delay = 60;
         loop {
             if stopped(ctx) || super::computer_input::physical_epoch() != input {
@@ -948,16 +1131,10 @@ impl SessionTool {
             if elapsed >= budget.max(minimum)
                 || (elapsed >= minimum && camera.pixels_changed_since_delivery())
             {
-                return Ok(());
+                return Ok(None);
             }
             let remaining = budget.max(minimum) - elapsed;
             settle(ctx, delay.min(remaining)).await?;
-            if !self.streaming && remaining > delay && !stopped(ctx) {
-                let screen = camera.clone();
-                tokio::task::spawn_blocking(move || screen.sample().map(|_| ()).map_err(invalid))
-                    .await
-                    .map_err(|_| invalid("Desktop capture unavailable."))??;
-            }
             delay = (delay * 2).min(240);
         }
     }
@@ -969,7 +1146,8 @@ impl SessionTool {
         status: &str,
         args: &Value,
     ) -> Result<ToolResult, CoreError> {
-        self.result_for_turn(camera, ctx, status, args, None).await
+        self.result_for_turn(camera, ctx, status, args, None, None)
+            .await
     }
 
     async fn result_for_turn(
@@ -979,6 +1157,7 @@ impl SessionTool {
         status: &str,
         args: &Value,
         turn: Option<&str>,
+        captured: Option<control_session::View>,
     ) -> Result<ToolResult, CoreError> {
         let mut output = ToolOutput::text(status);
         let kind = control_session::receipt_status(
@@ -995,7 +1174,10 @@ impl SessionTool {
             // compositor and projection as realtime. Never record raw pixels
             // when a task has no consent to observe.
             let epoch = super::computer_input::physical_epoch();
-            let mut frame = Self::read_view(camera, turn, ctx).await;
+            let mut frame = match captured {
+                Some(view) => Ok((view, None)),
+                None => Self::read_view(camera, turn, ctx, args).await,
+            };
             // A compositor transition can land inside a single read. Retry
             // only that read, never an input or a post-delivery verification.
             let retry = status == control_session::INSPECTED
@@ -1005,12 +1187,60 @@ impl SessionTool {
             if retry {
                 settle(ctx, 45).await?;
                 if !stopped(ctx) && epoch == super::computer_input::physical_epoch() {
-                    frame = Self::read_view(camera, None, ctx).await;
+                    frame = Self::read_view(camera, None, ctx, args).await;
                 }
             }
             match frame {
-                Ok(frame) => {
-                    let Some(mut meta) = observation(camera, frame.number, ctx).await else {
+                Ok((frame, pending)) => {
+                    let n = frame.number;
+                    let full_inventory = (status == control_session::INSPECTED
+                        && matches!(args["action"].as_str(), Some("look" | "observe"))
+                        || args["action"] == "press"
+                            && args["key_sequence"] == "escape"
+                            && START_SOURCE.try_with(|s| s.is_some()).unwrap_or(false))
+                        && camera
+                            .frame_metadata(n)
+                            .is_some_and(|m| m["desktop"] == m["view"]);
+                    let front = full_inventory
+                        .then(|| camera.inventory_foreground(n))
+                        .flatten();
+                    let stop = computer_use_tool::desktop_session_stop_token(
+                        ctx.conversation_id,
+                        ctx.turn_id,
+                    );
+                    let current = camera.clone();
+                    // No effect or input is dispatched by these probes. Only
+                    // merge after checking the latest session and frame again.
+                    let inspect = async {
+                        tokio::join!(
+                            observation_hints(camera, n, ctx, args, pending),
+                            async {
+                                if full_inventory {
+                                    computer_use_tool::running::collect().await
+                                } else {
+                                    None
+                                }
+                            },
+                            tokio::task::spawn_blocking(move || {
+                                let surface = current.start_surface(n);
+                                (
+                                    surface,
+                                    surface == Some("search") && current.start_search_ready(n),
+                                )
+                            })
+                        )
+                    };
+                    let (hints, windows, shell) = tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => return Err(invalid("Control cancelled.")),
+                        _ = ctx.cancel_token.unwrap_or(&stop).cancelled() => return Err(invalid("Control cancelled.")),
+                        result = inspect => result,
+                    };
+                    let metadata = match hints {
+                        Some(probe) => camera.observation_metadata(n, probe),
+                        None => camera.frame_metadata(n),
+                    };
+                    let Some(mut meta) = metadata else {
                         if status == control_session::INSPECTED {
                             return Ok(unavailable_view(
                                 ctx.call_id,
@@ -1020,17 +1250,7 @@ impl SessionTool {
                         }
                         return Err(invalid(control_session::STALE_VIEW));
                     };
-                    let current = camera.clone();
-                    let n = frame.number;
-                    let (surface, ready) = tokio::task::spawn_blocking(move || {
-                        let surface = current.start_surface(n);
-                        (
-                            surface,
-                            surface == Some("search") && current.start_search_ready(n),
-                        )
-                    })
-                    .await
-                    .unwrap_or_default();
+                    let (surface, ready) = shell.unwrap_or_default();
                     if stopped(ctx) {
                         return Err(invalid("Control cancelled."));
                     }
@@ -1055,22 +1275,19 @@ impl SessionTool {
                             meta["shortcutContext"] = json!(context);
                         }
                     }
-                    if (status == control_session::INSPECTED
-                        && matches!(args["action"].as_str(), Some("look" | "observe"))
-                        || args["action"] == "press"
-                            && args["key_sequence"] == "escape"
-                            && START_SOURCE.try_with(|s| s.is_some()).unwrap_or(false))
-                        && meta["desktop"] == meta["view"]
-                    {
+                    if full_inventory && meta["desktop"] == meta["view"] {
                         let requested = EXPECTED_APP.try_with(Clone::clone).ok().flatten();
-                        let front = camera.inventory_foreground(n);
-                        if let Some(apps) = computer_use_tool::running::inventory(
-                            camera,
-                            n,
-                            requested.clone(),
-                            front,
-                        )
-                        .await
+                        if let Some(apps) = windows
+                            .filter(|_| camera.inventory_foreground(n) == front)
+                            .and_then(|list| {
+                                computer_use_tool::running::bind_inventory(
+                                    camera,
+                                    n,
+                                    requested.clone(),
+                                    front,
+                                    list,
+                                )
+                            })
                         {
                             meta["runningApps"] = apps["runningApps"].clone();
                             if self.inner.contains("desktop_automation")
@@ -1180,6 +1397,9 @@ impl SessionTool {
                         "captureMs":meta["captureMs"],"reusedEncoding":meta["reusedEncoding"],"sameView":meta["sameView"],"sameReceiver":meta["sameReceiver"],
                         "foregroundVerified":meta["foregroundVerified"],"fullDesktop":meta["view"]==meta["desktop"],
                         "inputEpochMatched":meta["inputEpochMatched"],"evidence":facts,"captureRetried":retry}));
+                    if let Some(data) = output.data.as_mut() {
+                        self.search_document_readback(camera, ctx, args, data).await;
+                    }
                     attach_observation(&mut output, &meta, frame.jpeg);
                 }
                 Err(_) if status == SWITCHED => return Err(invalid(SWITCH_UNCONFIRMED)),
@@ -1256,7 +1476,7 @@ impl Tool for SessionTool {
             return BASE;
         }
         static DRAWING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        DRAWING.get_or_init(||format!("{BASE} {} Select display_index for multiple displays, or look at one display first. Use a full or display view, avoid the frame number band and protected areas. Never transcribe private screen content into labels or IDs.",super::desktop_annotations::instructions()))
+        DRAWING.get_or_init(||format!("{BASE} {} On multiple displays select display_index or look at one display first. For small numbers look at a detail crop and draw a box around the visible value in that latest frame. Avoid the frame number band and protected areas. Never transcribe private screen content into labels or IDs.",super::desktop_annotations::instructions()))
     }
     fn parameters_schema(&self) -> Value {
         let mut tool = fast_control::desktop_definition(fast_control::definition(), false, true);
@@ -1440,7 +1660,13 @@ impl Tool for SessionTool {
     }
     async fn execute(&self, ctx: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
         let raw = serde_json::from_str::<Value>(ctx.arguments).unwrap_or_default();
+        if selection::current().is_some() && !standalone_click(&raw) {
+            return Err(invalid(control_session::STALE_VIEW));
+        }
         if raw["action"] == super::verified_sequence::ACTION {
+            if reuse_search::active() {
+                return Err(reuse_search::denied());
+            }
             return self.run_verified_sequence(ctx, &raw).await;
         }
         self.run_single(ctx, &raw, None).await
@@ -1455,6 +1681,13 @@ impl SessionTool {
         locked: Option<sequence::Child<'_>>,
     ) -> Result<ToolResult, CoreError> {
         let call = ctx.call_id;
+        let reuse = self.take_search_reuse(&ctx, raw)?;
+        let candidate = if reuse.is_none() && locked.is_none() {
+            reuse_search::Candidate::new(self, &ctx, raw)
+        } else {
+            None
+        };
+        let cancel = ctx.cancel_token;
         let mut attempted = false;
         let mut pointer: Option<Value> = None;
         let start = Instant::now();
@@ -1467,10 +1700,15 @@ impl SessionTool {
         let result = START_SOURCE
             .scope(
                 source,
-                self.execute_checked(ctx, &mut attempted, &mut pointer, locked),
+                self.execute_checked(ctx, &mut attempted, &mut pointer, locked, reuse),
             )
             .await;
         let mut result = finish_attempt(call, attempted, result)?;
+        if let Some(candidate) = candidate {
+            candidate
+                .verify(self, raw, &mut result, pointer.as_ref(), cancel)
+                .await;
+        }
         if let Some(meta) = result.artifacts.as_mut() {
             let elapsed = start.elapsed().as_millis() as u64;
             if let Some(dispatch) = pointer.as_mut() {
@@ -1508,6 +1746,7 @@ impl SessionTool {
         attempted: &mut bool,
         pointer: &mut Option<Value>,
         locked: Option<sequence::Child<'_>>,
+        reuse: Option<reuse_search::Proof>,
     ) -> Result<ToolResult, CoreError> {
         let args: Value =
             serde_json::from_str(ctx.arguments).map_err(|_| invalid("Invalid desktop action."))?;
@@ -1561,7 +1800,35 @@ impl SessionTool {
             return Ok(ToolResult::from_output(ctx.call_id, false, output));
         }
         let camera = self.camera_for(&scope);
+        if gesture == "observe"
+            && wait == 0
+            && !self.streaming
+            && locked.is_none()
+            && args.get("window_id").is_none()
+            && RECOVERY_VIEW.try_with(|v| *v).unwrap_or(false)
+        {
+            if let Some(turn) = ctx.turn_id.filter(|_| !stopped(&ctx)) {
+                camera.await_scheduled_read(turn).await;
+            }
+        }
+        let selection = selection::current();
+        if selection.is_some()
+            && (locked.is_some()
+                || reuse.is_some()
+                || self.streaming
+                || self.visual_only
+                || self.guide_only
+                || !ctx.computer_use_mode().is_fast()
+                || !standalone_click(&args))
+        {
+            return Err(invalid(control_session::STALE_VIEW));
+        }
         let form_field = locked.as_ref().and_then(|child| child.field);
+        let check_step = locked.is_none()
+            && !self.streaming
+            && CHECKLIST_STEP
+                .try_with(|step| step.as_deref() == Some(gesture))
+                .unwrap_or(false);
         let _serial = match locked {
             Some(child) if Arc::ptr_eq(child.owner, &camera) => None,
             Some(_) => return Err(invalid(control_session::STALE_VIEW)),
@@ -1581,6 +1848,7 @@ impl SessionTool {
             );
             let cancel = ctx.cancel_token.cloned();
             let screen = camera.clone();
+            let source_frame = args["frame"].as_u64();
             let summary = tokio::task::spawn_blocking(move || screen.draw(&args, stop, cancel))
                 .await
                 .map_err(|_| invalid("Drawing service unavailable."))?
@@ -1588,7 +1856,7 @@ impl SessionTool {
             let mut output = ToolOutput::text("Desktop annotations updated. No input sent.");
             output.llm_content=format!("Desktop annotations updated. No input sent. Display-local IDs (untrusted): {summary}");
             output.data = Some(
-                json!({"status":"guide_shown","drawingCount":summary["displays"].as_array().map(|d|d.iter().filter_map(|s|s["count"].as_u64()).sum::<u64>()),
+                json!({"status":"guide_shown","frame":source_frame,"drawingCount":summary["displays"].as_array().map(|d|d.iter().filter_map(|s|s["count"].as_u64()).sum::<u64>()),
                 "evidence":control_session::evidence("guide_shown",false,false)}),
             );
             return Ok(ToolResult::from_output(ctx.call_id, false, output));
@@ -1640,6 +1908,7 @@ impl SessionTool {
                     &args,
                     ctx.turn_id
                         .filter(|_| wait == 0 && args.get("window_id").is_none()),
+                    None,
                 )
                 .await;
         }
@@ -1654,6 +1923,7 @@ impl SessionTool {
                     ctx.turn_id.filter(|_| {
                         wait == 0 && matches!(args["view"].as_str(), Some("active" | "desktop"))
                     }),
+                    None,
                 )
                 .await;
         }
@@ -1680,8 +1950,22 @@ impl SessionTool {
                 .result(&camera, &ctx, control_session::REUSED, &args)
                 .await;
         }
-        let chain = inputs(&args)?;
-        // Named batches require a fresh hit check at the pointer commit
+        // This recovery has no text operation, not even as a fallback.
+        let chain = if reuse.is_some() {
+            reuse_search::submission(&args)
+        } else {
+            inputs(&args)?
+        };
+        let form_field = if let Some(bound) = &selection {
+            Some(
+                bound
+                    .claim(&camera, &ctx, &args)
+                    .ok_or_else(|| invalid(control_session::STALE_VIEW))?,
+            )
+        } else {
+            form_field
+        };
+        // Named clicks require a fresh hit check at the pointer commit
         // boundary. Do not route their clicks through background Invoke.
         let prefer_semantic = form_field.is_none()
             && !self.visual_only
@@ -1713,6 +1997,10 @@ impl SessionTool {
                 camera.desktop_point(&args),
             )
         });
+        let move_target = (check_step && gesture == "move")
+            .then(|| camera.desktop_point(&args))
+            .flatten();
+        let mut typed_editor = None;
         let click_point = if gesture == "click" && args.get("text").is_some() {
             Some(
                 camera
@@ -1723,7 +2011,18 @@ impl SessionTool {
             None
         };
         let submit = args["submit"] == true;
+        let lookup = LOOKUP_INPUT
+            .try_with(|scope| *scope)
+            .ok()
+            .flatten()
+            .map(|scope| scope == crate::nexa_mode::LookupScope::Search);
+        let pinned_document = self
+            .before_search_document(&camera, &ctx, &args, lookup)
+            .await?;
         let mut browser_submitted = false;
+        let mut search_field = reuse.map(|proof| proof.field);
+        let mut prefilled_frame = None;
+        let mut focus_view = None;
         let mut background = None;
         let physical = super::computer_input::physical_epoch();
         let mut original = None;
@@ -1755,6 +2054,15 @@ impl SessionTool {
             } else {
                 original
             };
+            if let Some(proof) = reuse {
+                if i != 0
+                    || part["action"] != "press"
+                    || part["key_sequence"] != "enter"
+                    || !proof.bound(&camera, &part, expected)
+                {
+                    return Err(reuse_search::denied());
+                }
+            }
             // A panel click may take focus after a model proposed input.
             // Restoring the same HWND must not erase an intervening user
             // click or keystroke in that HWND (e.g. selecting a different tab).
@@ -1763,8 +2071,21 @@ impl SessionTool {
             } else {
                 None
             };
-            let restored = keyboard && i == 0 && computer_use_tool::restore_fast_panel_focus();
-            if restored || i > 0 {
+            let restored = reuse.is_none()
+                && keyboard
+                && i == 0
+                && computer_use_tool::restore_fast_panel_focus();
+            if let Some(frame) = prefilled_frame.take() {
+                // The type step sent nothing. Keep that same approved frame,
+                // never recapture a different field as a substitute.
+                part["frame"] = json!(frame);
+                if part["key_sequence"] != "enter"
+                    || expected.is_none()
+                    || camera.receiver(&part) != expected
+                {
+                    return Err(invalid("Search focus changed. Enter was withheld."));
+                }
+            } else if restored || i > 0 {
                 if expected.is_none() {
                     return Err(invalid("No verified previous receiver."));
                 }
@@ -1811,6 +2132,13 @@ impl SessionTool {
                                 || camera.receiver_epoch(&part) != approved_epoch)
                         {
                             return Err(invalid("User input changed the approved receiver. Observe again before acting."));
+                        }
+                        if i == 1
+                            && gesture == "click"
+                            && part["action"] == "type"
+                            && lookup == Some(true)
+                        {
+                            focus_view = Some(frame);
                         }
                         break;
                     }
@@ -1863,35 +2191,152 @@ impl SessionTool {
             if part["action"] == "type" {
                 let receiver =
                     expected.ok_or_else(|| invalid("No active editor. No text sent."))?;
+                let query = part["text"].as_str().unwrap_or_default().to_owned();
                 let focus = tokio::task::spawn_blocking(move || {
-                    if submit {
+                    if lookup == Some(true) {
+                        if let Some(field) = computer_use_tool::FormField::page_search(
+                            receiver,
+                            click_point,
+                            &query,
+                            submit,
+                        )? {
+                            if pinned_document.is_some_and(|id| !field.belongs_to_document(id)) {
+                                return Err("The search field is outside the verified document. No text sent.".to_owned());
+                            }
+                            return Ok(Some(field));
+                        }
+                        if pinned_document.is_some() {
+                            return Err("The verified browser search field is unavailable. No text sent.".to_owned());
+                        }
+                    }
+                    let result = if let Some(local) = lookup {
+                        computer_use_tool::verify_lookup_field(
+                            receiver,
+                            click_point,
+                            local,
+                            submit,
+                            None,
+                        )
+                    } else if submit {
                         computer_use_tool::verify_browser_search_focus(receiver, click_point)
                     } else {
                         computer_use_tool::verify_browser_edit_focus(receiver, click_point)
-                    }
+                    };
+                    result.map(|_| None)
                 })
                 .await
                 .map_err(|_| invalid("Editor verification interrupted. No text sent."))?;
-                if let Err(reason) = focus {
-                    if reason
-                        .strip_prefix(control_session::NO_EDITOR)
-                        .is_some_and(|s| s.starts_with('.'))
-                    {
-                        return Ok(missing_editor(ctx.call_id, *attempted));
+                search_field = match focus {
+                    Ok(field) => field,
+                    Err(reason) => {
+                        if let Some(view) = focus_view.take().filter(|_| !self.streaming) {
+                            return self
+                                .search_focus_only(
+                                    &camera,
+                                    &ctx,
+                                    &args,
+                                    view,
+                                    pointer.as_ref(),
+                                    physical,
+                                )
+                                .await;
+                        }
+                        if reason
+                            .strip_prefix(control_session::NO_EDITOR)
+                            .is_some_and(|s| s.starts_with('.'))
+                        {
+                            return Ok(missing_editor(ctx.call_id, *attempted));
+                        }
+                        return Err(invalid(reason));
                     }
-                    return Err(invalid(reason));
+                };
+                if search_field.is_some_and(|field| field.reuses_query()) {
+                    if !submit {
+                        if let Some(view) = focus_view.take().filter(|_| !self.streaming) {
+                            return self
+                                .search_focus_only(
+                                    &camera,
+                                    &ctx,
+                                    &args,
+                                    view,
+                                    pointer.as_ref(),
+                                    physical,
+                                )
+                                .await;
+                        }
+                        let mut result = self
+                            .result(
+                                &camera,
+                                &ctx,
+                                control_session::INSPECTED,
+                                &json!({"action":"observe"}),
+                            )
+                            .await?;
+                        page_search::record(&mut result, "reused", false, false);
+                        return Ok(result);
+                    }
+                    prefilled_frame = Some(
+                        part["frame"]
+                            .as_u64()
+                            .ok_or_else(|| invalid(control_session::STALE_VIEW))?,
+                    );
+                    original = expected;
+                    continue;
+                }
+                if check_step && gesture == "type" && !submit && args["intent"].is_null() {
+                    typed_editor = tokio::task::spawn_blocking(move || {
+                        computer_use_tool::FormField::focused_editor(receiver)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
                 }
             }
-            if submit && i > 0 && part["key_sequence"] == "enter" {
+            if submit && (i > 0 || reuse.is_some()) && part["key_sequence"] == "enter" {
                 let receiver =
                     expected.ok_or_else(|| invalid("No active editor. Enter not sent."))?;
                 let query = args["text"].as_str().unwrap_or_default().to_owned();
-                browser_submitted = tokio::task::spawn_blocking(move || {
-                    computer_use_tool::verify_browser_query(receiver, &query)
+                let confirmed = tokio::task::spawn_blocking(move || {
+                    if let Some(field) = search_field {
+                        return field.search_matches(true).then_some(true)
+                            .ok_or_else(|| "The original page search field or query changed. Enter was withheld.".to_owned());
+                    }
+                    if let Some(local) = lookup {
+                        computer_use_tool::verify_lookup_field(
+                            receiver,
+                            None,
+                            local,
+                            true,
+                            Some(&query),
+                        )
+                    } else {
+                        computer_use_tool::verify_browser_query(receiver, &query)
+                    }
                 })
                 .await
-                .map_err(|_| invalid("Search verification interrupted. Enter not sent."))?
-                .map_err(invalid)?;
+                .map_err(|_| invalid("Search verification interrupted. Enter not sent."))?;
+                if confirmed.is_err() && search_field.is_some_and(|field| field.reuses_query()) {
+                    // The prefilled field skipped the text dispatch. A
+                    // refusal before Enter may still prove just the click.
+                    if let Some(view) = focus_view.take().filter(|_| !self.streaming) {
+                        return self
+                            .search_focus_only(
+                                &camera,
+                                &ctx,
+                                &args,
+                                view,
+                                pointer.as_ref(),
+                                physical,
+                            )
+                            .await;
+                    }
+                }
+                browser_submitted = confirmed.map_err(invalid)?;
+            }
+            if reuse
+                .is_some_and(|proof| !browser_submitted || !proof.bound(&camera, &part, expected))
+            {
+                return Err(reuse_search::denied());
             }
             if i > 0 && super::computer_input::physical_epoch() != physical {
                 return Err(invalid(
@@ -1902,8 +2347,9 @@ impl SessionTool {
             let screen = camera.clone();
             let owner = scope.clone();
             let first_click = i == 0 && part["action"] == "click";
+            let field_guard = search_field.or(form_field);
             let prepared = tokio::task::spawn_blocking(move || {
-                screen.prepare_action(&owner, part, prefer_semantic, form_field)
+                screen.prepare_action(&owner, part, prefer_semantic, field_guard)
             })
             .await
             .map_err(|_| invalid("Desktop preparation interrupted."))?;
@@ -1972,16 +2418,14 @@ impl SessionTool {
                         && matches!(gesture, "click" | "scroll" | "drag" | "move")
                     {
                         if let Ok(fresh) = Self::sample(&camera, None).await {
-                            if let Some(meta) =
-                                observation(&camera, fresh.number, &ctx).await.filter(|m| {
-                                    m["sameReceiver"] == true
-                                        && m["inputEpochMatched"] == true
-                                        && m["sameView"] == true
-                                        && m["baselineFrame"] == args["frame"]
-                                        && !stopped(&ctx)
-                                        && physical == super::computer_input::physical_epoch()
-                                })
-                            {
+                            if let Some(meta) = camera.frame_metadata(fresh.number).filter(|m| {
+                                m["sameReceiver"] == true
+                                    && m["inputEpochMatched"] == true
+                                    && m["sameView"] == true
+                                    && m["baselineFrame"] == args["frame"]
+                                    && !stopped(&ctx)
+                                    && physical == super::computer_input::physical_epoch()
+                            }) {
                                 let mut output = ToolOutput::text(
                                     "Target changed before input. No input was sent.",
                                 );
@@ -2095,45 +2539,110 @@ impl SessionTool {
         } else {
             0
         };
-        let motion = if gesture == "scroll" || args["wait_for"] == "stable" {
+        // An immediate screenshot often precedes the compositor's first
+        // repaint. Settle the original target before consuming its baseline.
+        let settle_click = check_step
+            && standalone_click(&args)
+            && args["wait_for"].is_null()
+            && args["wait_ms"].is_null()
+            && floor == 0;
+        let motion = if gesture == "scroll" || args["wait_for"] == "stable" || settle_click {
             Some(motion::wait(&ctx, &camera, args["wait_ms"].as_u64().unwrap_or(500)).await?)
         } else {
             None
         };
+        let mut captured = None;
         if motion.is_some() {
             // The stability wait owns the entire requested budget.
+        } else if let Some(field) = search_field.filter(|_| {
+            browser_submitted
+                && !self.streaming
+                && floor == 240
+                && args["wait_ms"].is_null()
+                && args["wait_for"].is_null()
+        }) {
+            page_search::settle_submission(&ctx, &camera, field, physical, floor).await?;
         } else if args["wait_for"] == "change" {
-            self.wait_for_change(
-                &ctx,
-                &camera,
-                args["wait_ms"].as_u64().unwrap_or(1200),
-                floor,
-            )
-            .await?;
+            captured = self
+                .wait_for_change(
+                    &ctx,
+                    &camera,
+                    args["wait_ms"].as_u64().unwrap_or(1200),
+                    floor,
+                )
+                .await?;
         } else {
             settle(&ctx, wait.max(floor)).await?;
         }
         if browser_submitted {
             // Let the search suggestions give way to the destination. Only
             // return a view; never submit again on a slow or failed load.
-            return self
-                .result(&camera, &ctx, control_session::SUBMITTED, &args)
-                .await;
+            let mut result = self
+                .result_for_turn(
+                    &camera,
+                    &ctx,
+                    control_session::SUBMITTED,
+                    &args,
+                    None,
+                    captured,
+                )
+                .await?;
+            if let Some(field) = search_field {
+                let reused = field.reuses_query();
+                page_search::record(
+                    &mut result,
+                    if reused { "reused" } else { "typed" },
+                    !reused,
+                    true,
+                );
+            }
+            return Ok(result);
         }
         let mut result = self
-            .result(
+            .result_for_turn(
                 &camera,
                 &ctx,
                 "Input delivered. Verify its effect in the next image.",
                 &args,
+                None,
+                captured,
             )
             .await?;
-        if let (Some(probe), Some(a)) = (motion, result.artifacts.as_mut()) {
+        // An OS dispatch acknowledgement alone proves neither the final
+        // pointer location nor the value of a text field. The comparison is
+        // local and publishes only a fixed result, never the field contents.
+        let check = if let Some(target) = move_target {
+            camera.pointer_drifted(target).then_some("cursor_at_target")
+        } else if let (Some(field), Some(text)) = (typed_editor, args["text"].as_str()) {
+            let text = text.to_owned();
+            tokio::task::spawn_blocking(move || field.verified(true, &text))
+                .await
+                .unwrap_or(false)
+                .then_some("field_value_matched")
+        } else {
+            None
+        };
+        let check = check.filter(|_| {
+            physical.is_monitored()
+                && physical == super::computer_input::physical_epoch()
+                && !stopped(&ctx)
+        });
+        if let Some(a) = result.artifacts.as_mut() {
             for path in ["/data", "/toolOutput/data"] {
                 if let Some(row) = a.pointer_mut(path) {
-                    row["settling"] = probe.clone();
+                    if let Some(probe) = &motion {
+                        row["settling"] = probe.clone();
+                    }
+                    if let Some(check) = check {
+                        row["taskCheck"] = json!(check);
+                    }
                 }
             }
+        }
+        if let Some(bound) = &selection {
+            bound
+                .confirm(&camera, &ctx, pointer.as_ref(), &mut result)
+                .await;
         }
         Ok(result)
     }
@@ -2472,6 +2981,21 @@ mod tests {
             .argument_error_for_scheduling("computer_use", "draw", &action.to_string())
             .is_none());
         assert!(guides.requires_confirmation("computer_use", &action));
+        let marks = json!({"action":"annotate","frame":400,"edits":[
+            {"op":"put","id":"stroke","kind":"highlighter","points":[[100,300],[240,300]]},
+            {"op":"put","id":"arrow","kind":"line","points":[[340,240],[240,300]],"arrow":true}
+        ]});
+        assert!(fast_control::valid_proposal(&marks));
+        assert!(!guides.requires_confirmation("computer_use", &marks));
+        assert!(guides
+            .argument_error_for_scheduling("computer_use", "mark", &marks.to_string())
+            .is_none());
+        let projected =
+            crate::tool_argument_projection::audit_safe_arguments("computer_use", &marks);
+        assert_eq!(
+            projected,
+            json!({"action":"annotate","target":{"kind":"desktop"},"editCount":2})
+        );
         for k in [
             "x",
             "key_sequence",

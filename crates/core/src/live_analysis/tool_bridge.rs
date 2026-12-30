@@ -87,6 +87,9 @@ pub trait LiveToolBridge: Send + Sync {
     fn fast_answer(&self, _text: &str) {}
     /// Synchronous input edge. Do not block or re-enter the capture manager.
     fn voice_input(&self, _event: super::voice_input::Event) {}
+    /// A local recognizer found a correction. Pause only, without sending
+    /// any words or granting authority to execute an action.
+    fn voice_speech_confirmed(&self, _turn: u64) {}
     /// Local, uncommitted preview only. This is never an action or a ticket.
     fn voice_preview(&self, _turn: u64, _preview: &super::voice_input::Preview) {}
     /// Opt in only for a sealed deterministic local answer. The callback owns

@@ -23,6 +23,10 @@ export interface CustomAdvisor {
   route: MoaRoleModel;
 }
 export type MoaRoleModels = Partial<Record<MoaRole, MoaRoleModel>> & { advisors?: CustomAdvisor[] };
+export const workerJobs = ['general', 'research', 'review'] as const;
+export type WorkerJob = typeof workerJobs[number];
+export type WorkerRoute = MoaRoleModel & {binding: string};
+export type WorkerRoutes = Partial<Record<WorkerJob, WorkerRoute>>;
 export const MAX_ADVISORS = 8;
 const fixedRoles = ['architect', 'analyst', 'reviewer'] as const;
 
@@ -41,6 +45,29 @@ function readRoute(raw: unknown): MoaRoleModel | undefined {
     || (entry.providerEndpointId != null && typeof entry.providerEndpointId !== 'string')) return;
   return {connectionId:entry.connectionId, provider:entry.provider,
     providerEndpointId:entry.providerEndpointId ?? null, model:entry.model};
+}
+
+/** An incomplete route must never move a worker to an arbitrary account. */
+export function readWorkerRoutes(raw: unknown): WorkerRoutes | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const routes = raw as WorkerRoutes;
+  if (Object.keys(routes).some(key => !workerJobs.includes(key as WorkerJob))) return;
+  const result: WorkerRoutes = {};
+  for (const job of workerJobs) {
+    const value = routes[job];
+    if (value == null) continue;
+    const route = readRoute(value);
+    if (!route || typeof value.binding !== 'string' || !/^[0-9a-f]{64}$/.test(value.binding)) return;
+    if ([route.connectionId, route.provider, route.providerEndpointId, route.model].some(field =>
+      field != null && (!field || field.trim() !== field || /\p{Cc}/u.test(field) || new TextEncoder().encode(field).length > 4096))) return;
+    result[job] = { ...route, binding: value.binding };
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
+export function invalidWorkerHistory(artifacts?: ArtifactPayload | null): boolean {
+  return !!artifacts && !Array.isArray(artifacts) && artifacts.workerRoutes != null
+    && !readWorkerRoutes(artifacts.workerRoutes);
 }
 
 // Never recover a partial lineup or project credentials from a saved connection.
@@ -93,7 +120,9 @@ export function readTurnArchitecture(artifacts: ArtifactPayload | null | undefin
   const roles = readMoaRoles(artifacts.moaRoles);
   const preset = saved?.preset as MoaPresetId;
   const quality = marker('orchestrationProfile','orchestrationProfile')?.profile as OrchestrationProfile;
-  const policy: Partial<Pick<AgentChatRequest,'powerMode'|'collaborationMode'|'moaPreset'|'moaRoles'|'orchestrationProfile'|'customOrchestration'>> = {};
+  const policy: Partial<Pick<AgentChatRequest,'powerMode'|'collaborationMode'|'moaPreset'|'moaRoles'|'workerRoutes'|'orchestrationProfile'|'customOrchestration'>> = {};
+  const workers = readWorkerRoutes(artifacts.workerRoutes);
+  if (workers) policy.workerRoutes = workers;
   if (marker('powerMode','agentPowerMode')?.mode === 'nexus') policy.powerMode = 'nexus';
   if (roles || (saved?.mode === 'mixtureOfAgents' && !artifacts.moaRoles && preset !== 'custom')) {
     policy.collaborationMode = 'mixtureOfAgents';
@@ -130,6 +159,7 @@ export interface AgentChatRequestInput {
   collaborationMode?: AgentCollaborationMode | null;
   moaPreset?: MoaPresetId | null;
   moaRoles?: MoaRoleModels;
+  workerRoutes?: WorkerRoutes;
   orchestrationProfile?: OrchestrationProfile | null;
   customOrchestration?: CustomOrchestrationOptions | null;
   visionTurnOverride?: VisionTurnOverride | null;
@@ -155,6 +185,7 @@ export interface AgentChatRequest {
   collaborationMode: AgentCollaborationMode;
   moaPreset: MoaPresetId;
   moaRoles?: MoaRoleModels;
+  workerRoutes?: WorkerRoutes;
   orchestrationProfile: OrchestrationProfile;
   customOrchestration: CustomOrchestrationOptions | null;
   visionTurnOverride: VisionTurnOverride | null;
@@ -180,6 +211,8 @@ export function buildAgentChatRequest(
   createId: () => string = () => crypto.randomUUID(),
 ): AgentChatRequest {
   const roles = input.collaborationMode === 'mixtureOfAgents' ? readMoaRoles(input.moaRoles) : undefined;
+  const workers = readWorkerRoutes(input.workerRoutes);
+  if (input.workerRoutes && !workers) throw new Error('Worker assignments are incomplete. Re-select the worker connection.');
   if (input.collaborationMode === 'mixtureOfAgents' && (input.moaRoles || input.moaPreset === 'custom') && !roles) {
     throw new Error('Invalid advisor assignments. Select the models again in Architecture.');
   }
@@ -209,6 +242,7 @@ export function buildAgentChatRequest(
     collaborationMode: input.collaborationMode ?? 'direct',
     moaPreset: input.moaPreset ?? 'fastReview',
     ...(roles ? {moaRoles: roles} : {}),
+    ...(workers && input.executionMode !== 'plan' ? {workerRoutes: workers} : {}),
     orchestrationProfile: input.orchestrationProfile ?? 'balanced',
     customOrchestration: input.customOrchestration ?? null,
     visionTurnOverride: input.visionTurnOverride ?? null,

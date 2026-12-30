@@ -160,7 +160,31 @@ pub(crate) fn window_epoch(window: u64) -> InputEpoch {
         .observe(window);
     epoch
 }
+
+// Only the windowless handoff tests have a synthetic input source. Give each
+// run its own generation without installing hooks or touching shared counters.
+#[cfg(all(test, windows, feature = "desktop-control"))]
+tokio::task_local! {
+    static HANDOFF_EPOCH: InputEpoch;
+}
+
+#[cfg(all(test, windows, feature = "desktop-control"))]
+pub(crate) async fn with_handoff_epoch<T>(
+    generation: u64,
+    run: impl std::future::Future<Output = T>,
+) -> T {
+    let epoch = InputEpoch {
+        generation,
+        ..InputEpoch::default()
+    };
+    HANDOFF_EPOCH.scope(epoch, run).await
+}
+
 pub(crate) fn physical_epoch() -> InputEpoch {
+    #[cfg(all(test, windows, feature = "desktop-control"))]
+    if let Ok(epoch) = HANDOFF_EPOCH.try_with(|value| *value) {
+        return epoch;
+    }
     let mut epoch = monitor_epoch();
     epoch.revision = PHYSICAL.load(Ordering::Acquire);
     epoch

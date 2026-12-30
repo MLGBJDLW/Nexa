@@ -521,6 +521,7 @@ mod tests {
             event_outbox: Arc::clone(&outbox),
             orchestrator_run_id: None,
             frontend_paint_recorded: AtomicBool::new(false),
+            api_answer_paint_recorded: None,
         };
         let approvals = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
         super::super::fence_and_checkpoint_desktop_agent_turn(active, &db, &approvals)

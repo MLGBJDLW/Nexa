@@ -30,17 +30,273 @@ fn request(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-// ASR services can describe sounds in place of words. Match only an entire
-// caption, so a request such as “关闭叮叮当当的提示音” keeps its full text.
-pub(super) fn ambient_sound(words: &str) -> bool {
-    let label = words.trim_matches(|c: char| !c.is_alphanumeric());
-    match label {
-        "叮" | "叮咚" | "叮当" | "叮叮当当" | "叮叮咚咚" | "背景噪音" | "噪音" | "背景噪声"
-        | "噪声" | "杂音" | "ding" | "dingdong" | "backgroundnoise" => true,
-        "music" | "chime" | "noise" | "bell" | "applause" | "laughter" | "音乐" | "掌声"
-        | "笑声" | "铃声" | "提示音" => label != words,
-        _ => false,
+// Use one vocabulary for incomplete and final captions. In particular the
+// provider may deliver 键, 盘 and 声 separately or revise the whole hypothesis.
+const SOUNDS: &[&str] = &[
+    "叮",
+    "叮咚",
+    "叮当",
+    "叮叮当当",
+    "叮叮咚咚",
+    "背景噪音",
+    "噪音",
+    "背景噪声",
+    "噪声",
+    "杂音",
+    "ding",
+    "dingdong",
+    "backgroundnoise",
+    "键盘声",
+    "敲键盘声",
+    "点击声",
+    "呼吸声",
+    "风扇声",
+    "咳嗽声",
+    "敲击声",
+    "笑声",
+    "背景杂音",
+];
+const MARKED_SOUNDS: &[&str] = &[
+    "music",
+    "chime",
+    "noise",
+    "bell",
+    "applause",
+    "laughter",
+    "音乐",
+    "掌声",
+    "铃声",
+    "提示音",
+    "silence",
+    "nospeech",
+    "静音",
+    "无语音",
+    "静默",
+    "backgroundmusic",
+    "背景音乐",
+    "typing",
+    "keyboard",
+    "keyboardnoise",
+    "typingnoise",
+    "keyboardtyping",
+    "fansound",
+    "fannoise",
+    "throatclearing",
+    "clearingthroat",
+    "backgroundsound",
+    "风声",
+    "cough",
+    "coughing",
+    "breathing",
+    "rustling",
+    "clicking",
+    "fan",
+    "wind",
+    "click",
+    "beep",
+    "ringing",
+    "doorbell",
+    "silent",
+    "鍵盤聲",
+    "敲鍵盤聲",
+    "點擊聲",
+    "咳嗽聲",
+    "背景噪聲",
+    "風扇聲",
+];
+
+fn sound_label(label: &str, marked: bool, partial: bool) -> bool {
+    let joined;
+    let label = if label.contains(['-', '_', '·']) {
+        joined = label.replace(['-', '_', '·'], "");
+        joined.as_str()
+    } else {
+        label
+    };
+    let matches = |sound: &&str| *sound == label || partial && sound.starts_with(label);
+    SOUNDS.iter().any(matches) || (marked && MARKED_SOUNDS.iter().any(matches))
+}
+
+fn closing_marker(open: char) -> Option<char> {
+    Some(match open {
+        '[' => ']',
+        '【' => '】',
+        '(' => ')',
+        '（' => '）',
+        '<' => '>',
+        '［' => '］',
+        '*' => '*',
+        _ => return None,
+    })
+}
+
+// Scan a sequence of complete, recognized tags. The returned slice is
+// exclusively for classification. Never rewrite an input or dictation.
+fn after_captions(mut words: &str) -> &str {
+    while let Some(open) = words.chars().next() {
+        let Some(close) = closing_marker(open) else {
+            break;
+        };
+        let Some((label, tail)) = words[open.len_utf8()..].split_once(close) else {
+            break;
+        };
+        if !sound_label(label, true, false) {
+            break;
+        }
+        words = tail.trim_start_matches([':', '：', ';', '；', '…']);
     }
+    words
+}
+
+fn caption(words: &str, partial: bool) -> bool {
+    if words.is_empty() {
+        return false;
+    }
+    let rest = after_captions(words);
+    if rest.is_empty() {
+        return true;
+    }
+    if let Some(open) = rest.chars().next().filter(|c| closing_marker(*c).is_some()) {
+        return partial && sound_label(&rest[open.len_utf8()..], true, true);
+    }
+    // Only a single unmarked caption is safe. A normal word following
+    // one or more labels may be a new instruction in any language.
+    rest == words && sound_label(words, false, partial)
+}
+
+fn spoken_command(words: &str) -> &str {
+    let body = after_captions(words);
+    let addressed = request(body);
+    let body = if addressed == body {
+        body
+    } else {
+        after_captions(addressed.trim_start_matches([':', '：']))
+    };
+    body.find(|c| closing_marker(c).is_some())
+        .and_then(|i| after_captions(&body[i..]).is_empty().then_some(&body[..i]))
+        .unwrap_or(body)
+}
+
+// An unrecognized caption is not safe background evidence. Do not give a
+// caption-only transcript authority to act, or silently resume prior work.
+fn annotations_only(mut words: &str) -> bool {
+    while !words.is_empty() {
+        let Some(open) = words.chars().next() else {
+            return false;
+        };
+        let Some(close) = closing_marker(open) else {
+            return false;
+        };
+        let Some((_, rest)) = words[open.len_utf8()..].split_once(close) else {
+            return false;
+        };
+        words = rest.trim_start_matches([':', '：', ';', '；', '…']);
+    }
+    true
+}
+
+pub(super) fn ambient_sound(words: &str) -> bool {
+    caption(words, false)
+}
+
+/// A provider's onset event is not a transcript. In particular, do not
+/// promote a failed or unintelligible transcript to a safe noise caption.
+/// This classification never grants input or supplies replacement text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Evidence {
+    Empty,
+    Ambient,
+    Unclear,
+    Words,
+    Stop,
+}
+
+pub(super) fn evidence(text: &str, complete: bool) -> Evidence {
+    let words = compact(text);
+    if !words.chars().any(char::is_alphanumeric) {
+        return Evidence::Empty;
+    }
+    let command = spoken_command(&words);
+    if (stop(command) && (complete || !final_stop(command)))
+        || command.ends_with("先别打开了")
+        || command.ends_with("先別打開了")
+        || command.ends_with("停止操作")
+    {
+        return Evidence::Stop;
+    }
+    // Do not irrevocably pause on a fragment of a noise label. A distinct
+    // next word immediately releases the whole hypothesis, and final words
+    // such as "点击" or "键盘" must never be mistaken for "点击声"/"键盘声".
+    if !complete
+        && (matches!(words.as_str(), "嗯" | "u" | "h" | "m" | "hm") || caption(&words, true))
+    {
+        return Evidence::Empty;
+    }
+    // Some transcribers omit the brackets around sound captions. Only a
+    // whole caption or filler is inert, never a word inside a command.
+    if ambient_sound(&words)
+        || words
+            .chars()
+            .all(|ch| matches!(ch, '嗯' | '呃' | '唔' | '啊' | '哦'))
+        || matches!(words.as_str(), "uh" | "um" | "umm" | "hmm")
+    {
+        return Evidence::Ambient;
+    }
+    let label = command.trim_matches(|c: char| !c.is_alphanumeric());
+    if annotations_only(&words)
+        || matches!(
+            label,
+            "inaudible"
+                | "unintelligible"
+                | "unclear"
+                | "unrecognizedspeech"
+                | "听不清"
+                | "无法识别"
+                | "无法辨认"
+                | "nospeech"
+        )
+    {
+        return Evidence::Unclear;
+    }
+    Evidence::Words
+}
+
+/// Only signal that the current operation should pause. These local words
+/// are never used for editing, target selection, transcript or authorization.
+pub(super) fn local_correction(text: &str) -> bool {
+    let words = compact(text);
+    let words = spoken_command(&words);
+    [
+        "不对",
+        "不是这个",
+        "不是那个",
+        "不是这里",
+        "点错",
+        "选错",
+        "弄错",
+        "先别",
+        "不要",
+        "改成",
+        "改为",
+        "换成",
+        "我说的是",
+        "我說的是",
+        "不對",
+        "不是這個",
+        "改為",
+        "先別",
+        "等下",
+        "暂时别",
+        "notthat",
+        "notthis",
+        "wrongone",
+        "imeant",
+        "dont",
+        "don't",
+        "donot",
+    ]
+    .iter()
+    .any(|prefix| words.starts_with(prefix))
 }
 
 fn sound_only(words: &str) -> bool {
@@ -50,7 +306,19 @@ fn sound_only(words: &str) -> bool {
         || (label == "silence" && label != words)
 }
 
+// A newly recognized pause or a short word such as Spanish "para"
+// can also start a longer request. Do not seal such a partial hypothesis.
+fn final_stop(text: &str) -> bool {
+    matches!(
+        text,
+        "暂停" | "暫停" | "pause" | "para" | "pare" | "stopp" | "halt" | "一時停止" | "일시정지"
+    )
+}
+
 pub(super) fn stop(text: &str) -> bool {
+    if final_stop(text) {
+        return true;
+    }
     matches!(
         text,
         "停止"
@@ -63,6 +331,13 @@ pub(super) fn stop(text: &str) -> bool {
             | "请先停一下"
             | "請先停一下"
             | "停"
+            | "请停"
+            | "請停"
+            | "先停"
+            | "停下来"
+            | "停下來"
+            | "别动"
+            | "等等"
             | "停下"
             | "别点"
             | "別點"
@@ -93,6 +368,37 @@ pub(super) fn stop(text: &str) -> bool {
             | "不要点那个"
             | "先别动"
             | "先暂停"
+            | "先暫停"
+            | "请暂停"
+            | "請暫停"
+            | "暂停一下"
+            | "暫停一下"
+            | "请先暂停"
+            | "請先暫停"
+            | "先別動"
+            | "让我接管"
+            | "讓我接管"
+            | "我自己接管"
+            | "我来接手"
+            | "我來接手"
+            | "letmedoitmyself"
+            | "letmehandleit"
+            | "pleasepause"
+            | "pausenow"
+            | "pauseplease"
+            | "ストップ"
+            | "停止して"
+            | "止めて"
+            | "止まって"
+            | "멈춰"
+            | "멈춰줘"
+            | "정지"
+            | "стоп"
+            | "остановись"
+            | "arrête"
+            | "arrêtez"
+            | "detente"
+            | "detén"
             | "先别操作"
             | "停一下"
             | "等一等"
@@ -201,6 +507,8 @@ pub(super) fn actionable(transcript: &str) -> bool {
     let text = compact(transcript);
     let words = request(&text);
     if words.chars().count() < 2
+        || evidence(transcript, true) != Evidence::Words
+        || peer(spoken_command(&text))
         || sound_only(words)
         || peer(words)
         || stop(words)
@@ -405,7 +713,7 @@ pub(super) fn confirmation(words: &str) -> bool {
 pub(super) fn question(words: &str) -> bool {
     let text = compact(words);
     let query = request(&text);
-    if sound_only(query) || peer(query) || stop(query) {
+    if sound_only(query) || peer(query) || stop(query) || evidence(words, true) != Evidence::Words {
         return false;
     }
     words.trim_end().ends_with(['?', '？'])
@@ -451,16 +759,17 @@ pub(super) fn question(words: &str) -> bool {
 }
 
 pub(super) fn classify(words: &str) -> Intent {
+    let evidence = evidence(words, true);
     let text = compact(words);
     let text = request(&text);
-    if stop(text)
-        || text.ends_with("先别打开了")
-        || text.ends_with("先別打開了")
-        || text.ends_with("停止操作")
-    {
+    if evidence == Evidence::Stop {
         tracing::debug!(decision = "stop", "Nexa Mode speech guard");
         Intent::Stop
-    } else if sound_only(text) || peer(text) {
+    } else if evidence != Evidence::Words
+        || sound_only(text)
+        || peer(text)
+        || peer(spoken_command(text))
+    {
         tracing::debug!(decision = "ignore", "Nexa Mode speech guard");
         Intent::Ignore
     } else {
@@ -625,7 +934,7 @@ impl Listener {
         if complete.is_some() && !self.sealed {
             return false;
         }
-        if classify(complete.unwrap_or(&words)) == Intent::Stop {
+        if evidence(complete.unwrap_or(&words), complete.is_some()) == Evidence::Stop {
             self.stopped = true;
             self.preview = None;
             self.final_text = None;
@@ -771,6 +1080,155 @@ fn local_final_must_match_a_sealed_epoch_exactly_once() {
 mod tests {
     use super::*;
     #[test]
+    fn speech_gate_caption_chains_are_exact_and_preserve_spoken_control() {
+        for sound in [
+            "[noise] [keyboard typing]",
+            "【風扇聲】（咳嗽声）",
+            "［background_noise］，[fan noise] (typing)",
+            "*chime* [bell]【键盘声】",
+        ] {
+            for (end, _) in sound.char_indices().skip(1) {
+                assert!(
+                    matches!(
+                        evidence(&sound[..end], false),
+                        Evidence::Empty | Evidence::Ambient
+                    ),
+                    "partial {:?}",
+                    &sound[..end]
+                );
+            }
+            assert_eq!(evidence(sound, true), Evidence::Ambient);
+            assert!(!actionable(sound));
+        }
+        for unknown in [
+            "[unknown]",
+            "[noise][unintelligible]",
+            "[inaudible] [noise]",
+            "[(noise)]",
+        ] {
+            assert_eq!(evidence(unknown, true), Evidence::Unclear, "{unknown}");
+            assert!(!actionable(unknown));
+        }
+        for phrase in [
+            "[noise] [keyboard] 不对，改成周五",
+            "【咳嗽声】不對，換第二個",
+            "[noise] (fan noise) I meant the second one",
+        ] {
+            assert!(local_correction(phrase), "{phrase}");
+            assert_eq!(evidence(phrase, true), Evidence::Words);
+        }
+        for words in [
+            "[noise][typing] Stop!",
+            "【風扇聲】（咳嗽声）Nexa，停一下",
+            "我自己来[noise]",
+            "[noise]暂停",
+            "暫停",
+            "Pause",
+            "Nexa: please pause",
+            "[noise] Nexa, [typing] stop [chime]",
+            "我來接手",
+            "let me take over",
+            "ストップ",
+            "停止して",
+            "멈춰",
+            "정지",
+            "стоп",
+            "arrête",
+            "para",
+            "pare",
+            "detente",
+            "stopp",
+        ] {
+            assert_eq!(evidence(words, true), Evidence::Stop, "{words}");
+            assert!(!actionable(words));
+        }
+        for words in [
+            "暂停视频",
+            "pause the music",
+            "Para abrir el documento",
+            "输入 [noise] Stop!",
+            "先不要停",
+            "[noise] 看第二页",
+            "다음 페이지를 열어",
+            "資料を開く",
+            "Öffne die Datei",
+            "Перейди на следующую страницу",
+            "ouvrez le dossier",
+        ] {
+            assert_eq!(evidence(words, true), Evidence::Words, "{words}");
+        }
+        for part in ["para", "pause", "暂停"] {
+            assert_eq!(evidence(part, false), Evidence::Words);
+        }
+        assert_eq!(evidence("", true), Evidence::Empty);
+        assert_eq!(
+            evidence("【风扇声】[keyboard] Stop!", false),
+            Evidence::Stop
+        );
+    }
+    #[test]
+    fn speech_gate_caption_prefixes_are_not_final_words_or_controls() {
+        for sound in SOUNDS
+            .iter()
+            .copied()
+            .map(str::to_owned)
+            .chain(MARKED_SOUNDS.iter().map(|s| format!("【{s}】")))
+            .chain(
+                [
+                    "（键 盘 声）",
+                    "背 景，噪 音。",
+                    "【BACKGROUND_NOISE】",
+                    "[keyboard-noise]",
+                ]
+                .map(str::to_owned),
+            )
+        {
+            for (end, _) in sound.char_indices().skip(1) {
+                let partial = &sound[..end];
+                assert!(
+                    matches!(
+                        evidence(partial, false),
+                        Evidence::Empty | Evidence::Ambient
+                    ),
+                    "{sound}: {partial}"
+                );
+            }
+            assert_eq!(evidence(&sound, true), Evidence::Ambient, "{sound}");
+        }
+        for text in [
+            "点", "点击", "键盘", "风扇", "打字", "keyboard", "背景", "click", "typing", "no",
+        ] {
+            assert_eq!(evidence(text, true), Evidence::Words, "{text}");
+        }
+        for text in [
+            "点击设置",
+            "点右边",
+            "键盘设置",
+            "打开风扇",
+            "搜索背景噪音",
+            "别打开键盘",
+            "不对",
+            "不是这里",
+            "输入 [noise]",
+            "turn off background noise",
+        ] {
+            assert_eq!(evidence(text, false), Evidence::Words, "{text}");
+            assert_eq!(evidence(text, true), Evidence::Words, "{text}");
+        }
+        for text in [
+            "停",
+            "等等",
+            "停止。",
+            "不要点",
+            "（敲键盘声）停",
+            "[noise] Stop!",
+            "【风扇声】先别动",
+        ] {
+            assert_eq!(evidence(text, false), Evidence::Stop, "{text}");
+            assert_eq!(evidence(text, true), Evidence::Stop, "{text}");
+        }
+    }
+    #[test]
     fn speech_gate_filters_complete_sound_captions_without_editing_real_instructions() {
         for text in [
             "…",
@@ -780,6 +1238,8 @@ mod tests {
             "(chime)",
             "叮叮当当。",
             "【铃声】",
+            "[keyboard typing]",
+            "(fan noise)",
         ] {
             assert_eq!(classify(text), Intent::Ignore);
             assert!(!actionable(text));

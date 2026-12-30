@@ -7,7 +7,7 @@ export interface ReplyLook {
   paper?: Ink;
   size?: 'large' | 'small';
 }
-export type OverlayEdit = { type: 'clear' } | { type: 'reset' } |
+export type OverlayEdit = { type: 'clear'; drawings: boolean } | { type: 'reset' } |
   { type: 'ink' | 'paper'; value: Ink } | { type: 'size'; value?: ReplyLook['size'] };
 
 const tones: Record<string, Ink> = {
@@ -19,7 +19,8 @@ const tones: Record<string, Ink> = {
 export function overlayEdit(text: string): OverlayEdit | undefined {
   if (!text.trim() || text.length > 80 || /[\n\r]/u.test(text)) return;
   const s=text.trim().toLowerCase().replace(/[。.!！?？]+$/u,'').replace(/^(?:请|請|麻烦你|please )/u,'').trim();
-  if (/^(?:(?:清除|清空|去掉|清掉|取消|移除)(?:屏幕上?的?|刚才的|nexa ?)?(?:标注|標註|指引|箭头|箭頭|回复气泡|提示气泡|高亮)|(?:把|将)(?:屏幕上的|刚才的)?(?:标注|箭头|指引|回复气泡)(?:去掉|清掉|清除)|(?:clear|dismiss|remove) (?:the |your |all )?(?:guides?|annotations?|arrows?|reply bubble|on-screen hints?))$/u.test(s)) return {type:'clear'};
+  if (/^(?:(?:清除|清空|去掉|清掉|取消|移除)(?:屏幕上?的?|刚才的|nexa ?)?(?:标注|標註|指引|箭头|箭頭|高亮[线框]?|荧光笔标记)|(?:把|将)(?:屏幕上的|刚才的)?(?:标注|箭头|指引|高亮[线框]?)(?:去掉|清掉|清除)|(?:clear|dismiss|remove) (?:the |your |all )?(?:guides?|annotations?|arrows?|highlights?|on-screen hints?))$/u.test(s)) return {type:'clear',drawings:true};
+  if (/^(?:(?:清除|清空|去掉|清掉|取消|移除)(?:屏幕上?的?|刚才的|nexa ?)?(?:回复气泡|提示气泡)|(?:把|将)(?:屏幕上的|刚才的)?回复气泡(?:去掉|清掉|清除)|(?:clear|dismiss|remove) (?:the |your )?reply bubble)$/u.test(s)) return {type:'clear',drawings:false};
   if (/^(?:(?:重置|恢复|還原)(?:回复|回答|气泡|提示)(?:的)?(?:样式|颜色|默认样式)|reset (?:the )?(?:reply|bubble|caption) style)$/u.test(s))return {type:'reset'};
   const zh=s.match(/^(?:把|将|將|让|讓)?(?:你(?:的)?|nexa ?|刚才的|这条)?(?:回复|回覆|回答|提示文字|提示气泡|回复气泡|气泡|氣泡)(?:的)?(背景色?|底色|字体|字體|文字|文字颜色|字|颜色)?(?:换成|設為|改成|改为|变成|用|调成|设置成|设为)?([红紅绿綠蓝藍黑白黄黃紫])色?$/u);
   const en=s.match(/^(?:make|turn|change|set) (?:the |your )?(?:reply|answer|caption|reply bubble|bubble)(?: (text|color|background|background color))? (?:to )?(red|green|blue|black|white|yellow|purple)$/u)

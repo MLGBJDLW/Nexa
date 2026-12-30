@@ -1,6 +1,7 @@
 import { CircleDashed, Eye, Globe2, Keyboard, MousePointer2, MousePointerClick, Move, MoveVertical, PanelTop, Smartphone } from 'lucide-react';
 import { interactionOperation } from '../../lib/streaming/interactionPresentation';
 import type { ToolCallEvent } from '../../lib/streaming/protocol';
+import { desktopDrawing } from './operationSource';
 
 const icons = {
   move:MousePointer2, click:MousePointerClick, drag:Move, scroll:MoveVertical, keyboard:Keyboard,
@@ -32,7 +33,7 @@ export function recentGestures(calls: readonly ToolCallEvent[]): Gesture[] {
     const call = calls[i];
     if (call.status !== 'running' && call.status !== 'done') break;
     const op = interactionOperation(call.toolName, call.arguments);
-    const icon = op && gesture(op.action);
+    const icon = op ? gesture(op.action) : desktopDrawing(call) ? 'highlight' : null;
     if (!icon) break;
     trail.unshift(icon);
   }

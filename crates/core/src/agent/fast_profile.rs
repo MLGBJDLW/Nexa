@@ -279,6 +279,7 @@ mod tests {
         assert!(short_gesture("点击右上角的按钮"));
         assert!(short_gesture("Click the Calendar button once."));
         assert!(short_gesture("用箭头指向红色图标"));
+        assert!(!short_gesture("打开网页查看我的余额并用箭头标出"));
         assert!(!short_gesture("看看屏幕上的内容并解释一下"));
         assert!(!short_gesture(
             "Click the Calendar button, then compare the events."

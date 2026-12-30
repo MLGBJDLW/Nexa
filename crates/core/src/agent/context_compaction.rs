@@ -8,6 +8,11 @@ use crate::usage_analytics::{provider_type_id, usage_cost_metadata, AiUsageRecor
 /// user turn instead of compacting just barely below the trigger threshold.
 const COMPACTION_TARGET_USAGE: f32 = 0.55;
 
+enum ReductionGoal {
+    Headroom(u32),
+    Aggressive(Option<u32>),
+}
+
 struct SummarizationUsageContext<'a> {
     db: &'a Database,
     conversation_id: Option<&'a str>,
@@ -261,7 +266,7 @@ impl AgentExecutor {
             .reduce_context_to_target(
                 &mut history,
                 model,
-                (budget as f32 * COMPACTION_TARGET_USAGE) as u32,
+                ReductionGoal::Headroom((budget as f32 * COMPACTION_TARGET_USAGE) as u32),
                 run,
                 actual_tokens_remaining,
             )
@@ -335,33 +340,14 @@ impl AgentExecutor {
             self.resolved_output_budget(model).effective_tokens,
         )
         .with_compact_percent(self.config.auto_compact_percent);
-        // A provider can reject a prompt below the configured capacity. An
-        // aggressive reduction must still target the current input; otherwise
-        // a large configured target can select only an existing checkpoint and
-        // miss later old exchanges that could actually reduce the request.
-        // Preserve the fixed system prefix when computing the reduction.
-        // Otherwise a large prefix can consume every eligible exchange on
-        // the first overflow, leaving the next retry only its own summary.
-        let metrics = self.context_metrics_snapshot(model, messages, &[]);
-        let current_target =
-            messages
-                .iter()
-                .zip(&metrics.messages)
-                .fold(0u32, |total, (message, cost)| {
-                    total.saturating_add(if message.role == Role::System {
-                        cost.cache_tokens
-                    } else {
-                        cost.cache_tokens / 2
-                    })
-                });
-        let target = window
-            .context_budget()
-            .map(|budget| (budget as f32 * COMPACTION_TARGET_USAGE) as u32)
-            .unwrap_or(current_target)
-            .min(current_target);
+        let goal = ReductionGoal::Aggressive(
+            window
+                .context_budget()
+                .map(|budget| (budget as f32 * COMPACTION_TARGET_USAGE) as u32),
+        );
         let before = messages.len();
         let (usage, changed) = self
-            .reduce_context_to_target(messages, model, target, run, actual_tokens_remaining)
+            .reduce_context_to_target(messages, model, goal, run, actual_tokens_remaining)
             .await?;
         if changed
             && self.config.context_management_mode
@@ -382,7 +368,7 @@ impl AgentExecutor {
         &self,
         messages: &mut Vec<Message>,
         model: &str,
-        target: u32,
+        goal: ReductionGoal,
         run: CompactionRunContext<'_>,
         actual_tokens_remaining: Option<u32>,
     ) -> Result<(Usage, bool), CoreError> {
@@ -390,12 +376,28 @@ impl AgentExecutor {
             let changed = self.handoff_context(messages, model, run)?;
             return Ok((Usage::default(), changed));
         }
-        let metrics = self.context_metrics_snapshot(model, messages, &[]);
-        let costs = metrics
+        // Compute both the target and the eviction costs from one snapshot.
+        // A provider can reject an input below its advertised capacity. Keep
+        // the fixed system prefix and aim to halve the other messages then.
+        let mut half = 0u32;
+        let costs = self
+            .context_metrics_snapshot(model, messages, &[])
             .messages
             .iter()
-            .map(|message| message.cache_tokens)
+            .map(|message| {
+                let tokens = message.cache_tokens;
+                half = half.saturating_add(if message.role == Role::System {
+                    tokens
+                } else {
+                    tokens / 2
+                });
+                tokens
+            })
             .collect::<Vec<_>>();
+        let target = match goal {
+            ReductionGoal::Headroom(tokens) => tokens,
+            ReductionGoal::Aggressive(ceiling) => ceiling.unwrap_or(half).min(half),
+        };
         let Some(plan) =
             ContextReductionPlan::prepare_with_costs(messages, target, run.active_request, &costs)
         else {

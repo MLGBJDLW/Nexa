@@ -8,6 +8,19 @@ const files = new Set(['read_file', 'read_files', 'list_dir', 'search_files', 'g
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
+// Fast desktop calls have no target when proposed, then a redacted
+// target.kind=desktop in history. The standard window adapter has neither.
+export function desktopDrawing(call: Operation): 'highlight' | 'annotate' | undefined {
+  if (call.toolName !== 'computer_use' && call.toolName !== 'nexa_desktop') return;
+  try {
+    const args = record(JSON.parse(call.arguments ?? '{}'));
+    const target = args?.targetKind ?? record(args?.target)?.kind;
+    if (target !== undefined && target !== 'desktop') return;
+    if (!target && call.toolName !== 'nexa_desktop' && !Number.isInteger(args?.frame)) return;
+    if (args?.action === 'annotate' || args?.action === 'highlight') return args.action;
+  } catch { /* Streaming arguments can be incomplete. */ }
+}
+
 // Return only a known source category. Neither arbitrary tool labels nor
 // text, window titles, URLs, paths or arguments reach the floating window.
 export function operationSource(call?: Operation): OperationSource | undefined {

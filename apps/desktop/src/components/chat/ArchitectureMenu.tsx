@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ArrowLeft, Blocks, Check, ChevronDown, ChevronRight, GitFork, Search, ShieldCheck, SlidersHorizontal, Sparkles, Clock3, X } from 'lucide-react';
+import { ArrowLeft, Blocks, Check, ChevronDown, ChevronRight, GitFork, Search, ShieldCheck, SlidersHorizontal, Sparkles, Clock3, X, Maximize2, UserRound, Users, Zap, Milestone, CodeXml, BookOpen } from 'lucide-react';
 import { useTranslation } from '../../i18n';
-import { advisorTeams, removeAdvisorTeam, saveAdvisorTeam } from '../../lib/chatOrchestrationPolicy';
-import type { CustomOrchestrationOptions } from '../../lib/agentChatRequest';
+import { advisorTeams, presetProfiles, removeAdvisorTeam, saveAdvisorTeam, type OrchestrationSelection } from '../../lib/chatOrchestrationPolicy';
+import type { CustomOrchestrationOptions, WorkerRoutes } from '../../lib/agentChatRequest';
 import { findProviderPreset } from '../../lib/providerPresets';
 import type { AgentConfig } from '../../types/conversation';
 import { advisorRoutes, MAX_ADVISORS, readMoaRoles, type CustomAdvisor, type OrchestrationProfile, type MoaPresetId, type MoaRole, type MoaRoleModel, type MoaRoleModels } from '../../lib/agentChatRequest';
 import { desktopModelChoices } from '../../features/models/desktopModelChoices';
 import type { ModelChoice } from '../../features/models/modelChoices';
 import { NexaPopover, NexaPopoverContent, NexaPopoverTrigger, NexaSelect } from '../ui/overlay';
+import { WorkerAssignments, useWorkerCatalog } from './WorkerAssignments';
 
 const roles = [
   {id:'architect', icon:Blocks, title:'chat.architectRole', detail:'chat.architectDetail'},
@@ -33,15 +34,18 @@ export type ArchitectureSettings = {
   profile: OrchestrationProfile;
   nexus: boolean;
   customFields?: ReactNode;
-  onPreset: (preset: MoaPresetId | 'direct', roles?: MoaRoleModels) => void;
+  onSelect: (selection: OrchestrationSelection) => void;
+  workerRoutes?: WorkerRoutes;
+  pendingWorkers?: WorkerRoutes;
+  setPendingWorkers: (routes?: WorkerRoutes) => void;
+  onWorkers: (routes?: WorkerRoutes) => void;
   customOptions: CustomOrchestrationOptions;
-  onTeam: (preset: MoaPresetId, profile: OrchestrationProfile, roles?: MoaRoleModels, custom?:CustomOrchestrationOptions) => void;
   onProfile: (profile: OrchestrationProfile) => void;
   onNexus: () => void;
   onFleet?: () => void;
   onCloseAutoFocus: (event: Event) => void;
-  picker: 'moa' | 'quality' | null;
-  setPicker: (picker: 'moa' | 'quality' | null) => void;
+  qualityOpen: boolean;
+  setQualityOpen: (open: boolean) => void;
 };
 
 type Props = ArchitectureSettings & {
@@ -113,7 +117,7 @@ function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
       })}
       {!models.length && <p className="p-3 text-xs text-text-tertiary">{loaded?.id===connection?.id ? t('settings.modelSearchNoResults') : t('common.loading')}</p>}
     </div>
-    {allowOff && <button type="button" className="w-full rounded-md border border-border py-2 text-xs hover:bg-surface-2" onClick={()=>onPick()}>{t('chat.roleOff')}</button>}
+    {allowOff && selected && <button type="button" className="w-full rounded-md border border-border py-2 text-xs hover:bg-surface-2" onClick={()=>onPick()}>{t('chat.roleOff')}</button>}
   </div>;
 }
 
@@ -161,17 +165,75 @@ function AdvisorEditor({existing, others, choices, mainId, disabled, onSave}: {
   </div>;
 }
 
-// Recipes tune review cadence and the host execution policy together.
-// Keep explicit assignments and never enable Nexus on the user's behalf.
-const teams = [
-  ['fastReview','balanced'],
-  ['milestone','deep'],
-  ['crossModelCodeReview','codeUltra'],
-  ['deepResearch','researchUltra'],
+const presets = [
+  ['direct', UserRound],
+  ['fastReview', Zap],
+  ['milestone', Milestone],
+  ['crossModelCodeReview', CodeXml],
+  ['deepResearch', BookOpen],
+  ['custom', SlidersHorizontal],
 ] as const;
-
-const presets = ['fastReview', 'milestone', 'deepResearch', 'crossModelCodeReview', 'custom'] as const;
 const profiles = ['balanced', 'deep', 'codeUltra', 'researchUltra', 'custom'] as const;
+
+function TeamLibrary({ choices, connections, draft, selected, pending, runtime, profile, customOptions, disabled, onSelect, workerRoutes }:
+  Pick<ArchitectureSettings, 'runtime' | 'profile' | 'customOptions' | 'disabled' | 'onSelect' | 'connections' | 'workerRoutes'> & {
+    choices: AgentConfig[];
+    draft: MoaRoleModels;
+    selected: MoaPresetId | 'direct';
+    pending: boolean;
+  }) {
+  const {t} = useTranslation();
+  const [library, setLibrary] = useState(advisorTeams);
+  const [name, setName] = useState('');
+  const [open, setOpen] = useState(false);
+  const {missing} = useWorkerCatalog(connections, open && (!!workerRoutes || library.some(team=>!!team.workerRoutes)));
+  const routes = advisorRoutes(draft);
+  const count = routes.length;
+  const hasTeam = count > 0 || !!workerRoutes;
+  const canSave = !disabled && !pending && hasTeam && (selected !== 'custom' || count > 0)
+    && !!name.trim() && !library.some(team => team.name === name.trim())
+    && routes.every(pick => choices.some(c => sameConnection(c, pick)))
+    && !Object.values(workerRoutes ?? {}).some(missing);
+  if (!hasTeam && !library.length) return null;
+  return <details className="px-2 text-xs text-text-secondary" data-testid="team-library"
+    onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer py-1.5 font-medium">{t('chat.savedTeams')} · {library.length}</summary>
+    {library.map(team=>{
+      const members = [...advisorRoutes(team.roles ?? {}), ...Object.values(team.workerRoutes ?? {})];
+      const unavailable = members.some(pick=>!connections.some(c=>sameConnection(c,pick)))
+        || Object.values(team.workerRoutes ?? {}).some(missing)
+        || (runtime==='subscription' && team.preset !== 'direct')
+        || (runtime==='acp' && team.preset !== 'direct' && (!team.roles || !['fastReview','custom'].includes(team.preset)));
+      return <div className="flex items-center gap-2 border-t border-border py-2" key={team.name}>
+        <button type="button" data-testid="team-load" disabled={unavailable || disabled || pending}
+          className="min-w-0 flex-1 text-left disabled:opacity-50"
+          onClick={()=>onSelect(team)}>
+          <span className="block truncate font-medium text-accent">{team.name}</span>
+          <span className="block truncate">{unavailable ? t('chat.roleUnavailable') :
+            (team.preset === 'direct' ? t('chat.workerTab') : t(`chat.moaPreset.${team.preset}` as const))+' · '+t(`chat.qualityProfile.${team.profile}` as const)}</span>
+          <span className="block break-words text-text-tertiary">{members.map(r=>
+            (connections.find(c=>sameConnection(c,r))?.name || t('chat.roleUnavailable'))+' / '+r.model).join(' · ')}</span>
+        </button>
+        <button type="button" disabled={disabled} onClick={()=>setLibrary(removeAdvisorTeam(team.name))}
+          aria-label={t('common.remove')+' '+team.name} className="px-1 py-2">{t('common.remove')}</button>
+      </div>;
+    })}
+    {hasTeam && <form className="flex gap-2 py-1" onSubmit={event=>{
+      event.preventDefault();event.stopPropagation();
+      if (!canSave) return;
+      setLibrary(saveAdvisorTeam({name,roles:count ? draft : undefined,workerRoutes,preset:selected==='direct' && count ? 'custom' : selected,
+        profile,custom:customOptions}));
+      setName('');
+    }}>
+      <input data-testid="team-name" className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-surface-0 px-2"
+        placeholder={t('chat.teamName')} aria-label={t('chat.teamName')} maxLength={60} value={name}
+        onChange={event=>setName(event.target.value)} onKeyDown={e=>{if(e.key==='Enter') e.stopPropagation();}}/>
+      <button type="submit" data-testid="team-save" disabled={!canSave}
+        className="px-2 font-medium text-accent disabled:opacity-40">{t('common.save')}</button>
+    </form>}
+    {hasTeam && <p className="leading-5">{t('chat.teamHint')}</p>}
+  </details>;
+}
 
 // Both the compact toolbar and the workspace dock edit the same next-turn
 // policy. Only the role picker has a draft, so incomplete assignments never
@@ -186,8 +248,6 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
   const activePreset = props.active ? props.preset : 'direct';
   const selected = props.customPreset || (pending && !props.active) ? 'custom' : activePreset;
   const draft = pending ?? props.roles ?? {};
-  const [library,setLibrary] = useState(advisorTeams);
-  const [name,setName] = useState('');
   const routes = advisorRoutes(draft);
   const count = routes.length;
   const [custom, setCustom] = useState<number>();
@@ -196,35 +256,47 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
   const choices = useMemo(() => props.connections.filter(c => !findProviderPreset(c)?.runtime
     || c.provider === 'openai_codex' || c.provider === 'github_copilot'), [props.connections]);
   const invalid = routes.some(v => !choices.some(c => sameConnection(c, v)));
-  const availablePresets = props.runtime === 'acp'
-    ? presets.filter(id => id === 'custom' || (id === 'fastReview' && !!props.roles))
-    : presets;
   const selectedRole = roles.find(role => role.id === editing);
-  const select = (preset: MoaPresetId | 'direct') => {
-    if (preset === 'custom' && !props.roles) {
+  const [showRoles, setShowRoles] = useState(!!pending || props.customPreset || props.runtime === 'acp');
+  const [workerTab, setWorkerTab] = useState(!!props.pendingWorkers);
+  const workers = workerTab || props.runtime === 'subscription';
+  const workerCount = Object.keys(props.pendingWorkers ?? props.workerRoutes ?? {}).length;
+  const [advanced, setAdvanced] = useState(props.runtime === 'subscription' || props.qualityOpen);
+  useEffect(() => { if (props.qualityOpen) setAdvanced(true); }, [props.qualityOpen]);
+  useEffect(() => { if (props.customPreset || pending) setShowRoles(true); }, [props.customPreset, pending]);
+
+  function select(preset: MoaPresetId | 'direct') {
+    if (preset === 'custom') {
+      setWorkerTab(false);
       props.setCustomPreset(true);
-      setPending(draft);
+      // Opening the role list alone must not lock the other presets.
+      if (props.roles && !pending && activePreset !== 'custom') setPending(props.roles);
+      setShowRoles(true);
       return;
     }
-    props.onPreset(preset, preset === 'direct' ? undefined : props.roles);
-    if (pending && preset !== 'direct') setPending(pending);
-  };
-  const card = 'flex min-w-0 flex-col gap-1.5 text-xs text-text-secondary';
-  const control = 'h-8 w-full min-w-0 rounded-lg border border-border bg-surface-1 px-2 text-xs text-text-primary';
+    // Switching cadence should never send an unapplied advisor draft.
+    props.onSelect({preset, roles: props.roles});
+    if (preset === 'direct' && !props.pendingWorkers) props.close?.();
+    else if (pending) setPending(pending);
+  }
+  const disclosure = 'flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-text-secondary hover:bg-surface-2';
+  const back = () => { setEditing(undefined); setCustom(undefined); };
   return <div className="min-w-0 text-text-primary" onKeyDown={event => {
     if (event.key === 'Escape' && (editing || custom !== undefined) && !event.defaultPrevented) {
       event.preventDefault();
       event.stopPropagation();
-      setEditing(undefined); setCustom(undefined);
+      back();
     }
   }}>
-    <div className="flex items-center gap-2 border-b border-border/70 px-4 py-2.5">
+    {(props.close || editing || custom !== undefined) && <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2">
       {editing || custom !== undefined
-        ? <button type="button" aria-label={t('chat.architecture')} onClick={() => {setEditing(undefined);setCustom(undefined);}}><ArrowLeft size={16}/></button>
-        : <GitFork size={16} className="text-accent"/>}
-      <strong className="flex-1 text-sm font-semibold">{custom !== undefined ? t('chat.customAdvisor') : t(selectedRole?.title ?? (props.close ? 'workflows.orchestrator' : 'chat.roleAssignment'))}</strong>
+        ? <button type="button" aria-label={t('workflows.orchestrator')} onClick={back}><ArrowLeft size={15}/></button>
+        : <GitFork size={15} className="text-accent"/>}
+      <strong className="min-w-0 flex-1 truncate text-[13px] font-semibold">{custom !== undefined ? t('chat.customAdvisor') : t(selectedRole?.title ?? 'workflows.orchestrator')}</strong>
+      {props.expand && !editing && custom === undefined && <button type="button" data-testid="architecture-expand" onClick={props.expand}
+        className="rounded p-1 text-text-tertiary hover:bg-surface-2" aria-label={t('common.expand')} title={t('common.expand')}><Maximize2 size={14}/></button>}
       {props.close && <button type="button" onClick={props.close} aria-label={t('common.close')} className="rounded p-1 text-text-tertiary hover:bg-surface-2"><X size={15}/></button>}
-    </div>
+    </div>}
     {props.streaming && <div role="status" data-testid="architecture-next-turn" className="flex items-start gap-2 bg-accent/5 px-4 py-2 text-xs leading-5 text-accent">
       <Clock3 size={14} className="mt-0.5 shrink-0"/>{t('chat.architectureNextTurn')}
     </div>}
@@ -239,143 +311,140 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
       if (pick) next[editing]=pick; else delete next[editing];
       setPending(next);setEditing(undefined);
     }}/> : <>
-      <div className="mx-3 mt-3 rounded-xl bg-surface-2 px-3 py-2.5">
-        <div className="flex items-center justify-between gap-3 text-xs"><span className="font-semibold">{t('chat.actorRole')}</span>
-          <span className="max-w-[60%] truncate font-mono text-accent" title={props.mainModel}>{props.mainModel}</span>
+      <div className="space-y-1 px-2 pb-2 pt-1">
+        <div className="flex items-center justify-between gap-3 px-2 py-1.5 text-xs text-text-secondary" title={t('chat.actorDetail')}>
+          <span className="shrink-0">{t('chat.actorRole')}</span>
+          <span className="truncate font-mono text-text-primary" title={props.mainModel}>{props.mainModel}</span>
         </div>
-        <p className="mt-1 text-xs leading-5 text-text-secondary">{t(props.runtime === 'api' ? 'chat.actorDetail' : props.runtime === 'acp' ? 'chat.acpAdvisorDetail' : 'chat.architectureUnavailable')}</p>
-      </div>
-      <div className="space-y-2 px-4 pt-3">
-        {props.runtime === 'api' && <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs font-medium text-text-secondary">
-            {t('workflows.orchestrator')}
-            <span className="text-text-tertiary">{count || (selected === 'direct' || selected === 'custom' ? 0 :
-              selected === 'deepResearch' ? 4 : selected === 'crossModelCodeReview' ? 3 : 2)} / {MAX_ADVISORS}</span>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {teams.map(([preset,profile])=><button type="button" key={preset} data-testid={'team-'+profile}
-              disabled={props.disabled || invalid || !!pending} aria-pressed={selected===preset && props.profile===profile}
-              onClick={()=>props.onTeam(preset,profile,props.roles)}
-              className="rounded-lg border border-border px-2.5 py-2 text-left text-xs hover:bg-surface-2 aria-pressed:border-accent/40 aria-pressed:bg-accent/10 disabled:opacity-50">
-              <span className="block truncate font-medium">{t(`chat.moaPreset.${preset}` as const)}</span>
-              <span className="mt-1 block truncate text-text-secondary">{t(`chat.qualityProfile.${profile}` as const)}</span>
-            </button>)}
-          </div>
-          {!count && <p className="text-xs leading-5 text-text-tertiary">{t('chat.advisorDefault')}</p>}
-        </div>}
-        <div className="grid grid-cols-2 items-end gap-2">
-          {props.runtime !== 'subscription' && <label className={card} data-testid="chat-moa-control">
-            {t('chat.moaMode')}
-            <NexaSelect data-testid="chat-moa-preset" aria-label={t('chat.moaMode')} value={selected}
-              open={props.picker === 'moa'} onOpenChange={open=>props.setPicker(open ? 'moa' : null)}
-              onCloseAutoFocus={props.onCloseAutoFocus} disabled={props.disabled} className={control}
-              onChange={e => select(e.target.value as MoaPresetId | 'direct')}>
-              <option value="direct">{t('chat.moaOff')}</option>
-              {availablePresets.map(id => <option value={id} key={id}>{t(`chat.moaPreset.${id}` as const)}</option>)}
-            </NexaSelect>
-          </label>}
-          <label className={card} data-testid="chat-quality-control">
-            {t('chat.qualityProfile')}
-            <NexaSelect data-testid="chat-quality-profile" aria-label={t('chat.qualityProfile')} value={props.profile}
-              open={props.picker === 'quality'} onOpenChange={open=>props.setPicker(open ? 'quality' : null)}
-              onCloseAutoFocus={props.onCloseAutoFocus} disabled={props.disabled} className={control}
-              onChange={e=>props.onProfile(e.target.value as OrchestrationProfile)}>
-              {profiles.map(id => <option value={id} key={id}>{t(`chat.qualityProfile.${id}` as const)}</option>)}
-            </NexaSelect>
-          </label>
-        </div>
-        {selected !== 'direct' && <p className="text-xs leading-5 text-text-secondary" data-testid="architecture-cadence">
-          {t(`chat.cadence.${selected}` as const)}
+        {props.runtime !== 'api' && <p className="px-2 text-xs leading-4 text-text-tertiary">
+          {t(props.runtime === 'acp' ? 'chat.acpAdvisorDetail' : 'chat.architectureUnavailable')}
         </p>}
-        {props.profile === 'custom' && props.customFields}
-        <button type="button" data-testid="chat-nexus-mode" onClick={props.onNexus}
-          disabled={props.disabled} aria-pressed={props.nexus} aria-label={t('chat.nexusMode')}
-          className="flex w-full items-center gap-2 rounded-lg px-1 py-1.5 text-left text-xs font-medium text-text-secondary hover:bg-surface-2 aria-pressed:text-accent">
-          <Sparkles size={14}/><span className="flex-1">{t('chat.nexusMode')}</span>
-          <span className={`flex h-4 w-7 rounded-full p-0.5 ${props.nexus ? 'justify-end bg-accent' : 'bg-text-tertiary/50'}`}><span className="size-3 rounded-full bg-white shadow-sm"/></span>
-        </button>
-      </div>
-      {props.runtime !== 'subscription' && <>
-        <div className="mx-2 my-1 border-t border-border/70 py-1">
-          {roles.map(({id,title,detail,icon:Icon})=>{
-            const pick=draft[id];
-            const account=pick && choices.find(c=>sameConnection(c,pick));
-            return <button key={id} type="button" data-testid={`architecture-role-${id}`} disabled={props.disabled || !choices.length || (limited && !pick)}
-              onClick={()=>setEditing(id)}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left hover:bg-surface-2 focus-visible:bg-surface-2">
-              <Icon size={16} className={`shrink-0 ${pick ? 'text-accent' : 'text-text-tertiary'}`}/>
-              <span className="min-w-0 flex-1"><span className="block text-[13px] font-medium">{t(title)}</span>
-                <span className="mt-0.5 block text-xs leading-4 text-text-tertiary">{t(detail)}</span></span>
-              <span className="min-w-0 max-w-[40%] text-right text-xs">
-                <span className={`block truncate ${pick ? 'font-medium text-accent' : 'text-text-tertiary'}`} title={pick?.model}>{pick?.model || t('settings.selectModel')}</span>
-                {pick && <span className="mt-0.5 block truncate text-[11px] text-text-tertiary">{account?.name || t('chat.roleUnavailable')}</span>}
-              </span>
-              <ChevronRight size={14} className="shrink-0 text-text-tertiary"/>
-            </button>;
-          })}
-          {advisors.map(({name,brief,route},index)=><button type="button" key={index} data-testid={`advisor-${index}`}
-            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left hover:bg-surface-2"
-            onClick={()=>setCustom(index)} disabled={props.disabled}>
-            <GitFork size={16} className="shrink-0 text-accent"/>
-            <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{name}</span>
-              <span className="block truncate text-xs text-text-tertiary">{brief}</span></span>
-            <span className="max-w-[40%] truncate text-right text-xs text-accent">{route.model}
-              <span className="block truncate text-text-tertiary">{choices.find(c=>sameConnection(c,route))?.name || t('chat.roleUnavailable')}</span></span>
-            <ChevronRight size={14}/></button>)}
-          <button type="button" data-testid="add-advisor" onClick={()=>setCustom(advisors.length)}
-            className="flex w-full items-center justify-between rounded-lg border border-dashed border-border px-3 py-2 text-xs text-accent hover:bg-surface-2 disabled:opacity-50"
-            disabled={limited || !choices.length || props.disabled}>
-            <span>＋ {t('chat.customAdvisor')}</span><span>{count} / {MAX_ADVISORS}</span>
+        {props.runtime !== 'subscription' && <>
+          <div className="grid grid-cols-2 gap-1.5 px-1" role="group" aria-label={t('workflows.orchestrator')}>
+            {presets.map(([preset, Icon]) => {
+              if (props.runtime === 'acp' && preset !== 'direct' && preset !== 'custom') return null;
+              const label = preset === 'direct' ? t(props.nexus || workerCount ? 'chat.reviewOff' : 'chat.singleModel') : t(`chat.moaPreset.${preset}` as const);
+              const checked = selected === preset || (props.runtime === 'acp' && preset === 'custom' && props.active);
+              const builtin = preset !== 'direct' && preset !== 'custom';
+              return <button type="button" key={preset}
+                data-testid={builtin ? 'team-' + presetProfiles[preset] : 'architecture-' + preset}
+                aria-label={label} aria-pressed={checked}
+                title={builtin ? t(`chat.cadence.${preset}` as const) + ' · ' + t(`chat.qualityProfile.${presetProfiles[preset]}` as const) : label}
+                disabled={props.disabled || (builtin && invalid) || (preset === 'custom' && !choices.length)}
+                onClick={() => select(preset)}
+                className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-lg border border-border/70 px-2 py-1 text-left text-xs text-text-secondary hover:bg-surface-2 aria-pressed:border-accent/40 aria-pressed:bg-accent/10 aria-pressed:text-accent disabled:opacity-50">
+                <Icon size={14} className="shrink-0" aria-hidden/>
+                <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
+                {checked && <Check size={13} className="shrink-0" aria-hidden/>}
+              </button>;
+            })}
+          </div>
+          {!(showRoles && workers) && selected !== 'direct' && <p data-testid="architecture-cadence" className="px-2 pt-1 text-xs leading-4 text-text-secondary">
+            {t(`chat.cadence.${selected}` as const)}
+          </p>}
+          {!(showRoles && workers) && <p className="px-2 py-1 text-[11px] leading-4 text-text-tertiary">{!choices.length ? t('chat.acpAdvisorSetup') : invalid ? t('chat.roleUnavailable')
+            : count ? t('chat.roleCost',{count}) : props.runtime === 'acp' || selected === 'custom' ? t('chat.roleHint') : t('chat.advisorDefault')}</p>}
+        </>}
+          <div className="border-t border-border/70 pt-1">
+            <button type="button" data-testid="architecture-roles" className={disclosure} aria-expanded={showRoles}
+              onClick={() => setShowRoles(!showRoles)}>
+              <Users size={14}/><span className="flex-1 font-medium">{t('chat.roleAssignment')}</span>
+              {!showRoles && <span className="truncate text-text-tertiary">{workerCount ? t('chat.workerTab')+' · '+workerCount : count ? count+' / '+MAX_ADVISORS : t('chat.contextPolicyAutomatic')}</span>}
+              <ChevronRight size={14} className={showRoles ? 'rotate-90' : ''}/>
+            </button>
+            {showRoles && <>
+              {props.runtime !== 'subscription' && <div className="my-1 grid grid-cols-2 gap-1 rounded-lg bg-surface-2 p-0.5 text-xs text-text-secondary">
+                {([false, true] as const).map(value=><button type="button" key={String(value)}
+                  className="min-h-7 truncate rounded-md px-2 aria-pressed:bg-surface-0 aria-pressed:text-text-primary aria-pressed:shadow-sm"
+                  aria-pressed={workers===value} onClick={()=>setWorkerTab(value)} data-testid={value?'chat-worker-tab':'chat-advisor-tab'}>
+                  {t(value ? 'chat.workerTab' : 'chat.advisorTab')}{value ? workerCount ? ' · '+workerCount : '' : count ? ' · '+count : ''}
+                </button>)}
+              </div>}
+              {workers ? <WorkerAssignments connections={props.connections} applied={props.workerRoutes}
+                draft={props.pendingWorkers} setDraft={props.setPendingWorkers} disabled={props.disabled}
+                onApply={routes=>{props.onWorkers(routes);if(!pending)props.close?.();else setWorkerTab(false);}}/> : <>
+              {roles.map(({id,title,detail,icon:Icon})=>{
+                const pick=draft[id];
+                const account=pick && choices.find(c=>sameConnection(c,pick));
+                return <button key={id} type="button" data-testid={`architecture-role-${id}`} disabled={props.disabled || !choices.length || (limited && !pick)}
+                  title={t(detail)} onClick={()=>setEditing(id)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-2 focus-visible:bg-surface-2">
+                  <Icon size={16} className={`shrink-0 ${pick ? 'text-accent' : 'text-text-tertiary'}`}/>
+                  <span className="min-w-0 flex-1"><span className="block text-xs font-medium">{t(title)}</span>
+                    {!pick && <span className="mt-0.5 block truncate text-[11px] leading-4 text-text-tertiary">{t(detail)}</span>}</span>
+                  <span className="min-w-0 max-w-[40%] text-right text-xs">
+                    <span className={`block truncate ${pick ? 'font-medium text-accent' : 'text-text-tertiary'}`} title={pick?.model}>{pick?.model || t('settings.selectModel')}</span>
+                    {pick && <span className="mt-0.5 block truncate text-[11px] text-text-tertiary">{account?.name || t('chat.roleUnavailable')}</span>}
+                  </span>
+                  <ChevronRight size={14} className="shrink-0 text-text-tertiary"/>
+                </button>;
+              })}
+              {advisors.map(({name,brief,route},index)=><button type="button" key={index} data-testid={`advisor-${index}`}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-2"
+                onClick={()=>setCustom(index)} disabled={props.disabled}>
+                <GitFork size={16} className="shrink-0 text-accent"/>
+                <span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium">{name}</span>
+                  <span className="block truncate text-xs text-text-tertiary">{brief}</span></span>
+                <span className="max-w-[40%] truncate text-right text-xs text-accent">{route.model}
+                  <span className="block truncate text-text-tertiary">{choices.find(c=>sameConnection(c,route))?.name || t('chat.roleUnavailable')}</span></span>
+                <ChevronRight size={14}/></button>)}
+              <button type="button" data-testid="add-advisor" onClick={()=>setCustom(advisors.length)}
+                className="flex w-full items-center justify-between rounded-lg border border-dashed border-border px-3 py-2 text-xs text-accent hover:bg-surface-2 disabled:opacity-50"
+                disabled={limited || !choices.length || props.disabled}>
+                <span>＋ {t('chat.customAdvisor')}</span><span>{count} / {MAX_ADVISORS}</span>
+              </button>
+              </>}
+            </>}
+          </div>
+          <TeamLibrary choices={choices} connections={props.connections} draft={props.roles ?? {}} selected={activePreset}
+            workerRoutes={props.workerRoutes} pending={!!pending || !!props.pendingWorkers}
+            runtime={props.runtime} profile={props.profile} customOptions={props.customOptions} disabled={props.disabled}
+            onSelect={props.onSelect}/>
+        {!workers && pending && <div className="sticky bottom-0 z-10 flex items-center justify-end gap-2 border-t border-border/70 bg-surface-1 px-2 py-2">
+          <button type="button" className="px-2 py-1 text-xs text-text-secondary" onClick={() => {
+            setPending(undefined);
+            props.setCustomPreset(false);
+          }}>{t('common.cancel')}</button>
+          <button type="button" data-testid="architecture-apply" disabled={props.disabled || invalid || (!count && !props.roles)}
+            className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45"
+            onClick={() => {
+              const preset = selected === 'direct' ? 'custom' : selected;
+              props.onSelect(!count && preset === 'custom' ? {preset:'direct'} :
+                {preset, roles: count ? draft : undefined, profile:props.profile});
+              if (props.pendingWorkers) setWorkerTab(true);
+              else props.close?.();
+            }}>{!count && props.roles && selected === 'custom' ? t('chat.singleModel') : t('chat.applyRoles')}</button>
+        </div>}
+        <div className="border-t border-border/70 pt-1">
+          <button type="button" data-testid="architecture-advanced" className={disclosure} aria-expanded={advanced}
+            onClick={() => setAdvanced(!advanced)}>
+            <SlidersHorizontal size={14}/><span className="flex-1 font-medium">{t('settings.advancedSettings')}</span>
+            <span className="text-text-tertiary">{t(`chat.qualityProfile.${props.profile}` as const)}</span>
+            <ChevronRight size={14} className={advanced ? 'rotate-90' : ''}/>
+          </button>
+          {advanced && <div className="px-2 pb-2">
+            <label className="flex items-center justify-between gap-2 text-xs text-text-secondary" data-testid="chat-quality-control" title={t('chat.qualityProfileSummary')}>
+              {t('chat.qualityProfile')}
+              <NexaSelect data-testid="chat-quality-profile" aria-label={t('chat.qualityProfile')} value={props.profile}
+                open={props.qualityOpen} onOpenChange={props.setQualityOpen}
+                onCloseAutoFocus={props.onCloseAutoFocus} disabled={props.disabled}
+                className="h-8 min-w-0 max-w-[58%] rounded-lg border border-border bg-surface-1 px-2 text-xs text-text-primary"
+                onChange={e=>props.onProfile(e.target.value as OrchestrationProfile)}>
+                {profiles.map(id => <option value={id} key={id}>{t(`chat.qualityProfile.${id}` as const)}</option>)}
+              </NexaSelect>
+            </label>
+            {props.profile === 'custom' && props.customFields}
+          </div>}
+          <button type="button" data-testid="chat-nexus-mode" onClick={props.onNexus}
+            disabled={props.disabled} aria-pressed={props.nexus} aria-label={t('chat.nexusMode')}
+            className={disclosure + ' aria-pressed:text-accent'}>
+            <Sparkles size={14}/><span className="flex-1 font-medium">{t('chat.nexusMode')}</span>
+            <span className={`flex h-4 w-7 rounded-full p-0.5 ${props.nexus ? 'justify-end bg-accent' : 'bg-text-tertiary/50'}`}><span className="size-3 rounded-full bg-white shadow-sm"/></span>
           </button>
         </div>
-        <details className="mx-4 mb-2 text-xs text-text-secondary" data-testid="team-library">
-          <summary className="cursor-pointer py-1.5 font-medium">{t('chat.savedTeams')} · {library.length}</summary>
-          {library.map(team=>{
-            const unavailable = advisorRoutes(team.roles).some(pick=>!choices.some(c=>sameConnection(c,pick)))
-              || (props.runtime==='acp' && !['fastReview','custom'].includes(team.preset));
-            return <div className="flex items-center gap-2 border-t border-border py-2" key={team.name}>
-              <button type="button" data-testid="team-load" disabled={unavailable || props.disabled || !!pending}
-                className="min-w-0 flex-1 text-left disabled:opacity-50"
-                onClick={()=>props.onTeam(team.preset,team.profile,team.roles,team.custom)}>
-                <span className="block truncate font-medium text-accent">{team.name}</span>
-                <span className="block truncate">{unavailable ? t('chat.roleUnavailable') :
-                  t(`chat.moaPreset.${team.preset}` as const)+' · '+t(`chat.qualityProfile.${team.profile}` as const)}</span>
-                <span className="block break-words text-text-tertiary">{advisorRoutes(team.roles).map(r=>
-                  (choices.find(c=>sameConnection(c,r))?.name || t('chat.roleUnavailable'))+' / '+r.model).join(' · ')}</span>
-              </button>
-              <button type="button" disabled={props.disabled} onClick={()=>setLibrary(removeAdvisorTeam(team.name))}
-                aria-label={t('common.remove')+' '+team.name} className="px-1 py-2">{t('common.remove')}</button>
-            </div>;
-          })}
-          <form className="flex gap-2 py-1" onSubmit={event=>{
-            event.preventDefault();event.stopPropagation();
-            if (props.disabled || !count || invalid || !name.trim() || library.some(team=>team.name===name.trim())) return;
-            setLibrary(saveAdvisorTeam({name,roles:draft,preset:selected==='direct' ? 'custom' : selected,
-              profile:props.profile,custom:props.customOptions}));
-            setName('');
-          }}>
-            <input data-testid="team-name" className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-surface-0 px-2"
-              placeholder={t('chat.teamName')} aria-label={t('chat.teamName')} maxLength={60} value={name}
-              onChange={event=>setName(event.target.value)} onKeyDown={e=>{if(e.key==='Enter') e.stopPropagation();}}/>
-            <button type="submit" data-testid="team-save" disabled={props.disabled || invalid || !count || !name.trim() || library.some(team=>team.name===name.trim())}
-              className="px-2 font-medium text-accent disabled:opacity-40">{t('common.save')}</button>
-          </form>
-          <p className="leading-5">{t('chat.teamHint')}</p>
-        </details>
-        <div className="space-y-2 border-t border-border/70 px-4 pt-2.5">
-          <p className="text-xs leading-5 text-text-secondary">{!choices.length ? t('chat.acpAdvisorSetup') : invalid ? t('chat.roleUnavailable') : count ? t('chat.roleCost',{count}) : selected !== 'direct' && selected !== 'custom' ? t('chat.moaBannerSummary') : t('chat.roleHint')}</p>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <button type="button" data-testid="architecture-direct" disabled={props.disabled} className="rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-surface-2"
-              onClick={()=>{select('direct');props.close?.();}}>{t('chat.singleModel')}</button>
-            <button type="button" data-testid="architecture-apply" disabled={props.disabled || invalid || !count || !pending}
-              className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:brightness-105 disabled:opacity-45"
-              onClick={()=>{props.onPreset(selected === 'direct' ? 'custom' : selected,draft);setPending(undefined);props.close?.();}}>{t('chat.applyRoles')}</button>
-          </div>
-        </div>
-      </>}
-      <div className="flex flex-wrap justify-between gap-2 px-4 py-3 text-xs text-text-tertiary">
-        {props.expand && <button type="button" className="flex items-center gap-1 hover:text-text-primary" onClick={props.expand}><SlidersHorizontal size={13}/>{t('workflows.orchestrator')}</button>}
-        {props.onFleet && props.close && <button type="button" className="flex items-center gap-1 hover:text-text-primary" onClick={()=>{props.close?.();props.onFleet?.();}}>{t('taskCenter.fleet')}<ChevronRight size={13}/></button>}
+        {props.onFleet && props.close && <button type="button" className={disclosure} onClick={() => {props.close?.();props.onFleet?.();}}>
+          <GitFork size={14}/><span className="flex-1">{t('taskCenter.fleet')}</span><ChevronRight size={14}/>
+        </button>}
       </div>
     </>}
   </div>;
@@ -384,21 +453,24 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
 export function ArchitectureMenu(props: Props) {
   const {t} = useTranslation();
   const close = () => props.onOpenChange(false);
-  const activeCount = props.active && props.roles ? advisorRoutes(props.roles).length : 0;
-  const enabled = props.active || props.nexus || props.profile !== 'balanced';
+  const activeCount = props.active && props.roles ? advisorRoutes(props.roles).length : Object.keys(props.workerRoutes ?? {}).length;
+  const profileLabel = t(`chat.qualityProfile.${props.profile}` as const);
+  const label = props.active ? t(`chat.moaPreset.${props.preset}` as const)
+    : props.workerRoutes ? t('chat.workerTab') : props.profile !== 'balanced' ? profileLabel : t('chat.architecture');
+  const enabled = props.active || !!props.workerRoutes || props.nexus || props.profile !== 'balanced';
   return <NexaPopover open={props.open} onOpenChange={props.onOpenChange}>
     <NexaPopoverTrigger asChild>
-      <button type="button" disabled={props.disabled} data-testid="chat-architecture" aria-label={t('chat.architecture')}
-        title={props.streaming ? t('chat.architectureNextTurn') : t('workflows.orchestrator')}
+      <button type="button" disabled={props.disabled} data-testid="chat-architecture" aria-label={t('workflows.orchestrator')}
+        title={props.streaming ? t('chat.architectureNextTurn') : [t('workflows.orchestrator'), ...(props.active ? [label] : []), profileLabel].join(' · ')}
         className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors disabled:opacity-50 ${enabled
           ? 'border-accent/35 bg-accent/10 text-accent' : 'border-border/60 bg-surface-1 text-text-secondary hover:bg-surface-2'}`}>
-        <GitFork size={14} aria-hidden/>{t('chat.architecture')}{!!activeCount && <span>{activeCount}</span>}
+        <GitFork size={14} aria-hidden/><span className="max-w-36 truncate" data-testid={props.active ? 'architecture-active-preset' : undefined}>{label}</span>{!!activeCount && <span>{activeCount}</span>}
         {props.streaming && <Clock3 size={12} aria-hidden/>}<ChevronDown size={12} aria-hidden/>
       </button>
     </NexaPopoverTrigger>
-    <NexaPopoverContent side="top" align="start" data-testid="architecture-menu" aria-label={t('chat.architecture')}
-      className="max-h-[min(86vh,var(--radix-popover-content-available-height))] w-[min(27rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl border border-border bg-surface-1 text-text-primary shadow-xl">
+    {props.open && <NexaPopoverContent side="top" align="start" data-testid="architecture-menu" aria-label={t('workflows.orchestrator')}
+      className="max-h-[min(86vh,var(--radix-popover-content-available-height))] w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl border border-border bg-surface-1 text-text-primary shadow-xl">
       <ArchitectureEditor {...props} close={close} expand={props.onAdvanced}/>
-    </NexaPopoverContent>
+    </NexaPopoverContent>}
   </NexaPopover>;
 }

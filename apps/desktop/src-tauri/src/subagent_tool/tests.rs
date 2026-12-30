@@ -65,6 +65,284 @@ fn test_runtime() -> DelegationRuntime {
 }
 
 #[tokio::test]
+async fn worker_assignments_bind_structured_roles_across_batch_and_single_dispatch() {
+    use nexa_core::runtime::{WorkerRoute, WorkerRoutes};
+    let db = Database::open_memory().unwrap();
+    let connection = db
+        .save_agent_config(
+            &serde_json::from_value(serde_json::json!({
+                "name":"Reviewer", "provider":"anthropic", "apiKey":"test-secret-not-for-frontend",
+                "baseUrl":"https://api.anthropic.com", "model":"review-v1", "isDefault":false
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let profiles = assignments::catalog(&db).unwrap();
+    let profile = profiles
+        .iter()
+        .find(|row| row.connection_id == connection.id)
+        .unwrap();
+    let json = serde_json::to_string(&profiles).unwrap();
+    assert!(!json.contains("test-secret") && !json.contains("https://"));
+    let pin = |model: &str| WorkerRoute {
+        connection_id: connection.id.clone(),
+        provider: connection.provider.clone(),
+        provider_endpoint_id: connection.provider_endpoint_id.clone(),
+        binding: profile.binding.clone().unwrap(),
+        model: model.into(),
+    };
+    let pins = WorkerRoutes {
+        general: Some(pin("writer")),
+        research: Some(pin("reader")),
+        review: Some(pin("reviewer")),
+    };
+    validate_worker_routes(&db, &pins).unwrap();
+    let mut runtime = test_runtime();
+    runtime.base_config.model = Some("parent".into());
+    runtime
+        .base_config
+        .volatile_system_sections
+        .push("parent-private-data".into());
+    runtime.set_worker_routes("parent-id".into(), Some(pins.clone()));
+    runtime.set_tool_registry(ToolRegistry::new());
+    let scoped = runtime.scoped_to_worker(runtime.cancel_token.child_token());
+    for (role, policy, expected, job) in [
+        (Some("verifier"), "fast", "reviewer", "review"),
+        (Some("critic"), "strong", "reviewer", "review"),
+        (Some("researcher"), "strong", "reader", "research"),
+        (None, "fast", "reader", "research"),
+        (None, "independentReviewer", "reviewer", "review"),
+        (Some("writer"), "fast", "writer", "general"),
+        (None, "strong", "writer", "general"),
+    ] {
+        let args = serde_json::from_value(serde_json::json!({
+            "task":"Check evidence","role_id":role,"model_policy":policy,"allowed_tools":[]
+        }))
+        .unwrap();
+        let (_, args) = normalize_batch_task_args(args).unwrap();
+        let prepared = prepare_subagent_worker(&scoped, &db, vec![], &args, "route", None)
+            .await
+            .unwrap();
+        assert_eq!(prepared.effective_model.as_deref(), Some(expected));
+        assert_eq!(prepared.effective_model_budgets["assignment"], job);
+        assert_eq!(prepared.preflight.provider_id, "anthropic");
+        assert!(prepared.context_snapshot.messages.is_empty());
+        assert!(!prepared.request_text.contains("parent-private-data"));
+        assert!(prepared.tools.is_read_only_worker());
+    }
+    let conflict = serde_json::from_value(
+        serde_json::json!({"task":"Review","role_id":"critic","model":"other"}),
+    )
+    .unwrap();
+    assert!(
+        prepare_subagent_worker(&runtime, &db, vec![], &conflict, "mismatch", None)
+            .await
+            .is_err()
+    );
+    let mut changed = pins.clone();
+    changed.review.as_mut().unwrap().binding = "0".repeat(64);
+    assert!(validate_worker_routes(&db, &changed).is_err());
+    let mut changed = pins;
+    changed.general.as_mut().unwrap().provider_endpoint_id = Some("different".into());
+    assert!(validate_worker_routes(&db, &changed).is_err());
+    assert_eq!(runtime.base_config.model.as_deref(), Some("parent"));
+    runtime.worker_lane = Some(crate::delegation_scheduler::DelegationLane::Judge);
+    assert!(runtime.worker_assignment(&conflict).is_none());
+}
+
+#[test]
+fn worker_assignments_require_a_checked_acp_profile_and_isolated_runtime() {
+    use nexa_core::{
+        external_agent::{self, ExternalAgentLaunch},
+        runtime::WorkerRoute,
+    };
+    let db = Database::open_memory().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let executable = scratch.path().join("wsl.exe");
+    std::fs::write(&executable, b"catalog fixture only").unwrap();
+    let launch = ExternalAgentLaunch {
+        executable: Some(executable.to_string_lossy().into_owned()),
+        args: Some(vec!["--exec".into(), "hermes".into(), "acp".into()]),
+        ..Default::default()
+    };
+    let saved = db.save_external_agent_profile(&serde_json::from_value(serde_json::json!({
+        "name":"External reviewer", "provider":"hermes", "apiKey":"", "model":"opaque:review-a", "isDefault":false,
+    })).unwrap(),&launch).unwrap();
+    let launch = db.external_agent_launch(&saved.id).unwrap();
+    let mut runtime = test_runtime()
+        .with_parent_runtime(crate::agent_runtime::AgentRuntimeKind::Acp("hermes".into()));
+    runtime.base_config.model = Some("opaque:review-b".into());
+    runtime.set_worker_routes(saved.id.clone(), None);
+    assert!(resolve_subagent_route(&runtime, &db, &Default::default(), None).is_err());
+    let describe = || assignments::WorkerProfile::inspect(&db, &saved);
+    if !crate::agent_runtime::acp::worker_sandbox_available(&launch) {
+        assert_eq!(describe().reason, Some("sandbox"));
+        return;
+    }
+    assert_eq!(describe().reason, Some("unchecked"));
+    let key = external_agent::registry::launch_identity(&external_agent::preset("hermes").unwrap());
+    db.record_acp_discovery(
+        "hermes",
+        &launch,
+        &["opaque:review-a".into(), "opaque:review-b".into()],
+        &key,
+    )
+    .unwrap();
+    let inherited = resolve_subagent_route(&runtime, &db, &Default::default(), None).unwrap();
+    assert_eq!(inherited.config.model.as_deref(), Some("opaque:review-b"));
+    assert_eq!(inherited.external.unwrap().profile_id, saved.id);
+    let override_effort = SubagentRouteArgs {
+        reasoning_effort: Some(ReasoningEffort::High),
+        ..Default::default()
+    };
+    assert!(resolve_subagent_route(&runtime, &db, &override_effort, None).is_err());
+    let binding = describe().binding.unwrap();
+    let mut pin = WorkerRoute {
+        connection_id: saved.id,
+        provider: saved.provider,
+        provider_endpoint_id: saved.provider_endpoint_id,
+        binding,
+        model: "opaque:review-a".into(),
+    };
+    let pick =
+        resolve_subagent_route(&test_runtime(), &db, &Default::default(), Some(&pin)).unwrap();
+    assert_eq!(pick.external.unwrap().profile_id, pin.connection_id);
+    pin.model = "unknown".into();
+    assert!(resolve_subagent_route(&runtime, &db, &Default::default(), Some(&pin)).is_err());
+    db.record_acp_discovery("hermes", &launch, &[], &key)
+        .unwrap();
+    assert!(resolve_subagent_route(&runtime, &db, &Default::default(), None).is_err());
+    // Rechecking another account on the same profile and model must not
+    // revive the old assignment or old child context.
+    let mut replacement = launch;
+    replacement
+        .env
+        .insert("WORKER_ACCOUNT".into(), "new-account".into());
+    pin.model = "opaque:review-a".into();
+    let saved = db
+        .save_external_agent_profile(
+            &serde_json::from_value(serde_json::json!({
+                "id":pin.connection_id,"name":"Updated","provider":"hermes","apiKey":"",
+                "model":"opaque:review-a","isDefault":false
+            }))
+            .unwrap(),
+            &replacement,
+        )
+        .unwrap();
+    let updated = db.external_agent_launch(&saved.id).unwrap();
+    db.record_acp_discovery(
+        "hermes",
+        &updated,
+        &["opaque:review-a".into(), "opaque:review-b".into()],
+        &key,
+    )
+    .unwrap();
+    let latest = resolve_subagent_route(&runtime, &db, &Default::default(), None).unwrap();
+    assert_ne!(inherited.binding, latest.binding);
+    assert!(resolve_subagent_route(&runtime, &db, &Default::default(), Some(&pin)).is_err());
+    assert!(!serde_json::to_string(&assignments::catalog(&db).unwrap())
+        .unwrap()
+        .contains("new-account"));
+}
+
+#[tokio::test]
+async fn worker_resume_rechecks_handoff_scope_and_keeps_unrelated_context_out() {
+    let db = Database::open_memory().unwrap();
+    let mut runtime = test_runtime();
+    runtime.base_config.model = Some("mock-worker".into());
+    runtime.set_tool_registry(ToolRegistry::new());
+    let args: SpawnSubagentArgs = serde_json::from_value(serde_json::json!({
+        "task":"Inspect the supplied material", "allowed_tools":[], "task_id":"analysis"
+    }))
+    .unwrap();
+    let sources = vec!["alpha".to_string(), "beta".to_string()];
+    let prior = prepare_subagent_worker(&runtime, &db, sources.clone(), &args, "first", None)
+        .await
+        .unwrap();
+    runtime.save_session_snapshot(SubagentSessionSnapshot {
+        route_fingerprint: prior.context_snapshot_artifact["routeFingerprint"]
+            .as_str()
+            .map(String::from),
+        task_id: "analysis".into(),
+        last_run_id: "first".into(),
+        name: None,
+        role_id: None,
+        role_name: None,
+        task: "Check sources".into(),
+        result: "private-source-beta".into(),
+        finish_reason: None,
+        usage_total: Usage::default(),
+        tool_event_count: 0,
+    });
+    let same = prepare_subagent_worker(
+        &runtime,
+        &db,
+        vec!["beta".into(), "alpha".into()],
+        &args,
+        "second",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(same.request_text.contains("private-source-beta"));
+    let narrower = SpawnSubagentArgs {
+        source_ids: Some(vec!["alpha".into()]),
+        ..args.clone()
+    };
+    let changed = prepare_subagent_worker(&runtime, &db, sources, &narrower, "third", None)
+        .await
+        .unwrap();
+    assert!(changed.previous_session.is_none());
+    assert!(changed.context_snapshot.messages.is_empty());
+    assert!(!changed.request_text.contains("private-source-beta"));
+    assert!(
+        prepare_subagent_worker(&runtime, &db, vec![], &args, "fourth", None)
+            .await
+            .unwrap()
+            .previous_session
+            .is_none()
+    );
+}
+
+#[test]
+fn worker_same_model_at_another_endpoint_does_not_inherit_old_limits() {
+    let db = Database::open_memory().unwrap();
+    let config = db
+        .save_agent_config(
+            &serde_json::from_value(serde_json::json!({
+                "name":"Other endpoint", "provider":"open_ai","model":"model-x","apiKey":"fixture",
+                "baseUrl":"http://127.0.0.1:1/fixture","isDefault":false
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let mut runtime = test_runtime();
+    runtime.base_config.model = Some(config.model.clone());
+    runtime.base_config.resolved_catalog_limits =
+        Some(nexa_core::llm::model_contract::ResolvedCatalogLimits {
+            model_id: config.model,
+            provider_type: ProviderType::OpenAi,
+            endpoint_id: "parent-only".into(),
+            limits: nexa_core::model_catalog::ModelLimits {
+                max_output_tokens: Some(512),
+                ..Default::default()
+            },
+        });
+    let other = resolve_subagent_route(
+        &runtime,
+        &db,
+        &SubagentRouteArgs {
+            agent_config_id: Some(config.id),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(other.config.resolved_catalog_limits.is_none());
+    assert!(runtime.base_config.resolved_catalog_limits.is_some());
+}
+
+#[tokio::test]
 async fn workers_preserve_parent_policy_and_keep_roles_in_the_runtime_tail() {
     let db = Database::open_memory().unwrap();
     let mut runtime = test_runtime();
@@ -869,7 +1147,9 @@ async fn delegated_provider_route_keeps_credentials_model_limits_and_reasoning_t
         "task": "Review the supplied evidence", "agent_config_id": selected.id, "provider": "anthropic",
         "model": "test-worker-model", "reasoning_effort": "high", "max_iterations": 24, "allowed_tools": [],
     })).unwrap();
-    let (config, provider, _) = resolve_subagent_route(&runtime, &db, &args.route).unwrap();
+    let ResolvedWorker {
+        config, provider, ..
+    } = resolve_subagent_route(&runtime, &db, &args.route, None).unwrap();
     assert_eq!(provider.provider_type, ProviderType::Anthropic);
     assert_eq!(provider.api_key.as_deref(), Some("test-review-key"));
     assert_eq!(
@@ -1051,13 +1331,13 @@ async fn route_catalog_is_secret_free_and_conflicting_or_missing_routes_fail() {
         provider: Some("open_ai".into()),
         ..Default::default()
     };
-    assert!(resolve_subagent_route(&runtime, &db, &conflicting).is_err());
+    assert!(resolve_subagent_route(&runtime, &db, &conflicting, None).is_err());
     let missing = SubagentRouteArgs {
         agent_config_id: Some("missing".into()),
         ..Default::default()
     };
-    assert!(resolve_subagent_route(&runtime, &db, &missing).is_err());
-    let result = SubagentModelsTool
+    assert!(resolve_subagent_route(&runtime, &db, &missing, None).is_err());
+    let result = SubagentModelsTool::default()
         .execute(nexa_core::tools::ToolExecutionContext::new(
             "models",
             "{}",
@@ -1073,8 +1353,11 @@ async fn route_catalog_is_secret_free_and_conflicting_or_missing_routes_fail() {
     assert!(!result.content.contains("apiKey"));
     let native_parent =
         runtime.with_parent_runtime(crate::agent_runtime::AgentRuntimeKind::Copilot);
-    let (native_config, _, kind) =
-        resolve_subagent_route(&native_parent, &db, &SubagentRouteArgs::default()).unwrap();
+    let ResolvedWorker {
+        config: native_config,
+        native: kind,
+        ..
+    } = resolve_subagent_route(&native_parent, &db, &SubagentRouteArgs::default(), None).unwrap();
     assert_eq!(kind, Some(crate::agent_runtime::AgentRuntimeKind::Copilot));
     assert_eq!(native_config.model, native_parent.base_config.model);
     let route = SubagentRouteArgs {
@@ -1082,12 +1365,68 @@ async fn route_catalog_is_secret_free_and_conflicting_or_missing_routes_fail() {
         ..Default::default()
     };
     assert_eq!(
-        resolve_subagent_route(&native_parent, &db, &route)
+        resolve_subagent_route(&native_parent, &db, &route, None)
             .unwrap()
-            .1
+            .provider
             .provider_type,
         ProviderType::Anthropic
     );
+}
+
+#[tokio::test]
+async fn worker_catalog_is_local_searchable_and_does_not_probe_sibling_accounts() {
+    let db = Database::open_memory().unwrap();
+    let mut saved = Vec::new();
+    for (name, model) in [
+        ("Local review", "private-review-A"),
+        ("Local writer", "private-write-B"),
+    ] {
+        let config = db
+            .save_agent_config(
+                &serde_json::from_value(serde_json::json!({
+                    "name":name,"provider":"anthropic","apiKey":"never-project-this-credential",
+                    "model":model,"isDefault":false
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        saved.push(config);
+    }
+    let tool = SubagentModelsTool::default();
+    let lookup = |query| nexa_core::tools::ToolExecutionContext::new("catalog", query, &db, &[]);
+    let first = tool
+        .execute(lookup(
+            r#"{"query":"local REVIEW-a","runtime":"api","limit":1}"#,
+        ))
+        .await
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_str(&first.content).unwrap();
+    let rows = data["routes"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["agentConfigId"], saved[0].id);
+    assert_eq!(rows[0]["catalogSource"], "local");
+    assert_eq!(rows[0]["models"][0], "private-review-A");
+    assert!(!first.content.contains("never-project") && !first.content.contains("private-write"));
+    assert!(tool.execute(lookup(r#"{"refresh":true}"#)).await.is_err());
+    assert!(tool.execute(lookup(r#"{"limit":1000000}"#)).await.is_err());
+    let active = assignments::WorkerProfile::inspect(&db, &saved[0]);
+    assert!(active.binding.is_some());
+    let mut mutated = saved[0].clone();
+    mutated.base_url = Some("https://different.example.com/v1".into());
+    assert_ne!(
+        active.binding,
+        assignments::WorkerProfile::inspect(&db, &mutated).binding
+    );
+    assert!(resolve_subagent_route(
+        &test_runtime(),
+        &db,
+        &SubagentRouteArgs {
+            provider: Some("anthropic".into()),
+            ..Default::default()
+        },
+        None
+    )
+    .is_err());
 }
 
 #[test]
@@ -1231,6 +1570,141 @@ async fn four_default_workers_inherit_the_parent_route_and_failed_requests_do_no
         .begin_call("next-worker", 100, false, &CancellationToken::new())
         .await
         .expect("pre-transport/protocol failures must not poison the next admission");
+}
+
+#[tokio::test]
+async fn nexus_wave_uses_two_assigned_accounts_concurrently_and_retries_only_the_failed_route() {
+    use nexa_core::{
+        intelligence::{build_task_plan, TaskPlanningInput},
+        quality_profile::{
+            resolve_orchestration_profile, OrchestrationProfile, OrchestrationProfileInput,
+        },
+        runtime::{WorkerRoute, WorkerRoutes},
+        workflow_ir::compile_workflow_ir,
+    };
+    use tokio::io::AsyncWriteExt;
+    let db = Database::open_memory().unwrap();
+    let mut pins = WorkerRoutes::default();
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let mut endpoints = Vec::new();
+    for role in ["research", "review"] {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = server.local_addr().unwrap();
+        let saved=db.save_agent_config(&serde_json::from_value(serde_json::json!({
+            "provider":"open_ai","model":format!("{role}-model"),"name":role,"isDefault":false,
+            "baseUrl":format!("http://{address}/v1"), "apiKey":format!("fixture-{role}")
+        })).unwrap()).unwrap();
+        let public = assignments::WorkerProfile::inspect(&db, &saved);
+        let pin = WorkerRoute {
+            connection_id: saved.id,
+            provider: saved.provider,
+            provider_endpoint_id: saved.provider_endpoint_id,
+            binding: public.binding.unwrap(),
+            model: saved.model,
+        };
+        if role == "research" {
+            pins.research = Some(pin);
+        } else {
+            pins.review = Some(pin);
+        }
+        let both = barrier.clone();
+        endpoints.push(tokio::spawn(async move {
+            for index in 0..if role=="review"{2}else{1} {
+                let (mut socket,_)=server.accept().await.unwrap();
+                let (headers,body)=read_worker_request(&mut socket).await;
+                assert!(headers.to_lowercase().contains(&format!("authorization: bearer fixture-{role}")));
+                assert_eq!(body["model"],format!("{role}-model"));
+                assert!(!body.to_string().contains("private-parent"));
+                if index==0 {both.wait().await;}
+                let (status,kind,data) = if role=="review" && index==0 {
+                    ("400 Bad Request","application/json",r#"{"error":{"message":"unavailable fixture"}}"#)
+                } else {
+                    ("200 OK","text/event-stream",concat!(
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"checked\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1,\"total_tokens\":6}}\n\n",
+                        "data: [DONE]\n\n"))
+                };
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).as_bytes()).await.unwrap();
+            }
+        }));
+    }
+    let mut runtime = test_runtime();
+    runtime.base_config.model = Some("parent".into());
+    runtime
+        .base_config
+        .volatile_system_sections
+        .push("private-parent".into());
+    runtime.set_worker_routes("actor".into(), Some(pins));
+    runtime.set_tool_registry(ToolRegistry::new());
+    let batch = SubagentBatchTool::from_runtime(runtime.clone());
+    let objective = "Investigate a cross-module regression and compare independent evidence";
+    let plan = build_task_plan(TaskPlanningInput::for_route(
+        objective,
+        "CodebaseOperation",
+        false,
+        0,
+    ));
+    let policy = resolve_orchestration_profile(OrchestrationProfileInput {
+        profile: OrchestrationProfile::CodeUltra,
+        custom: None,
+        max_iterations: 12,
+        max_parallel: Some(2),
+        max_calls_per_turn: None,
+        delegated_token_budget: None,
+        verification_reserve_percent: None,
+    });
+    let mut graph = compile_workflow_ir(&plan, &policy, true).unwrap();
+    for (wave, expected) in [("initial", 2), ("retry", 1)] {
+        let args = graph
+            .scoped_reconnaissance_batch(objective, &batch.parameters_schema())
+            .unwrap();
+        let tasks = args["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), expected);
+        let mut ids = vec![];
+        for task in tasks {
+            if wave == "retry" {
+                assert_eq!(task["role_id"], "critic");
+            }
+            let id = task["id"].as_str().unwrap().to_owned();
+            graph.start_node(&id).unwrap();
+            ids.push(id);
+            assert_eq!(task["allowed_tools"], serde_json::json!([]));
+        }
+        let args = args.to_string();
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            batch.execute(nexa_core::tools::ToolExecutionContext::new(
+                wave,
+                &args,
+                &db,
+                &[],
+            )),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let artifact = result.artifacts.unwrap();
+        assert!(!artifact.to_string().contains("fixture-"));
+        let source = nexa_core::workflow_verification::capture(&db, None, None, &[], None)
+            .await
+            .unwrap();
+        graph.apply_reconnaissance_batch_result_at_source(
+            &ids,
+            Some(&artifact),
+            result.is_error,
+            &result.content,
+            Some(&source),
+        );
+    }
+    assert!(graph.reconnaissance_batch_arguments(objective).is_none());
+    assert!(graph
+        .nodes
+        .iter()
+        .filter(|node| node.phase == "reconnaissance")
+        .all(|node| node.status == nexa_core::workflow_ir::WorkflowNodeStatus::Succeeded));
+    assert_eq!(runtime.budget.snapshot().await.calls_started, 3);
+    for peer in endpoints {
+        peer.await.unwrap();
+    }
 }
 
 #[tokio::test]

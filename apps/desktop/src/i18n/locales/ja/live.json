@@ -1,4 +1,8 @@
 {
+  "voiceTools": "音声ツール",
+  "voiceToolsHint": "今回の通話に限り、選択したチャットでツールの使用を許可します。一部のモデルでは文字起こしの権限が必要です。",
+  "chooseToolsChat": "ツールを使用するチャットを選択",
+  "noTypedTurns": "このモデルは通話中のテキスト入力に対応していません。",
   "recommendedVoiceModel": "推奨アップグレード",
   "voiceSunset": "{date} 提供終了",
   "typeMessage": "メッセージを入力",
@@ -15,6 +19,8 @@
   "waterScene.moonpool": "月明かりの淵",
   "standaloneVoice": "単独の音声セッション",
   "workspaceId": "ワークスペース ID",
+  "workspaceModelHint": "{model} には Model Studio のワークスペース ID と対応する API キーが必要です。ID を空欄にするとリージョンの共通エンドポイントを使います。",
+  "workspaceInvalid": "ワークスペース ID または URL と選択したリージョンを確認してください。",
   "dedicatedKey": "音声専用キー",
   "localTools": "ローカルツール",
   "audioOnly": "音声のみ",

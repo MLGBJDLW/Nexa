@@ -1,4 +1,5 @@
 {
+  "mobileLocalControlBusy": "A paired computer controls this phone. Stop remote control before starting a local task.",
   "localDrawing": "Draw locally",
   "penTool": "Pen",
   "arrowTool": "Arrow",

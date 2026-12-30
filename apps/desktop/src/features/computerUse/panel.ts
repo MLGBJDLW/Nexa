@@ -1,6 +1,7 @@
 import type { Gesture } from './GestureTrail';
 
 import type { LiveProtocol } from '../live/liveTransport';
+import { liveModelInfo } from '../live/duplexPreference.ts';
 
 export interface FastVoiceChoice {
   connectionId: string;
@@ -22,6 +23,8 @@ export interface ControlWorkflow {
   id: string;
   state: 'queued'|'running'|'ready'|'paused'|'done'|'cancelled'|'expired'|'blocked';
   remaining: number;
+  matchedSteps?: number;
+  totalSteps?: number;
   limit?: number;
   expiresAt?: number;
   reason?: string;
@@ -30,10 +33,11 @@ export interface ControlWorkflow {
 // This only controls the visibility of the one-click shortcut. The host
 // validates the exact request, selected window and remaining work.
 export function suggestLongTask(request: string): boolean {
-  if (request.length>4096 || /[?？]|提交|支付|删除|发送|转账|打开|切换|不要|别点|如果|\b(?:send|delete|pay|submit|open|switch|unless|if)\b/iu.test(request)) return false;
-  const parts = request.trim().split(/[;；\n]+|(?:然后|接着|再点击|再点|再向)|\s+(?:and\s+)?then\s+/iu)
+  if (request.length>4096 || /[?？]|提交|支付|删除|发送|转账|打开|切换|不要|别点|如果|取消|确认|等我|禁止|请勿|直到|等到|回车|\b(?:send|delete|pay|submit|open|switch|unless|if|cancel|wait|stop|until|not|confirm)\b/iu.test(request)) return false;
+  const parts = request.trim().split(/[,，;；。\r\n]+|然后|接着|随后|最后|再(?=点击?|单击|选择|选中|输入|键入|滚动|拖动|拖拽|移动到|移到|按|[向往][上下][滚滑])|\s+(?:and then|then|and|next|finally|after that)\s+/iu)
     .map(part=>part.trim()).filter(Boolean);
-  return parts.length>=2 && parts.length<=24 && /点击|点按|滚动|滑动|移动|拖动|输入|(?:按下?\s*|\bpress\s+)(?:shift\+)?tab\b|\b(?:click|move|drag|tap|type|scroll)\b/iu.test(parts[0]);
+  return parts.length>=2 && parts.length<=24 && parts.every(part=>
+    /点|单击|选择|选中|聚焦|滚动|[向往][上下][滚滑]|移动|移到|悬停|拖动|拖拽|输入|键入|(?:按下?\s*|\bpress\s+)(?:shift\+)?tab\b|\b(?:click|move|drag|tap|type|scroll|select|focus|hover)\b/iu.test(part));
 }
 
 export interface PanelLaunch {
@@ -177,7 +181,9 @@ export function readComputerPreferences(): ComputerPreferences {
         providerEndpointId:typeof model.providerEndpointId === 'string' ? model.providerEndpointId : null,model:model.model} : undefined;
     const voice = value.realtime;
     const realtime = typeof voice?.connectionId === 'string' && typeof voice.model === 'string' &&
-      ['geminiLive','openAiRealtime','qwenRealtime'].includes(voice.protocol)
+      (['geminiLive','openAiRealtime','qwenRealtime'].includes(voice.protocol)
+        || (voice.protocol === 'openRouterRealtime'
+          && liveModelInfo(voice.protocol, voice.model)?.capabilities?.fastControl === true))
       ? {connectionId:voice.connectionId, protocol:voice.protocol, model:voice.model} : undefined;
     const surfaceMode = value.surfaceMode === 'screen' || value.surfaceMode === 'tools' ? value.surfaceMode : 'auto';
     const surfaceProjectId = typeof value.surfaceProjectId === 'string' && value.surfaceProjectId.trim()

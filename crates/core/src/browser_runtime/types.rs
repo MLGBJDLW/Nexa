@@ -70,6 +70,9 @@ pub struct BrowserElement {
     pub value_truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<serde_json::Value>,
+    /// Only an explicit binary aria-pressed value on a button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<BrowserSelectOption>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

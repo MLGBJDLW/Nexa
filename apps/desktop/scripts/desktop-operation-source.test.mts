@@ -1,7 +1,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { allowsRealtime, controlSurface, panelErrorKey, type ComputerPreferences } from '../src/features/computerUse/panel.ts';
-import { displayOverview, operationSource } from '../src/features/computerUse/operationSource.ts';
+import { desktopDrawing, displayOverview, operationSource } from '../src/features/computerUse/operationSource.ts';
+import { overlayEdit } from '../src/features/computerUse/replyAppearance.ts';
+
+test('only a standalone clear-mark request removes drawings',()=>{
+  for(const text of ['把屏幕上的高亮框去掉','清除高亮线','清除屏幕标注','Clear highlights']){
+    assert.deepEqual(overlayEdit(text),{type:'clear',drawings:true});
+  }
+  assert.deepEqual(overlayEdit('清除回复气泡'),{type:'clear',drawings:false});
+  assert.equal(overlayEdit('清除文档中的高亮线'),undefined);
+  assert.equal(overlayEdit('输入“清除高亮框”'),undefined);
+});
+
+test('Fast drawing receipts recognize both current frames and redacted desktop targets', () => {
+  const input={toolName:'computer_use',status:'done' as const};
+  assert.equal(desktopDrawing({...input,arguments:'{"action":"annotate","editCount":2,"target":{"kind":"desktop"}}'}),'annotate');
+  assert.equal(desktopDrawing({...input,toolName:'nexa_desktop',arguments:'{"action":"annotate","editCount":1}'}),'annotate');
+  assert.equal(desktopDrawing({...input,arguments:'{"action":"highlight","frame":471}'}),'highlight');
+  assert.equal(desktopDrawing({...input,arguments:'{"action":"highlight","targetKind":"browser"}'}),undefined);
+  assert.equal(desktopDrawing({...input,arguments:'{"action":"click","frame":471}'}),undefined);
+  assert.equal(desktopDrawing({...input,arguments:'{"action":'}),undefined);
+});
 
 test('the bar maps admitted web and file calls to categories without revealing arguments', () => {
   const input = {status:'running' as const, arguments:'{"text":"private","url":"private"}'};

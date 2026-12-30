@@ -142,8 +142,27 @@ fn requested(words: &str) -> Vec<Operation> {
         )
         .unwrap()
     });
+    // Spoken Chinese often omits both punctuation and 然后. Split only
+    // before an explicit second verb. Quoted fragments still have to pass
+    // the balanced-argument check below, and a bare 再 is never a command.
+    static AGAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"再[ \t]*(?:点击|单击|点按|点开|点|选择|选中|输入|键入|滚动|拖动|拖拽|移动到|移到|按下?[ \t]*(?:shift\+)?tab|[向往][上下][滚滑])").unwrap()
+    });
     let steps: Option<Vec<_>> = SPLIT
         .split(text.trim().trim_end_matches(['.', '。', '；', ';']))
+        .flat_map(|part| {
+            let mut start = 0;
+            AGAIN
+                .find_iter(part)
+                .map(|m| m.start())
+                .filter(move |&at| !part[..at].trim().is_empty())
+                .chain(std::iter::once(part.len()))
+                .map(move |end| {
+                    let piece = &part[start..end];
+                    start = end;
+                    piece
+                })
+        })
         .map(|part| {
             let stripped = PREFIX.replace(part.trim(), "");
             let part = stripped
@@ -177,6 +196,8 @@ fn requested(words: &str) -> Vec<Operation> {
                 ("选中", Operation::Click),
                 ("聚焦", Operation::Click),
                 ("点按", Operation::Click),
+                ("点一下", Operation::Click),
+                ("点", Operation::Click),
                 ("click ", Operation::Click),
                 ("tap ", Operation::Click),
                 ("select ", Operation::Click),
@@ -531,14 +552,38 @@ impl Checklist {
             self.paused = true;
             return;
         }
+        let check = data["taskCheck"].as_str();
+        let pointer = &data["pointerDispatch"];
+        let local_check = evidence["effectObserved"] == true
+            && data["sameReceiver"] == true
+            && data["sameView"] == true
+            && data["foregroundChanged"] == false
+            && data["sourceFrame"] == args["frame"]
+            && data["baselineFrame"] == args["frame"]
+            && args["frame"]
+                .as_u64()
+                .zip(data["frame"].as_u64())
+                .is_some_and(|(source, next)| source > 0 && next > source)
+            && match (args["action"].as_str(), check) {
+                (Some("move"), Some("cursor_at_target")) => {
+                    data["status"] == "input_delivered"
+                        && pointer["action"] == "move"
+                        && pointer["requestedDelivered"] == true
+                        && pointer["incompleteBatch"] == false
+                }
+                (Some("type"), Some("field_value_matched")) => {
+                    data["status"] == "field_filled"
+                        && data["focusChanged"] == false
+                        && args["text"].as_str().is_some_and(|s| !s.is_empty())
+                }
+                _ => false,
+            };
         if evidence["delivery"] != "delivered"
             || evidence["uncertain"] != false
             || data["inputEpochMatched"] != true
             || data["status"] == "hover_withheld"
-            || matches!(
-                evidence["viewCheck"].as_str(),
-                Some("no_visible_change" | "unconfirmed_receiver")
-            )
+            || evidence["viewCheck"] == "unconfirmed_receiver"
+            || (evidence["viewCheck"] == "no_visible_change" && !local_check)
         {
             return;
         }
@@ -572,7 +617,7 @@ impl Checklist {
                     self.accept(Operation::Type);
                 }
             }
-            Some("type") if verified => self.accept(Operation::Type),
+            Some("type") if verified || local_check => self.accept(Operation::Type),
             Some("press")
                 if self.workflow_key().is_some()
                     && args["key_sequence"].as_str() == self.workflow_key()
@@ -585,7 +630,7 @@ impl Checklist {
             }
             Some("scroll") if changed_target => self.accept(Operation::Scroll),
             Some("drag") if verified || changed_target => self.accept(Operation::Drag),
-            Some("move") if verified => self.accept(Operation::Move),
+            Some("move") if verified || local_check => self.accept(Operation::Move),
             _ => {}
         }
     }
@@ -616,6 +661,23 @@ fn request_hash(words: &str) -> String {
     blake3::hash(words.as_bytes()).to_hex().to_string()
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub(crate) struct LookupBinding {
+    pub(crate) origin: String,
+    request_hash: String,
+    outcome: crate::nexa_mode::LookupOutcome,
+}
+
+impl LookupBinding {
+    pub(crate) fn new(origin: &str, words: &str, outcome: crate::nexa_mode::LookupOutcome) -> Self {
+        Self {
+            origin: origin.into(),
+            request_hash: request_hash(request_body(words).trim()),
+            outcome,
+        }
+    }
+}
+
 /// Read the exact originating user message, never a tool record, the
 /// conversation summary or the five-turn display history. A checkpoint
 /// contains only the binding and progress, never a replayable command.
@@ -634,6 +696,22 @@ pub(crate) fn original_request(
     {
         return Ok(None);
     }
+    let Some(original) = bound_user_request(conn, chat, turn, origin, false)? else {
+        return Ok(None);
+    };
+    Ok(
+        (note.task.request_hash.as_deref() == Some(request_hash(&original).as_str()))
+            .then_some(original),
+    )
+}
+
+fn bound_user_request(
+    conn: &rusqlite::Connection,
+    chat: &str,
+    turn: &str,
+    origin: &str,
+    lookup: bool,
+) -> Result<Option<String>, CoreError> {
     let Some((msg,stored)) = conn.query_row(
         "SELECT m.id,m.content FROM agent_task_runs c
          JOIN messages u ON u.id=c.user_message_id AND u.conversation_id=c.conversation_id
@@ -643,20 +721,78 @@ pub(crate) fn original_request(
          WHERE c.conversation_id=?1 AND c.turn_id=?2 AND m.role='user' AND u.role='user'
          AND m.display_artifact_kind='fastComputerUse' AND u.display_artifact_kind='fastComputerUse'
          AND (p.id=c.id OR (m.sort_order<u.sort_order AND p.finished_at IS NOT NULL))
+         AND (?4=0 OR (p.status='completed' AND c.status='running' AND c.finished_at IS NULL
+              AND unixepoch() - unixepoch(p.finished_at) BETWEEN 0 AND 1800))
          AND p.model IS c.model AND p.provider IS c.provider AND p.privacy_revision=c.privacy_revision
          AND json_extract(m.artifacts_json,'$.computerUseModel','$.computerUseSurface','$.pairedTargetId','$.controlSurface')
           IS json_extract(u.artifacts_json,'$.computerUseModel','$.computerUseSurface','$.pairedTargetId','$.controlSurface')",
-        params![chat,turn,origin],
+        params![chat,turn,origin,lookup],
         |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)),
     ).optional()? else { return Ok(None) };
-    let original = super::load(chat, &msg, "content", stored)?;
-    Ok(
-        (note.task.request_hash.as_deref() == Some(request_hash(&original).as_str()))
-            .then_some(original),
-    )
+    Ok(Some(super::load(chat, &msg, "content", stored)?))
+}
+
+fn previous_control_turn(
+    db: &rusqlite::Connection,
+    chat: &str,
+    turn: &str,
+    lookup: bool,
+) -> Result<Option<String>, CoreError> {
+    Ok(db.query_row(
+        "SELECT p.turn_id FROM agent_task_runs c JOIN messages m ON m.id=c.user_message_id
+         JOIN messages u ON u.id=(SELECT id FROM messages WHERE conversation_id=?1 AND role='user'
+           AND sort_order<m.sort_order ORDER BY sort_order DESC,rowid DESC LIMIT 1)
+         JOIN agent_task_runs p ON p.user_message_id=u.id AND p.conversation_id=c.conversation_id
+         WHERE c.conversation_id=?1 AND c.turn_id=?2 AND m.conversation_id=?1
+         AND m.display_artifact_kind='fastComputerUse' AND u.display_artifact_kind='fastComputerUse'
+         AND p.finished_at IS NOT NULL AND c.model IS p.model AND c.provider IS p.provider
+         AND p.privacy_revision=c.privacy_revision
+         AND (?3=0 OR (p.status='completed' AND p.rowid=(SELECT max(rowid) FROM agent_task_runs
+            WHERE conversation_id=?1 AND rowid<c.rowid)
+            AND NOT EXISTS(SELECT 1 FROM agent_task_runs WHERE conversation_id=?1 AND rowid>c.rowid)
+            AND NOT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND (archived_at IS NOT NULL OR project_id IS NOT NULL))))
+         AND json_extract(m.artifacts_json,'$.computerUseModel','$.computerUseSurface','$.pairedTargetId','$.controlSurface')
+          IS json_extract(u.artifacts_json,'$.computerUseModel','$.computerUseSurface','$.pairedTargetId','$.controlSurface')
+         ORDER BY p.rowid DESC LIMIT 1",
+        params![chat,turn,lookup],|r| r.get(0)).optional()?)
 }
 
 impl Database {
+    /// Recover only the topic of the immediately preceding verified lookup.
+    /// Both its original request and any intervening nudge must belong to
+    /// this actor and privacy scope. Time is measured from the first run,
+    /// so repeated follow-ups cannot indefinitely extend an old objective.
+    pub(crate) fn previous_screen_lookup(
+        &self,
+        chat: &str,
+        turn: &str,
+        followup: crate::nexa_mode::ScreenFollowup,
+    ) -> Result<Option<(String, String)>, CoreError> {
+        if !chat.starts_with("fast-control-") {
+            return Ok(None);
+        }
+        let db = self.conn();
+        let Some(prior) = previous_control_turn(&db, chat, turn, true)? else {
+            return Ok(None);
+        };
+        let Some(binding) = read_note(&db, chat, &prior)?
+            .filter(|n| !n.uncertain && !n.task.paused() && !n.task.pending())
+            .and_then(|n| n.lookup)
+            .filter(|binding| followup.permits(binding.outcome))
+        else {
+            return Ok(None);
+        };
+        let Some(words) = bound_user_request(&db, chat, turn, &binding.origin, true)? else {
+            return Ok(None);
+        };
+        if request_hash(words.trim()) != binding.request_hash
+            || !crate::nexa_mode::screen_goal(&words)
+        {
+            return Ok(None);
+        }
+        Ok(Some((binding.origin, words)))
+    }
+
     pub(crate) fn resume_control_objective(
         &self,
         chat: &str,
@@ -683,19 +819,7 @@ impl Database {
             return Ok(None);
         }
         let db = self.conn();
-        let prior: Option<String> = db.query_row(
-            "SELECT p.turn_id FROM agent_task_runs c JOIN messages m ON m.id=c.user_message_id
-             JOIN messages u ON u.id=(SELECT id FROM messages WHERE conversation_id=?1 AND role='user'
-               AND sort_order<m.sort_order ORDER BY sort_order DESC,rowid DESC LIMIT 1)
-             JOIN agent_task_runs p ON p.user_message_id=u.id AND p.conversation_id=c.conversation_id
-             WHERE c.conversation_id=?1 AND c.turn_id=?2 AND m.conversation_id=?1
-             AND m.display_artifact_kind='fastComputerUse' AND u.display_artifact_kind='fastComputerUse'
-             AND p.finished_at IS NOT NULL AND c.model IS p.model AND c.provider IS p.provider
-             AND p.privacy_revision=c.privacy_revision
-             AND json_extract(m.artifacts_json,'$.computerUseModel','$.computerUseSurface','$.pairedTargetId','$.controlSurface')
-              IS json_extract(u.artifacts_json,'$.computerUseModel','$.computerUseSurface','$.pairedTargetId','$.controlSurface')
-             ORDER BY p.rowid DESC LIMIT 1",
-            params![chat,turn],|r| r.get(0)).optional()?;
+        let prior = previous_control_turn(&db, chat, turn, false)?;
         let Some(prior) = prior else { return Ok(None) };
         let Some(mut note) =
             read_note(&db, chat, &prior)?.filter(|n| n.task.pending() || n.uncertain)
@@ -775,6 +899,9 @@ mod tests {
     fn control_task_natural_navigation_parses_ordered_clauses_and_bounded_lists() {
         for (words, n) in [
             ("先点击列表，然后向下滚动，接着选中五月，最后移到日期", 4),
+            ("先点列表再点五月再向下滚动", 3),
+            ("请帮我点一下搜索再输入杭州再按下 Tab", 3),
+            ("点击搜索然后再输入杭州", 2),
             (
                 "Click History, then scroll down and select May, finally move to the date",
                 4,
@@ -797,6 +924,8 @@ mod tests {
         for text in [
             "click A then click Submit",
             "点击「A；输入B」；点击C",
+            "点击「再点击这里」再点其他标签",
+            "输入「示例再点击按钮」",
             "请勿点击；滚动到最下方",
             "点击列表，然后等我确认，再选择五月",
             "click A and then stop here",
@@ -916,6 +1045,70 @@ mod tests {
             ('r1','t1','fast-control-progress','m1','model','p','running'),
             ('r2','t2','fast-control-progress','m2','model','p','queued');").unwrap();
         (db, chat)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn control_task_screen_lookup_only_recovers_the_immediately_preceding_user_goal() {
+        use crate::nexa_mode::{LookupOutcome, ScreenFollowup};
+        const WORDS: &str = "查看当前页里我的套餐剩余额度";
+        let (db, chat) = control_fixture();
+        db.conn()
+            .execute("UPDATE messages SET content=?1 WHERE id='m1'", [WORDS])
+            .unwrap();
+        db.finish_agent_task_run("r1", "completed", None, None, None)
+            .unwrap();
+        db.conn()
+            .execute_batch("UPDATE agent_task_runs SET status='running' WHERE id='r2';")
+            .unwrap();
+        let mut note = Note {
+            lookup: Some(LookupBinding::new("t1", WORDS, LookupOutcome::Pending)),
+            ..Default::default()
+        };
+        let restore = |kind| db.previous_screen_lookup(chat, "t2", kind).unwrap();
+        assert!(restore(ScreenFollowup::Check).is_none());
+        assert!(!serde_json::to_string(&note).unwrap().contains("套餐"));
+        db.save_control_note(chat, "t1", &note).unwrap();
+        assert_eq!(
+            restore(ScreenFollowup::Check),
+            Some(("t1".into(), WORDS.into()))
+        );
+        assert_eq!(restore(ScreenFollowup::Continue).unwrap().1, WORDS);
+        for change in [
+            "UPDATE agent_task_runs SET status='cancelled' WHERE id='r1'",
+            "UPDATE agent_task_runs SET status='paused' WHERE id='r1'",
+            "UPDATE agent_task_runs SET finished_at=datetime('now','-31 minutes') WHERE id='r1'",
+            "UPDATE agent_task_runs SET provider='other' WHERE id='r2'",
+            "UPDATE agent_task_runs SET model='other' WHERE id='r2'",
+            "UPDATE agent_task_runs SET privacy_revision='other' WHERE id='r2'",
+            "UPDATE messages SET content='查一下另一个账户余额' WHERE id='m1'",
+            "UPDATE messages SET artifacts_json=json_set(artifacts_json,'$.controlSurface','paired') WHERE id='m2'",
+            "UPDATE conversations SET archived_at=datetime('now') WHERE id='fast-control-progress'",
+            "UPDATE messages SET sort_order=4 WHERE id='m2'; INSERT INTO messages(id,conversation_id,role,content,sort_order)
+              VALUES('correction','fast-control-progress','user','取消',3)",
+        ] {
+            db.conn().execute_batch(&format!("SAVEPOINT change_scope; {change};")).unwrap();
+            assert!(restore(ScreenFollowup::Check).is_none(),"{change}");
+            db.conn().execute_batch("ROLLBACK TO change_scope; RELEASE change_scope;").unwrap();
+        }
+        note.uncertain = true;
+        db.save_control_note(chat, "t1", &note).unwrap();
+        assert!(restore(ScreenFollowup::Check).is_none());
+        note.uncertain = false;
+        note.lookup.as_mut().unwrap().outcome = LookupOutcome::Answered;
+        db.save_control_note(chat, "t1", &note).unwrap();
+        assert!(restore(ScreenFollowup::Continue).is_none());
+        assert!(restore(ScreenFollowup::Recheck).is_some());
+        note.lookup.as_mut().unwrap().outcome = LookupOutcome::Login;
+        db.save_control_note(chat, "t1", &note).unwrap();
+        assert!(restore(ScreenFollowup::Check).is_none());
+        assert!(restore(ScreenFollowup::AfterLogin).is_some());
+        assert!(restore(ScreenFollowup::RightTab).is_none());
+        note.lookup.as_mut().unwrap().outcome = LookupOutcome::ChooseTab;
+        db.save_control_note(chat, "t1", &note).unwrap();
+        assert!(restore(ScreenFollowup::Check).is_none());
+        assert!(restore(ScreenFollowup::LeftTab).is_some());
+        assert!(restore(ScreenFollowup::RightTab).is_some());
     }
 
     #[test]
@@ -1141,6 +1334,61 @@ mod tests {
             .unwrap()
             .is_none());
     }
+    #[test]
+    fn control_task_accepts_only_target_bound_cursor_and_editor_checks() {
+        let mut task = Checklist::start("移动到标题；输入杭州；点击列表");
+        let mut data = json!({
+            "frame":12, "sourceFrame":11, "baselineFrame":11, "status":"input_delivered",
+            "sameView":true, "sameReceiver":true, "foregroundChanged":false,
+            "inputEpochMatched":true, "taskCheck":"cursor_at_target",
+            "pointerDispatch":{"action":"move","requestedDelivered":true,"incompleteBatch":false},
+            "evidence":{"delivery":"delivered","uncertain":false,"effectVerified":false,
+                "effectObserved":true,"viewCheck":"no_visible_change"}
+        });
+        let movement = json!({"action":"move","frame":11,"x":80,"y":100});
+        for key in [
+            "/taskCheck",
+            "/frame",
+            "/sourceFrame",
+            "/baselineFrame",
+            "/sameReceiver",
+            "/inputEpochMatched",
+            "/sameView",
+            "/foregroundChanged",
+            "/pointerDispatch/requestedDelivered",
+            "/pointerDispatch/incompleteBatch",
+            "/evidence/effectObserved",
+        ] {
+            let mut bad = data.clone();
+            *bad.pointer_mut(key).unwrap() = Value::Null;
+            task.observe(&movement, &json!({"data":bad}), false);
+            assert_eq!(task.position(), 0, "{key}");
+        }
+        task.observe(&movement, &json!({"data":data}), false);
+        assert_eq!(task.position(), 1);
+        let typing = json!({"action":"type","frame":12,"text":"杭州"});
+        data["frame"] = json!(13);
+        data["sourceFrame"] = json!(12);
+        data["baselineFrame"] = json!(12);
+        data["status"] = json!("field_filled");
+        data["focusChanged"] = json!(false);
+        data["pointerDispatch"] = Value::Null;
+        task.observe(&typing, &json!({"data":data}), false);
+        assert_eq!(
+            task.position(),
+            1,
+            "a cursor receipt cannot confirm a field"
+        );
+        data["taskCheck"] = json!("field_value_matched");
+        data["focusChanged"] = json!(true);
+        task.observe(&typing, &json!({"data":data}), false);
+        assert_eq!(task.position(), 1);
+        data["focusChanged"] = json!(false);
+        task.observe(&typing, &json!({"data":data}), false);
+        assert_eq!(task.position(), 2);
+        assert!(task.can_continue());
+    }
+
     #[test]
     fn control_task_only_progresses_from_matching_verified_receipts() {
         let mut task = Checklist::start("打开日历；点击周视图；滚动到下周");

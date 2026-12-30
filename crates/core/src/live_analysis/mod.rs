@@ -24,6 +24,7 @@ mod meeting;
 pub use media::TransportMetrics;
 pub use meeting::{MeetingResult, MeetingSettings};
 mod native;
+mod openrouter;
 mod preference;
 mod protocol;
 mod qwen_audio_live;
@@ -71,6 +72,7 @@ const LIVE_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum LiveMode {
     Incremental,
     OpenAiRealtime,
+    OpenRouterRealtime,
     GrokVoice,
     StepRealtime,
     GeminiLive,
@@ -347,7 +349,8 @@ impl Session {
                     .is_some_and(|m| m.skill == meeting::Skill::Translate)
                 && state.entries.iter().any(|e| e.role == "user" && e.complete);
         }
-        self.gemini_duplex
+        state.mode == LiveMode::OpenRouterRealtime
+            || self.gemini_duplex
             || (self.audio_only
                 && matches!(
                     state.mode,
@@ -624,10 +627,16 @@ impl LiveSessionManager {
             return Err("Choose the live translation meeting skill for this model".into());
         }
         let gemini_duplex = mode == LiveMode::GeminiLive && gemini_duplex::is_duplex(&model);
+        if mode == LiveMode::OpenRouterRealtime {
+            openrouter::validate_options(&model, &options)?;
+        }
         if gemini_duplex && !options.voice_conversation {
             return Err("Gemini Live Duplex requires a voice conversation".into());
         }
         let audio_only = match mode {
+            LiveMode::OpenRouterRealtime => {
+                NativeLiveProtocol::OpenRouterRealtime.is_voice_only(&model)
+            }
             LiveMode::GeminiLive => translation,
             LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_voice_only(&model),
             LiveMode::GrokVoice | LiveMode::StepRealtime | LiveMode::QwenAudioLive => true,
@@ -686,6 +695,7 @@ impl LiveSessionManager {
             text_input: !options.input_only
                 && options.meeting.is_none()
                 && match mode {
+                    LiveMode::OpenRouterRealtime => openrouter::accepts_text(&model),
                     LiveMode::OpenAiRealtime => !audio_only,
                     LiveMode::GeminiLive => !gemini_duplex && !translation,
                     LiveMode::GrokVoice
@@ -922,6 +932,7 @@ impl LiveSessionManager {
         let mode = {
             let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             let protocol = match state.mode {
+                LiveMode::OpenRouterRealtime => Some(NativeLiveProtocol::OpenRouterRealtime),
                 LiveMode::OpenAiRealtime => Some(NativeLiveProtocol::OpenAiRealtime),
                 LiveMode::QwenRealtime => Some(NativeLiveProtocol::QwenRealtime),
                 LiveMode::GeminiLive => Some(NativeLiveProtocol::GeminiLive),
@@ -932,6 +943,12 @@ impl LiveSessionManager {
             };
             if protocol.is_some_and(|route| !route.supports_frame_input(&state.model)) {
                 return Err("Frame input is not verified for this Live model".into());
+            }
+            if state.mode == LiveMode::OpenRouterRealtime
+                && openrouter::video(&state.model)
+                && mime_type != "image/jpeg"
+            {
+                return Err("OpenRouter video frames must be JPEG".into());
             }
             state.mode
         };
@@ -1095,7 +1112,10 @@ impl LiveSessionManager {
                 && !session.gemini_duplex
                 && !matches!(
                     mode,
-                    LiveMode::OpenAiRealtime | LiveMode::GrokVoice | LiveMode::QwenAudioLive
+                    LiveMode::OpenAiRealtime
+                        | LiveMode::OpenRouterRealtime
+                        | LiveMode::GrokVoice
+                        | LiveMode::QwenAudioLive
                 ))
             || phase.is_terminal()
             || item_id.is_empty()
@@ -1246,6 +1266,9 @@ impl LiveSessionManager {
             }
             if session.gemini_duplex {
                 return Err("Gemini Live Duplex does not accept mid-session text".into());
+            }
+            if snapshot.mode == LiveMode::OpenRouterRealtime && !snapshot.text_input {
+                return Err("This OpenRouter model accepts spoken input only".into());
             }
             snapshot.mode
         };

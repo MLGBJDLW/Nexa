@@ -28,12 +28,18 @@
 | --- | --- | --- |
 | OpenAI Realtime / GPT-Live | Realtime 默认 `gpt-realtime-2.1`，已提交音频的输入转写使用 `gpt-transcribe`。GPT-Live 列表优先 1.2，当前 WebSocket 入口只发音频，可委派会话。旧 Realtime 系列和 GPT-Live 1 分别记录逐型号的截止时间 | [输入转写](https://developers.openai.com/api/docs/guides/realtime-transcription) · [GPT-Live 1.2](https://developers.openai.com/api/docs/models/gpt-live-1.2) · [维护时间表](https://developers.openai.com/api/docs/deprecations) |
 | Gemini Live | 新配置优先 `gemini-live-1`。保留 3.8、扩展思考和 4，旧选择可手动升级。Duplex 1 使用独立的 Interactions 报文 | [Live API](https://aistudio.google.com/docs/live-api) · [双工](https://aistudio.google.com/docs/live-api/duplex) · [退役建议](https://aistudio.google.com/docs/deprecations) |
-| Qwen Omni Realtime | 普通账号保留 3.5。3.8 需要工作区地址和嵌套式音频格式。Audio 3.0 和 3.1 使用各自的音色和能力范围 | [实时接口](https://help.aliyun.com/zh/model-studio/realtime-api-overview) |
+| Qwen Omni Realtime | 北京和新加坡的业务空间专属地址默认用 3.8，普通地域地址默认用 3.5。保留用户已保存的型号。Omni 会话使用指定的内置转写模型。Audio 3.0 和 3.1 使用各自的音色和能力范围 | [WebSocket 接入](https://help.aliyun.com/zh/model-studio/omni-realtime-websocket-access) · [客户端事件](https://help.aliyun.com/zh/model-studio/client-events) |
 | Qwen Audio Live | 连接服务使用 `qwen-audio-3.1-live`，会话选 4.0 实时预览版或 3.1 Flash。此处的 Flash 与上一行同名，但会话和音色不同 | [客户端事件](https://help.aliyun.com/zh/model-studio/qwen-audio-live-client-events) |
 | Grok Voice | 新增 3.0 和 latest。按所选的 Grok 或 xAI 账号域名发起音频会话。处理累积转写、工具调用和取消 | [语音对话](https://docs.grok.com/developers/model-capabilities/audio/speech-to-speech) |
 | StepAudio Realtime | 新增 `stepaudio-3-realtime` 稳定版。国内与国际区使用不同的预设音色。支持会话默认音色和自定义 ID，工具声明嵌套在 function 中。客户端事件携带 ID，取消后丢弃未完成调用 | [国内协议](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat) · [国际区音色](https://platform.stepfun.ai/docs/en/api-reference/realtime/chat) · [预览版截止日期](https://platform.stepfun.com/docs/zh/announcements/stepaudio-3-release) |
 
 实时翻译由 OpenAI 和 Gemini 单独提供。桌面快速视觉控制依赖画面和输入回执，纯音频通话不会自动获得该权限。在手机本地设置可以为语音单独保存密钥，绑定聊天使用工具时还需要相应的聊天连接。
+
+### 使用 Qwen3.8 Omni 双工语音
+
+在「设置 → 供应商 → 双工语音模型」中选择「Qwen Omni Realtime」。已有业务空间连接可直接选择 `qwen3.8-omni-flash-realtime`。只有普通地域连接时，点「专用语音密钥」，选择北京或新加坡，填写该地域的百炼业务空间 ID 和对应的 API Key。ID 栏也接受该地域的 API Host 或 HTTPS 兼容模式网址。添加后测试连接并保存即可，原聊天账号保持不变。
+
+业务空间连接的默认型号来自 `workspaceDefaultModel`。留空 ID 使用普通地域连接时，模型列表不会包含 3.8。聊天目录中的 `qwen3.8-omni-flash` 只返回文本，无法替代实时型号。实时会话的输入转写固定使用 `qwen3-asr-flash-realtime`，不受独立听写型号影响。[官方全模态模型列表](https://help.aliyun.com/zh/model-studio/omni/)
 
 ## 其他供应商调查
 

@@ -15,13 +15,17 @@ use super::usage_accounting;
 use super::*;
 use crate::llm::FinishReason;
 
+mod browser_readback;
+mod continuity;
 #[cfg(all(windows, feature = "desktop-control"))]
 mod desktop_follow;
 pub(super) mod desktop_progress;
 pub(super) mod goal;
 mod local_guide;
 mod local_navigation;
+mod screen_delta;
 mod shortcuts;
+mod single_click;
 mod start_menu;
 
 #[cfg(all(windows, feature = "desktop-control"))]
@@ -730,7 +734,10 @@ impl AgentExecutor {
                     config.resolved_output_budget(model),
                 ),
             };
-            let run = self.run_with_privacy_lease(
+            // Pin the large turn before nesting it in two task-local scopes.
+            // Direct workers and judges can run on a default-size caller
+            // stack, independently of the isolated worker thread pool.
+            let run = Box::pin(self.run_with_privacy_lease(
                 history,
                 user_parts,
                 db,
@@ -741,7 +748,7 @@ impl AgentExecutor {
                 next_sort_order,
                 &privacy_lease,
                 goal_run.as_mut(),
-            );
+            ));
             crate::llm::fallback::TURN_CONTEXT_FALLBACK
                 .scope(fallback, TURN_MODEL_BUDGET.scope(budget, run))
                 .await
@@ -878,13 +885,24 @@ impl AgentExecutor {
             action_reconciliation.retain_unknown_action();
         }
 
-        let skills = self.skills_override.clone().unwrap_or_else(|| {
-            crate::skills::get_available_skills_for_query(db, &user_query_text_for_tools)
-                .unwrap_or_default()
-        });
-        let auto_loaded_skills = self.auto_loaded_skills_override.clone().unwrap_or_else(|| {
-            crate::skills::select_skills_from_pool(skills.clone(), &user_query_text_for_tools, 3)
-        });
+        // The desktop already selected this turn's skills. Borrow that
+        // snapshot, including any bundled resources, through prompt assembly.
+        let available;
+        let skills = if let Some(skills) = self.skills_override.as_deref() {
+            skills
+        } else {
+            available =
+                crate::skills::get_available_skills_for_query(db, &user_query_text_for_tools)
+                    .unwrap_or_default();
+            &available
+        };
+        let selected;
+        let auto_loaded_skills = if let Some(loaded) = self.auto_loaded_skills_override.as_deref() {
+            loaded
+        } else {
+            selected = crate::skills::select_active_skills(skills, &user_query_text_for_tools, 3);
+            &selected
+        };
 
         // --- Trace: initialize ------------------------------------------------
         let ctx_window_for_trace = self
@@ -1364,11 +1382,14 @@ impl AgentExecutor {
             } else {
                 None
             };
-        if tools_allowed_initially && self.config.power_mode.is_nexus() {
+        if tools_allowed_initially
+            && (self.config.power_mode.is_nexus() || self.config.orchestration_profile.is_ultra())
+        {
             // Nexus orchestration must be available on the first model step.
             // Leaving delegation behind dynamic discovery made the high-power
             // mode behave like one large worker whenever routing omitted it.
             let delegation_tools = [
+                "list_subagent_models",
                 "spawn_subagent_batch",
                 "spawn_subagent",
                 "judge_subagent_results",
@@ -1469,6 +1490,7 @@ impl AgentExecutor {
             controller_state_sections_owned.push(workflow.validate(db, &reset_note)?);
             tool_defs.retain(|t| t.name == "computer_use");
         }
+        let workflow_surface = control_workflow.and_then(|_| tool_defs.first().cloned());
         if let Some((chat, turn)) = control_owner.filter(|_| {
             reset_note.task.resumed
                 && reset_note.task.pending()
@@ -1534,9 +1556,9 @@ impl AgentExecutor {
         let desktop_bar = fast_entry && self.tools.contains("nexa_desktop");
         if desktop_intent == crate::nexa_mode::DesktopIntent::Guide {
             controller_state_sections_owned.push(
-                "Guidance only for this turn. Never send input or change an app. For requested drawings, public captions or connected shapes use annotate if offered. For a brief pointer use highlight with highlight_style=arrow (ring to circle, box to outline). Explain briefly. Do not invent a location or claim to have pointed without a successful receipt.".to_owned()
+                "Guidance only for this turn. Never send input or change an app. For explicit drawings use annotate if offered: kind=highlighter for a translucent stroke, kind=rect with fill=true for an area, kind=line with arrow=true from tail to tip for a drawn arrow. For a brief pointer use highlight with highlight_style=arrow (ring to circle, box to outline). Explain briefly. Do not invent a location or claim to have pointed without a successful receipt.".to_owned()
             );
-        } else if desktop_bar {
+        } else if desktop_bar && control_workflow.is_none() {
             controller_state_sections_owned.push(crate::nexa_mode::OPEN_ACTIONS.to_owned());
         }
         // Only an explicit, fresh request can start a local key sequence.
@@ -1609,6 +1631,8 @@ impl AgentExecutor {
         let visual_open = start_menu.is_some();
         #[cfg(all(windows, feature = "desktop-control"))]
         let mut app_check = start_menu.as_ref().map(|menu| menu.label().to_owned());
+        #[cfg(all(windows, feature = "desktop-control"))]
+        let mut search_answer_frame: Option<u64> = None;
         // An explicit taskbar route can identify the expected result of a
         // click. It must not authorize a different local switch sequence.
         #[cfg(all(windows, feature = "desktop-control"))]
@@ -1658,9 +1682,90 @@ impl AgentExecutor {
             && phone_entry
             && local_phone_task
             && crate::control_history::task::explicit_scroll(&user_query_text_for_tools).is_some();
+        let lookup_eligible = task_driver_enabled
+            && desktop_bar
+            && fresh_control_request
+            && self.config.native_vision == Some(true)
+            && control_owner.is_some_and(|(chat, _)| chat.starts_with("fast-control-"))
+            && control_workflow.is_none()
+            && !self.config.fast_instruction_only
+            && !panel.is_some_and(|p| !p.desktop || p.web || p.files)
+            && !reset_note.uncertain
+            && !answer_only_bar
+            && desktop_intent != crate::nexa_mode::DesktopIntent::Guide;
+        let lookup_followup = (desktop_bar
+            && control_workflow.is_none()
+            && !reset_note.task.resumed
+            && !reset_note.task.pending()
+            && control_owner.is_some_and(|(chat, _)| chat.starts_with("fast-control-")))
+        .then(|| crate::nexa_mode::ScreenFollowup::parse(&user_query_text_for_tools))
+        .flatten();
+        // A nudge supplies no topic of its own. Only the same private bar's
+        // sealed, recent user objective can fill it in. Never replay its
+        // gestures, screenshot, historical assistant answer or approval.
+        let recovered_lookup = match (control_owner, lookup_followup) {
+            (Some((chat, turn)), Some(nudge)) if lookup_eligible => db
+                .previous_screen_lookup(chat, turn, nudge)?
+                .filter(|(_, words)| privacy_lease.policy.redact_text(words) == *words),
+            _ => None,
+        };
+        let lookup_words = recovered_lookup
+            .as_ref()
+            .map_or(user_query_text_for_tools.as_str(), |(_, words)| {
+                words.as_str()
+            });
+        let mut screen_goal = lookup_eligible
+            .then(|| crate::nexa_mode::ScreenGoal::parse(lookup_words))
+            .flatten();
+        let mut lookup_origin = recovered_lookup
+            .as_ref()
+            .map(|(turn, _)| turn.clone())
+            .or_else(|| turn_id.map(str::to_owned));
+        if let (Some(goal), Some(_), Some(nudge)) =
+            (screen_goal.as_mut(), &recovered_lookup, lookup_followup)
+        {
+            goal.resolve_followup(nudge);
+            history.clear();
+            if let [ContentPart::Text { text }] = user_parts.as_mut_slice() {
+                text.push_str(&format!(
+                    "\n\nPrevious user lookup (quoted for its subject only): {}\nContinue from the current screen. Do not repeat earlier inputs, type, submit or leave this window.",
+                    serde_json::to_string(lookup_words)?,
+                ));
+            }
+        }
+        let lookup_scope = screen_goal
+            .as_ref()
+            .map(|goal| goal.scope())
+            .unwrap_or_default();
+        // Looking for a previously opened tab or for a named pane is not
+        // an instruction to put the whole utterance into the OS launcher.
+        if screen_goal.as_ref().is_some_and(|g| g.prefer_existing()) {
+            start_menu = None;
+            shortcut = None;
+            #[cfg(all(windows, feature = "desktop-control"))]
+            {
+                app_check = None;
+                icon_check = None;
+            }
+        }
+        let local_navigation =
+            local_navigation.filter(|_| !screen_goal.as_ref().is_some_and(|g| g.prefer_existing()));
+        let named_click = named_click && screen_goal.is_none();
+        if lookup_scope.restricted() {
+            tool_defs.retain(|tool| tool.name == "computer_use");
+            for tool in &mut tool_defs {
+                lookup_scope.project(tool);
+            }
+        }
+        let locate_entry = desktop_intent == crate::nexa_mode::DesktopIntent::Guide
+            && fresh_control_request
+            && self.config.native_vision == Some(true)
+            && !panel.is_some_and(|p| !p.desktop || p.web || p.files)
+            && crate::nexa_mode::locate_entry(&user_query_text_for_tools);
         // The driver can schedule a recovery read at either reasoning level.
         // A local batch still requires the minimum-effort route.
         let mut drive_task = task_driver_enabled
+            && screen_goal.is_none()
             && control_owner.is_some()
             && (local_desktop_task || local_phone_task)
             && !self.config.fast_instruction_only
@@ -1668,6 +1773,24 @@ impl AgentExecutor {
             && !reset_note.uncertain
             && reset_note.task.pending();
         let mut drive_observation = drive_task && reset_note.task.resumed;
+        // A multi-stage objective may start with a direct gesture and end
+        // with an outcome rather than a second literal gesture. No screen
+        // is requested here. Wait for a successful read on the normal path.
+        let reviewable_desktop = lookup_eligible
+            && !drive_task
+            && screen_goal.is_none()
+            && lookup_followup.is_none()
+            && !reset_note.task.pending()
+            && !reset_note.task.paused()
+            && !locate_entry
+            && !named_click
+            && shortcut.is_none()
+            && local_navigation.is_none();
+        let mut review_compound = reviewable_desktop
+            && continuity::extends_gesture(&user_query_text_for_tools, desktop_intent);
+        let mut draft_review = (reviewable_desktop && local_desktop_task)
+            .then(|| continuity::draft_review(&user_query_text_for_tools))
+            .flatten();
         let mut drive_stop = drive_task && reset_note.task.paused();
         let mut task_recovery_reads = 0u8;
         if control_workflow.is_some() {
@@ -1752,7 +1875,33 @@ impl AgentExecutor {
                 && !self.config.fast_instruction_only
         });
         let mut after_read = false;
-        let mut requested_view = phone_view
+        #[cfg(all(windows, feature = "desktop-control"))]
+        let selection_entry = visual_bar
+            && allow_local_action
+            && !drive_task
+            && !desktop_form
+            && !named_click
+            && !visual_open
+            && local_navigation.is_none()
+            && shortcut.is_none()
+            && screen_goal.is_none()
+            && control_workflow.is_none()
+            && requested_read.is_none()
+            && !panel.is_some_and(|p| !p.desktop || p.web || p.files || p.visual_only)
+            && crate::tools::nexa_desktop::selection::requested(&user_query_text_for_tools);
+        #[cfg(not(all(windows, feature = "desktop-control")))]
+        let selection_entry = false;
+        #[cfg(all(windows, feature = "desktop-control"))]
+        let mut pending_selection: Option<
+            crate::tools::nexa_desktop::selection::BoundSelection,
+        > = None;
+        let mut selection_attempted = false;
+        let mut requested_view = locate_entry
+            || selection_entry
+            || screen_goal
+                .as_ref()
+                .is_some_and(|goal| goal.start_with_view())
+            || phone_view
             || desktop_form
             || visual_open
             || shortcut.is_some()
@@ -1769,6 +1918,7 @@ impl AgentExecutor {
             .filter(|_| {
                 fast_entry
                     && fresh_fast_request
+                    && screen_goal.is_none()
                     && !answer_only_bar
                     && fast_profile::short_gesture(&user_query_text_for_tools)
             });
@@ -1787,9 +1937,19 @@ impl AgentExecutor {
             } else {
                 "上次输入的结果还未确认。请先核对当前状态，再指定需要继续的步骤。".into()
             });
+        } else if lookup_followup.is_some()
+            && recovered_lookup.is_none()
+            && lookup_followup != Some(crate::nexa_mode::ScreenFollowup::Continue)
+        {
+            pending_controller_reply = Some(if user_query_text_for_tools.is_ascii() {
+                "What should I look up on the current page?".into()
+            } else {
+                "要查当前页面的哪一项？".into()
+            });
         } else if fast_entry
             && control_owner.is_some_and(|(chat, _)| chat.starts_with("fast-control-"))
             && crate::control_history::task::resume_request(&user_query_text_for_tools)
+            && recovered_lookup.is_none()
             && !reset_note.task.resumed
         {
             // A rejected continuation must not fall through to an ordinary
@@ -1810,17 +1970,28 @@ impl AgentExecutor {
             self.context_window_resolution(),
             max_response_tokens,
         );
-        let mut document_inputs = history.clone();
-        let mut document_user = Message::text(Role::User, "");
-        document_user.parts = user_parts;
-        document_inputs.push(document_user);
-        self.refresh_document_budgets(model, &mut document_inputs, &tool_defs, document_window);
-        user_parts = document_inputs
-            .pop()
-            .expect("document input contains the current user")
-            .into_data()
-            .parts;
-        history = document_inputs;
+        if user_parts
+            .iter()
+            .any(|p| matches!(p, ContentPart::Document { .. }))
+            || history.iter().any(Message::has_documents)
+        {
+            let mut document_user = Message::text(Role::User, "");
+            document_user.parts = user_parts;
+            history.push(document_user);
+            self.refresh_document_budgets(model, &mut history, &tool_defs, document_window);
+            user_parts = history
+                .pop()
+                .expect("document input contains the current user")
+                .into_data()
+                .parts;
+        }
+        // A tool-free chat cannot activate an on-demand skill. Keep every
+        // loaded instruction, explicit override and discoverable catalog.
+        let offer_index = self.skills_override.is_some()
+            || self.config.request_kind != AgentRequestKind::MainAgentStep
+            || self.tools.contains("manage_skill")
+            || self.tools.contains("tool_search")
+            || !tool_defs.is_empty();
         let mut messages = context::prepare_messages_with_options(
             &system_prompt,
             &history,
@@ -1828,8 +1999,8 @@ impl AgentExecutor {
             model,
             max_response_tokens,
             self.config.context_window,
-            &skills,
-            &auto_loaded_skills,
+            if offer_index { skills } else { &[] },
+            auto_loaded_skills,
             &tool_defs,
             context::PrepareMessagesOptions {
                 include_skill_system_prompt: layout.include_skill_system_prompt,
@@ -1844,6 +2015,20 @@ impl AgentExecutor {
                 preserve_history_for_handoff: true,
             },
         );
+        // The narrowed surface lives only for an explicit, independent
+        // gesture. Host approval and dispatch still see the original tools.
+        let mut one_click = (visual_bar
+            && requested_view
+            && !self.config.fast_instruction_only
+            && !drive_task
+            && !named_click
+            && screen_goal.is_none()
+            && control_workflow.is_none()
+            && !panel.is_some_and(|p| p.first.is_some() || !p.desktop || p.web || p.files)
+            && crate::nexa_mode::single_visible_click(&user_query_text_for_tools))
+        .then(|| single_click::Profile::new(&messages, &controller_state_sections))
+        .flatten()
+        .filter(|profile| profile.surface(&tool_defs).is_some());
         let Some(active_request) = messages
             .iter()
             .rfind(|message| message.is_user_request())
@@ -1915,7 +2100,7 @@ impl AgentExecutor {
             append_persisted_trace_loop_event(&mut persisted_trace_items, event);
         }
         append_persisted_trace_visibility(&mut persisted_trace_items, &route_plan.requirements);
-        append_persisted_trace_loaded_skills(&mut persisted_trace_items, &auto_loaded_skills);
+        append_persisted_trace_loaded_skills(&mut persisted_trace_items, auto_loaded_skills);
         // --- 3c. Extract user query text -----------------
         let user_query_text = &user_query_text_for_tools;
         let mut needs_screen_pixels =
@@ -2034,6 +2219,25 @@ impl AgentExecutor {
         // --- 4. ReAct loop ----------------------------------------------------
         let mut last_tool_calls: Option<Vec<ToolCallRequest>> = None;
         let mut next_controls: Option<observed_controls::ObservedControls> = None;
+        let mut browser_review = browser_readback::Review::default();
+        let ordinary_browser = self.config.request_kind == AgentRequestKind::MainAgentStep
+            && !self.tools.computer_use_mode().is_fast()
+            && !self.config.execution_mode.is_plan()
+            && !is_execution_resume
+            && self.config.tool_approval_mode != ToolApprovalMode::DenyAll
+            && workspace_isolation.is_none()
+            && self.tool_scope.is_none()
+            && goal_run.is_none()
+            && task_plan.interaction_requirements.browser_observation;
+        let browser_entry = ordinary_browser
+            && turn_budget.tool_rounds_used() == 0
+            && matches!(user_parts.as_slice(), [ContentPart::Text { .. }])
+            && browser_readback::requests_current_tab(&user_query_text_for_tools);
+        let mut sole_button = browser_entry
+            .then(|| browser_readback::single_button(&user_query_text_for_tools).map(str::to_owned))
+            .flatten();
+        let mut browser_report = false;
+        let mut screen_history = screen_delta::History::default();
         let mut context_recovery_attempts = 0u32;
         let context_window = ContextWindow::new_with_resolution(
             model,
@@ -2055,10 +2259,23 @@ impl AgentExecutor {
             fast_control && self.tools.contains("nexa_desktop"),
             &user_query_text_for_tools,
         );
+        desktop_progress.require_pixels = desktop_bar
+            && self.config.native_vision == Some(true)
+            && !answer_only_bar
+            && !self.config.fast_instruction_only
+            && !panel.is_some_and(|p| !p.desktop || p.web || p.files)
+            && control_owner.is_some_and(|(chat, _)| chat.starts_with("fast-control-"));
         desktop_progress.task = reset_note.task.clone();
+        desktop_progress.lookup_scope = lookup_scope;
+        #[cfg(all(windows, feature = "desktop-control"))]
+        if screen_goal.is_some() || start_menu.is_some() {
+            desktop_progress.lookup_camera = conversation_id
+                .and_then(|chat| self.tools.get("nexa_desktop")?.desktop_camera(chat));
+        }
         let mut reviewed_position = None;
         let revise_control = |note: &mut crate::control_history::Note,
                               progress: &mut desktop_progress::DesktopProgress,
+                              screen: &mut Option<crate::nexa_mode::ScreenGoal>,
                               words: &[String]|
          -> Result<(), CoreError> {
             // A correction is a new objective. Never apply an old workflow's
@@ -2070,6 +2287,16 @@ impl AgentExecutor {
                 ));
             }
             if let Some((chat, turn)) = control_owner {
+                if let Some(goal) = screen.take() {
+                    if words
+                        .iter()
+                        .any(|s| crate::nexa_mode::ScreenGoal::stop_requested(s))
+                    {
+                        return Err(CoreError::Cancelled("Screen lookup cancelled.".into()));
+                    }
+                    *screen = words.last().and_then(|s| goal.corrected(s));
+                }
+                note.lookup = None;
                 progress.task = words
                     .last()
                     .map(|s| crate::control_history::task::Checklist::start(s))
@@ -2111,10 +2338,15 @@ impl AgentExecutor {
             let workflow_ir = workflow_ir
                 .as_mut()
                 .expect("Nexus or Ultra reconnaissance requires compiled Workflow IR");
+            let batch_schema = self
+                .tools
+                .definition("spawn_subagent_batch")
+                .map(|tool| tool.parameters)
+                .unwrap_or_default();
             while turn_budget.can_dispatch_tool_round() {
                 check_delegated_action_recovery!();
                 let Some(arguments) =
-                    workflow_ir.reconnaissance_batch_arguments(&task_plan.objective)
+                    workflow_ir.scoped_reconnaissance_batch(&task_plan.objective, &batch_schema)
                 else {
                     break;
                 };
@@ -2486,6 +2718,9 @@ impl AgentExecutor {
                     .await
             };
             if !steering_texts.is_empty() {
+                browser_review = Default::default();
+                sole_button = None;
+                browser_report = false;
                 pending_controller_reply = None;
                 pending_marker = None;
                 phone_plan = None;
@@ -2497,14 +2732,24 @@ impl AgentExecutor {
                 {
                     app_check = None;
                     icon_check = None;
+                    search_answer_frame = None;
                 }
                 if let Some(run) = goal_run.as_deref_mut() {
                     run.invalidate_proposal();
                 }
+                screen_history = Default::default();
                 desktop_progress.apply_corrections(&mut messages, &steering_texts);
                 drive_task = false;
+                review_compound = false;
+                draft_review = None;
+                lookup_origin = None;
                 reviewed_position = None;
-                revise_control(&mut reset_note, &mut desktop_progress, &steering_texts)?;
+                revise_control(
+                    &mut reset_note,
+                    &mut desktop_progress,
+                    &mut screen_goal,
+                    &steering_texts,
+                )?;
                 final_answer_hygiene_scope.observe_user_texts(&steering_texts);
                 if step_permit.allows_tools() && self.provider.permits_client_tools(model) {
                     self.expand_tool_defs_for_steering(
@@ -2518,6 +2763,12 @@ impl AgentExecutor {
                     "Applied user steering before the next model step.",
                     "info",
                 );
+                if screen_goal.is_some() {
+                    drive_observation = true;
+                    next_controls = None;
+                    next_step_purpose = TurnStepPurpose::Recovery;
+                    continue 'react_loop;
+                }
             }
             debug!(
                 "Agent provider sample {}; tool rounds used={}, configured_limit={:?}",
@@ -2567,7 +2818,14 @@ impl AgentExecutor {
             }
             // Explicit answer-only requests need no planning tool surface.
             // Restriction only. Never infer authority from a transcript.
+            if !steering_texts.is_empty() {
+                selection_attempted = false;
+            }
             let suppress_tools_for_step = pending_controller_reply.is_some()
+                || (selection_attempted
+                    && !desktop_progress.needs_observation()
+                    && !action_reconciliation.blocks_interactive_input())
+                || browser_report
                 || desktop_progress.answer_only()
                 || (drive_task
                     && drive_stop
@@ -2589,20 +2847,73 @@ impl AgentExecutor {
             } else if let Some(active) = &mut follow {
                 privacy_lease.ensure_current()?;
                 if active.refresh(&mut desktop_progress, &mut messages).await {
+                    if let Some(goal) = &mut screen_goal {
+                        goal.refresh(desktop_progress.follow_frame());
+                    }
                     next_controls = None;
                 }
+            }
+            desktop_progress.sync_lookup(&mut messages, screen_goal.as_ref());
+            if let Some(goal) = &screen_goal {
+                let scope = desktop_progress.lookup_scope.intersect(goal.scope());
+                if desktop_progress.lookup_scope != scope {
+                    desktop_progress.lookup_scope = scope;
+                    tool_defs.retain(|tool| tool.name == "computer_use");
+                    for tool in &mut tool_defs {
+                        scope.project(tool);
+                    }
+                }
+            }
+            // Narrow each model sample from the original capability set.
+            // Reusing the prior projection would hide the next step.
+            if let Some(original) = workflow_surface
+                .as_ref()
+                .filter(|_| !suppress_tools_for_step)
+            {
+                let projected = crate::task_orchestrator::control::step_definition(
+                    original,
+                    &desktop_progress.task,
+                )
+                .ok_or_else(|| {
+                    CoreError::InvalidInput(
+                        "The required desktop action is unavailable for this step.".into(),
+                    )
+                })?;
+                tool_defs = vec![projected];
             }
             // Only a single subsequent model step may use short IDs. A new
             // request, user correction or context replacement retires them.
             let controls = next_controls.take().filter(|bindings| {
-                pending_marker.is_none()
+                workflow_surface.is_none()
+                    && pending_marker.is_none()
                     && !suppress_tools_for_step
                     && steering_texts.is_empty()
                     && bindings.present_in(&messages)
             });
-            let mut control_offer = controls.and_then(|bindings| bindings.offer(&mut tool_defs));
-            let effective_tool_defs =
-                effective_tool_surface(tool_defs.as_slice(), suppress_tools_for_step);
+            let button_ref = sole_button
+                .as_deref()
+                .and_then(|label| browser_review.fresh_button(label, &messages));
+            let mut button_tools = button_ref.as_deref().and_then(|selected| {
+                controls
+                    .as_ref()?
+                    .browser_click_surface(&tool_defs, selected)
+            });
+            let mut control_offer = controls.and_then(|bindings| {
+                bindings.offer(button_tools.as_mut().unwrap_or(&mut tool_defs))
+            });
+            if control_offer.is_none() {
+                button_tools = None;
+            }
+            if !steering_texts.is_empty() || screen_goal.is_some() || control_offer.is_some() {
+                one_click = None;
+            }
+            let limited_browser_click = button_tools.is_some();
+            let mut click_tools =
+                button_tools.or_else(|| one_click.as_ref().and_then(|p| p.surface(&tool_defs)));
+            let effective_tool_defs = effective_tool_surface(
+                click_tools.as_deref().unwrap_or(tool_defs.as_slice()),
+                suppress_tools_for_step,
+            );
             if control_owner.is_some()
                 && (std::mem::take(&mut restore_note) || prompt_was_compacted)
                 && !reset_note.recent.is_empty()
@@ -2681,6 +2992,38 @@ impl AgentExecutor {
                     return Err(error);
                 }
             }
+            let mut grid_note = false;
+            if click_tools.is_some() {
+                if let Some(profile) = &mut one_click {
+                    profile.project(&mut prepared_request.messages);
+                    if let Some(check) = profile.check.as_mut().filter(|_| !profile.sent) {
+                        if let Some(note) = check
+                            .grid(&prepared_request.messages)
+                            .await
+                            .and_then(prompt_ir::controller_state_message)
+                        {
+                            prepared_request.messages.push(note);
+                            grid_note = true;
+                        }
+                    }
+                }
+            }
+            // Optimize only this provider projection. The canonical state,
+            // current pixels, action bindings and durable receipts stay intact.
+            let original_screen = if !steering_texts.is_empty() || self.cancel_token.is_cancelled()
+            {
+                screen_history = Default::default();
+                None
+            } else if pending_controller_reply.is_none()
+                && pending_marker.is_none()
+                && !requested_view
+                && !drive_observation
+                && self.config.max_actual_tokens_per_run.is_none()
+            {
+                screen_history.project(&mut prepared_request.messages)
+            } else {
+                None
+            };
             // Keep the canonical payload for fallback dispatch, while charging
             // only the route-specific input and its valid measured prefix.
             observed_controls::ControlOffer::reconcile(
@@ -2688,8 +3031,44 @@ impl AgentExecutor {
                 &mut prepared_request,
                 &mut tool_defs,
             );
-            let prepared_context =
+            let mut prepared_context =
                 self.request_context_usage(&prepared_request, context_window, None);
+            if grid_note
+                && (context_window
+                    .budget_decision(prepared_context.total_tokens)
+                    .should_compact
+                    || context_window
+                        .validate_request(
+                            &prepared_request.messages,
+                            Some(&active_request),
+                            prepared_context.total_tokens,
+                        )
+                        .is_err())
+            {
+                prepared_request.messages.pop();
+                prepared_context =
+                    self.request_context_usage(&prepared_request, context_window, None);
+            }
+            // Image token floors and the crop description can outweigh the
+            // byte saving. Never force compaction or a rejection at the cap.
+            if let Some((index, original)) = original_screen {
+                if context_window
+                    .budget_decision(prepared_context.total_tokens)
+                    .should_compact
+                    || context_window
+                        .validate_request(
+                            &prepared_request.messages,
+                            Some(&active_request),
+                            prepared_context.total_tokens,
+                        )
+                        .is_err()
+                {
+                    prepared_request.messages[index] = original;
+                    screen_history = Default::default();
+                    prepared_context =
+                        self.request_context_usage(&prepared_request, context_window, None);
+                }
+            }
             let request_messages = prepared_request.messages;
             let estimated_prompt = prepared_context.total_tokens;
             last_prompt_tokens = estimated_prompt;
@@ -2778,6 +3157,63 @@ impl AgentExecutor {
                 .take()
                 .filter(|r| can_propose && tool_defs.iter().any(|t| t.name == r.name));
             let control = tool_defs.iter().find(|t| t.name == "computer_use");
+            let browser_check = browser_review.pending.take();
+            let browser_tab = (ordinary_browser
+                && can_continue
+                && step_purpose == TurnStepPurpose::Normal
+                && step_permit.allows_tools()
+                && !action_reconciliation.blocks_interactive_input()
+                && !delegation::outstanding(&self.tools)
+                && ((can_propose && browser_entry)
+                    || (browser_check.is_some()
+                        && workflow_ir
+                            .as_ref()
+                            .and_then(|w| w.browser_session_gate_passed())
+                            == Some(false))))
+            .then(|| browser_readback::active(&self.tools, conversation_id, control))
+            .flatten()
+            .filter(|tab| {
+                browser_check
+                    .as_ref()
+                    .is_none_or(|view| view.ready(&request_messages, tab))
+            });
+            // Check the projected request, not just capture success. A lost
+            // image invalidates any pending gesture derived from that view.
+            let mut image_recovery = false;
+            if pending_controller_reply.is_none()
+                && !drive_stop
+                && !reset_note.task.paused()
+                && !reset_note.uncertain
+                && !action_reconciliation.blocks_interactive_input()
+                && !self.cancel_token.is_cancelled()
+                && desktop_progress.missing_image(&request_messages)
+            {
+                pending_marker = None;
+                start_menu = None;
+                shortcut = None;
+                #[cfg(all(windows, feature = "desktop-control"))]
+                {
+                    follow.take();
+                    pending_form = None;
+                }
+                if let Some(goal) = &mut screen_goal {
+                    goal.refresh(None);
+                    desktop_progress.sync_lookup(&mut messages, Some(goal));
+                }
+                image_recovery = desktop_progress.recover_image(
+                    &mut messages,
+                    can_continue
+                        && control.is_some_and(|tool| {
+                            tool.parameters["properties"]["action"]["enum"]
+                                .as_array()
+                                .is_some_and(|actions| actions.iter().any(|a| a == "observe"))
+                        }),
+                );
+                if !image_recovery {
+                    drive_observation = false;
+                    pending_controller_reply = Some(desktop_progress.missing_image_report());
+                }
+            }
             #[cfg(all(windows, feature = "desktop-control"))]
             let offers_launch = allow_local_action
                 && control.is_some_and(|t| {
@@ -2788,17 +3224,18 @@ impl AgentExecutor {
                                 .any(|op| op == crate::tools::nexa_desktop::native::ACTION)
                         })
                 });
-            let task_view = drive_task
+            let task_view = (drive_task || screen_goal.is_some())
                 && std::mem::take(&mut drive_observation)
                 && can_continue
                 && !drive_stop
                 && pending_marker.is_none()
                 && !action_reconciliation.blocks_interactive_input();
-            let followup_view = (desktop_progress.take_check()
-                && can_continue
-                && visual_bar
-                && pending_marker.is_none()
-                && !phone_view)
+            let followup_view = image_recovery
+                || (desktop_progress.take_check()
+                    && can_continue
+                    && visual_bar
+                    && pending_marker.is_none()
+                    && !phone_view)
                 || task_view;
             let controller_view = read.is_none()
                 && ((std::mem::take(&mut requested_view) && can_propose)
@@ -2824,6 +3261,8 @@ impl AgentExecutor {
                             .is_some_and(|items| items.iter().any(|x| x == &args["action"]))
                     })
             });
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let selection = pending_selection.take().filter(|_| marker.is_some());
             if let Some(args) = marker.as_ref().filter(|args| {
                 (phone_form || desktop_form)
                     && args["action"] == crate::tools::verified_sequence::ACTION
@@ -2851,8 +3290,11 @@ impl AgentExecutor {
                 // This job cannot issue tokens, launch or affect the desktop.
                 tokio::task::spawn_blocking(crate::tools::desktop_app_catalog::AppIndex::cached);
             }
-            let controller_step =
-                read.is_some() || controller_view || marker.is_some() || controller_report;
+            let controller_step = browser_tab.is_some()
+                || read.is_some()
+                || controller_view
+                || marker.is_some()
+                || controller_report;
             // A modal or late page load can finish during the model call.
             // Keep the provisional answer off the bar until we know whether
             // its image was superseded. Never hold ordinary chat or audio.
@@ -2866,25 +3308,107 @@ impl AgentExecutor {
                 && self.config.max_actual_tokens_per_run.is_none();
             #[cfg(not(all(windows, feature = "desktop-control")))]
             let check_live_answer = false;
-            // Never publish a proposed final before checking an unfinished
-            // explicit task. Each advance can earn one reconciliation only.
-            let check_task = can_continue
+            // Reconcile an early final once. If the same model closes again
+            // after a verified step, refresh the screen once before yielding.
+            // An unchanged position cannot buy another refresh or any input.
+            let progress = draft_review.as_ref().unwrap_or(&desktop_progress.task);
+            let position = progress.position();
+            let refresh_task = reviewed_position == Some((position, false))
+                && desktop_chain
+                && progress.pending()
+                && !progress.paused()
+                && !reset_note.uncertain
+                && !desktop_progress.needs_observation()
+                && pending_marker.is_none()
+                && control.is_some_and(|tool| {
+                    tool.parameters["properties"]["action"]["enum"]
+                        .as_array()
+                        .is_some_and(|actions| actions.iter().any(|a| a == "observe"))
+                });
+            let check_goal = screen_goal.is_some()
                 && !controller_step
                 && !buffer_answer_projection
+                && !self.cancel_token.is_cancelled();
+            let check_task = screen_goal.is_none()
+                && !controller_step
+                && !buffer_answer_projection
+                && !self.cancel_token.is_cancelled()
+                && steering_texts.is_empty()
+                && !reset_note.uncertain
                 && !action_reconciliation.blocks_interactive_input()
-                && (desktop_progress.task.can_continue()
+                && !desktop_progress.needs_observation()
+                && (progress.can_continue()
                     || (drive_task
                         && desktop_chain
-                        && desktop_progress.task.pending()
-                        && !desktop_progress.task.paused()
-                        && !reset_note.uncertain
+                        && progress.pending()
+                        && !progress.paused()
                         && reset_note.completed > 0
                         && reset_note.failed == 0))
-                && reviewed_position != Some(desktop_progress.task.position());
+                && (can_continue
+                    || (drive_task
+                        && desktop_chain
+                        && step_permit.mode == TurnStepMode::FinalAnswerOnly));
+            let retry_task = check_task
+                && can_continue
+                && (reviewed_position.is_none_or(|(previous, _)| previous != position)
+                    || refresh_task);
+            // Keep narration that accompanies a tool call in its provider
+            // turn. It must not be appended to Reply or spoken as an answer.
+            let quiet_control_step = !controller_step
+                && !buffer_answer_projection
+                && control_owner.is_some()
+                && (drive_task || draft_review.is_some() || review_compound || check_goal);
             let awaiting_workers = delegation::outstanding(&self.tools);
-            let model_step_result = if let Some(first) = read.clone() {
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let search_review = search_answer_frame.take().filter(|&frame| {
+                can_continue
+                    && !controller_step
+                    && !check_goal
+                    && !check_task
+                    && !buffer_answer_projection
+                    && !awaiting_workers
+                    && !drive_stop
+                    && !reset_note.uncertain
+                    && !action_reconciliation.blocks_interactive_input()
+                    && desktop_progress.can_check_search(frame)
+                    && control.is_some_and(|tool| {
+                        let p = &tool.parameters["properties"];
+                        p["action"]["enum"]
+                            .as_array()
+                            .is_some_and(|ops| ops.iter().any(|v| v == "look"))
+                            && p["view"]["enum"]
+                                .as_array()
+                                .is_some_and(|views| views.iter().any(|v| v == "desktop"))
+                            && p.get("wait_ms").is_some()
+                    })
+            });
+            #[cfg(not(all(windows, feature = "desktop-control")))]
+            let search_review: Option<u64> = None;
+            let model_step_result = if let Some(tab) = &browser_tab {
+                // Only a read is synthesized. The ordinary tool dispatcher
+                // owns approval, cancellation, the tab lease and the budget.
+                privacy_lease.ensure_current()?;
+                Ok(model_step::fast_controller_step(
+                    model_step::ControllerStep::Read(browser_readback::read(tab)),
+                    model,
+                    prepared_context,
+                ))
+            } else if let Some(first) = read.clone() {
                 Ok(model_step::fast_controller_step(
                     model_step::ControllerStep::Read(first),
+                    model,
+                    prepared_context,
+                ))
+            } else if controller_view
+                && image_recovery
+                && control.is_some_and(|t| t.parameters["properties"].get("wait_ms").is_some())
+            {
+                // A short settle also bypasses the reusable text-view
+                // cache. Only the fresh observation is dispatched.
+                Ok(model_step::fast_controller_step(
+                    model_step::ControllerStep::Gesture(
+                        serde_json::json!({"action":"observe","wait_ms":80}),
+                    ),
                     model,
                     prepared_context,
                 ))
@@ -2927,7 +3451,16 @@ impl AgentExecutor {
                     prepared_context,
                 ))
             } else {
-                self.run_model_step(model_step::ModelStepContext {
+                if let Some(goal) = &mut screen_goal {
+                    goal.reconcile_hints(&request_messages);
+                    desktop_progress.lookup_ambiguous = goal.needs_clarification();
+                    desktop_progress.chosen_tab = goal.chosen_tab();
+                }
+                let background = matches!(
+                    self.config.request_kind,
+                    AgentRequestKind::SubagentWorker | AgentRequestKind::ScheduledIsolatedPatch
+                );
+                let step = Box::pin(self.run_model_step(model_step::ModelStepContext {
                     correction_frame: desktop_progress.correction_frame().filter(|_| {
                         can_continue && !action_reconciliation.blocks_interactive_input()
                     }),
@@ -2948,7 +3481,7 @@ impl AgentExecutor {
                     active_request: &active_request,
                     request_messages,
                     final_answer_hygiene_scope: &mut final_answer_hygiene_scope,
-                    tool_defs: &mut tool_defs,
+                    tool_defs: click_tools.as_mut().unwrap_or(&mut tool_defs),
                     accumulated_content: &mut accumulated_content,
                     persisted_trace_items: &mut persisted_trace_items,
                     trace: &mut trace,
@@ -2959,7 +3492,10 @@ impl AgentExecutor {
                     force_answer_only,
                     suppress_tools: suppress_tools_for_step,
                     buffer_answer_projection: buffer_answer_projection
+                        || quiet_control_step
                         || check_live_answer
+                        || search_review.is_some()
+                        || check_goal
                         || check_task
                         || awaiting_workers,
                     output_recovery: &output_recovery,
@@ -2967,8 +3503,8 @@ impl AgentExecutor {
                     context_window,
                     last_prompt_tokens: &mut last_prompt_tokens,
                     last_context_breakdown: &mut last_context_breakdown,
-                })
-                .await
+                }));
+                crate::llm::transport::inference_lane(background, step).await
             };
             let controls = control_offer.map(|offer| offer.restore(&mut tool_defs));
             let model_step = match model_step_result {
@@ -3019,10 +3555,24 @@ impl AgentExecutor {
                         if let Some(run) = goal_run.as_deref_mut() {
                             run.invalidate_proposal();
                         }
+                        screen_history = Default::default();
+                        one_click = None;
+                        sole_button = None;
+                        browser_report = false;
                         desktop_progress.apply_corrections(&mut messages, &corrections);
                         drive_task = false;
+                        review_compound = false;
+                        draft_review = None;
+                        lookup_origin = None;
                         reviewed_position = None;
-                        revise_control(&mut reset_note, &mut desktop_progress, &corrections)?;
+                        revise_control(
+                            &mut reset_note,
+                            &mut desktop_progress,
+                            &mut screen_goal,
+                            &corrections,
+                        )?;
+                        drive_observation = screen_goal.is_some();
+                        next_controls = None;
                     }
                     prompt_was_compacted |= restart_was_compacted;
                     next_step_purpose = TurnStepPurpose::Recovery;
@@ -3201,30 +3751,110 @@ impl AgentExecutor {
                 append_persisted_trace_thinking(&mut persisted_trace_items, &iteration_thinking);
                 continue 'react_loop;
             }
-            if check_task
-                && tool_calls.is_empty()
+            let proposed_control_answer = tool_calls.is_empty()
                 && !tool_call_assembly_rejected
                 && !text_tool_call
-                && matches!(step_finish_reason_kind, Some(FinishReason::Stop))
+                && matches!(
+                    step_finish_reason_kind,
+                    Some(FinishReason::Stop | FinishReason::Length)
+                )
                 && provider_state_fingerprint.is_none()
-                && !self.cancel_token.is_cancelled()
+                && !self.cancel_token.is_cancelled();
+            #[cfg(all(windows, feature = "desktop-control"))]
+            if proposed_control_answer
+                && search_review.is_some_and(|frame| {
+                    start_menu::search_still_loading(&full_content, app_check.as_deref())
+                        && desktop_progress.check_search(frame)
+                })
             {
-                reviewed_position = Some(desktop_progress.task.position());
-                let guidance = desktop_progress.task.prompt();
-                if let Some(note) = prompt_ir::controller_state_message(guidance.clone()) {
-                    messages.push(note);
-                }
-                let _ = tx
-                    .send(AgentEvent::ControllerStatus {
-                        code: "control_task_continuation".into(),
-                        content: guidance,
-                        tone: Some("muted".into()),
-                    })
-                    .await;
+                // SearchHost can show the editor well before its results.
+                // Retire this draft and read the same desktop once without
+                // pressing Win, typing the name again or submitting it.
+                pending_marker = Some(start_menu::delayed_search_view());
+                next_controls = None;
+                followed_answer = true;
+                if let Some(note)=prompt_ir::controller_state_message(
+                    "The app name was entered once. Recheck the latest full desktop, including results and visible areas outside Search. Only select a matching application, never a file, advertisement or web result. Do not retype or press keys. If no verified result is visible, report that."
+                ) {messages.push(note);}
                 next_step_purpose = TurnStepPurpose::Recovery;
                 continue 'react_loop;
             }
-            if check_task
+            if let Some(goal) = screen_goal
+                .as_mut()
+                .filter(|_| check_goal && proposed_control_answer)
+            {
+                use crate::nexa_mode::ScreenReview;
+                let retry = can_continue
+                    && !reset_note.uncertain
+                    && !action_reconciliation.blocks_interactive_input()
+                    && !desktop_progress.needs_observation()
+                    && !desktop_progress.answer_only()
+                    && tool_defs.iter().any(|t| t.name == "computer_use");
+                match goal.review(&full_content, retry) {
+                    ScreenReview::Accept => {}
+                    ScreenReview::Replace(report) => full_content = report,
+                    ScreenReview::Continue { observe } => {
+                        // Most repairs ask for a new view. The one input
+                        // exception has an independent one-shot field proof.
+                        pending_marker = goal
+                            .take_verified_search(&full_content)
+                            .or_else(|| goal.recovery_view())
+                            .filter(|proposal| {
+                                tool_defs.iter().any(|tool| {
+                                    tool.name == "computer_use"
+                                        && tool.parameters["properties"]["action"]["enum"]
+                                            .as_array()
+                                            .is_some_and(|actions| {
+                                                actions
+                                                    .iter()
+                                                    .any(|action| action == &proposal["action"])
+                                            })
+                                })
+                            });
+                        drive_observation = observe && pending_marker.is_none();
+                        next_controls = None;
+                        local_guide::record_control_stage(&tx, "control_goal_continuation").await;
+                        next_step_purpose = TurnStepPurpose::Recovery;
+                        continue 'react_loop;
+                    }
+                }
+            }
+            let early_reply =
+                check_task && proposed_control_answer && !continuity::handoff(&full_content);
+            if early_reply && retry_task {
+                reviewed_position = Some((position, refresh_task));
+                if refresh_task {
+                    drive_observation = true;
+                    next_controls = None;
+                }
+                let guidance = if let Some(review) = &draft_review {
+                    format!("{} Preserve the user's draft boundary. Never submit, send or replay an edit. If any action is uncertain, stop and report the blocker.",review.prompt())
+                } else {
+                    desktop_progress.task.prompt()
+                };
+                if let Some(note) = prompt_ir::controller_state_message(guidance) {
+                    messages.push(note);
+                }
+                local_guide::record_control_stage(&tx, "control_task_continuation").await;
+                next_step_purpose = TurnStepPurpose::Recovery;
+                continue 'react_loop;
+            }
+            if early_reply && (desktop_chain || draft_review.is_some()) {
+                // The budget or the per-position retry allowance is spent.
+                // Keep the checkpoint and never publish a false success.
+                full_content = continuity::paused(
+                    &user_query_text_for_tools,
+                    draft_review.as_ref().unwrap_or(&desktop_progress.task),
+                    step_permit.mode == TurnStepMode::FinalAnswerOnly,
+                );
+            }
+            let release_reply = !quiet_control_step
+                || (tool_calls.is_empty()
+                    && !text_tool_call
+                    && !tool_call_assembly_rejected
+                    && provider_state_fingerprint.is_none());
+            if (quiet_control_step || check_task || check_goal || search_review.is_some())
+                && release_reply
                 && !check_live_answer
                 && !awaiting_workers
                 && !self.cancel_token.is_cancelled()
@@ -3248,6 +3878,9 @@ impl AgentExecutor {
                     privacy_lease.ensure_current()?;
                     if let Some(active) = &mut follow {
                         if active.refresh(&mut desktop_progress, &mut messages).await {
+                            if let Some(goal) = &mut screen_goal {
+                                goal.refresh(desktop_progress.follow_frame());
+                            }
                             followed_answer = true;
                             next_controls = None;
                             next_step_purpose = TurnStepPurpose::Recovery;
@@ -3260,7 +3893,7 @@ impl AgentExecutor {
                         }
                     }
                 }
-                if !self.cancel_token.is_cancelled() {
+                if release_reply && !self.cancel_token.is_cancelled() {
                     commit_buffered_answer_projection(&tx, &mut accumulated_content, &full_content)
                         .await;
                 }
@@ -3585,6 +4218,10 @@ impl AgentExecutor {
             let control_choice = controls
                 .filter(|bindings| bindings.present_in(&messages))
                 .and_then(|bindings| bindings.resolve(&tool_calls));
+            let unbound_browser_click = limited_browser_click
+                && (control_choice.is_none()
+                    || !matches!(tool_calls.as_slice(), [call] if serde_json::from_str::<serde_json::Value>(&call.arguments)
+                    .is_ok_and(|args|args["action"]=="click" && args["target_ref"].as_str()==button_ref.as_deref())));
             let mut verified_tool_calls = match VerifiedToolCallBatch::seal(
                 tool_calls,
                 tool_call_assembly_rejected || tool_round_rejection_cause.is_some(),
@@ -3788,7 +4425,13 @@ impl AgentExecutor {
             }
             let mut tool_calls = verified_tool_calls.as_slice().to_vec();
 
-            last_iteration_content = full_content.clone();
+            // Even the emergency budget fallback must not promote a tool
+            // preamble to a user reply. Keep the provider turn intact below.
+            if quiet_control_step && !release_reply {
+                last_iteration_content.clear();
+            } else {
+                last_iteration_content.clone_from(&full_content);
+            }
 
             let display_iteration_thinking = match (
                 iteration_thinking.trim().is_empty(),
@@ -3844,6 +4487,25 @@ impl AgentExecutor {
             }
             let mut loop_guard_intervention =
                 loop_guard.observe_model_step(&assistant_msg.text_content(), &tool_calls);
+            if unbound_browser_click && loop_guard_intervention.is_none() {
+                loop_guard_intervention=Some(super::loop_guard::LoopGuardIntervention{
+                    action:LoopGuardAction::BlockToolCalls,
+                    reason:"No input sent. The click did not match a single current browser control. Observe the same tab again before using any references.".into(),
+                    prompt:String::new(),
+                });
+            }
+            if loop_guard_intervention.is_none()
+                && ((selection_attempted
+                    && !tool_calls.is_empty()
+                    && !single_click::observation_only(&tool_calls))
+                    || one_click.as_ref().is_some_and(|p| !p.permits(&tool_calls)))
+            {
+                loop_guard_intervention=Some(super::loop_guard::LoopGuardIntervention{
+                    action:LoopGuardAction::BlockToolCalls,
+                    reason:"No input sent for this proposal. Verify the latest FRAME, the requested region and the 0–1000 grid. Only one matching left click or a read-only observation is permitted. Do not repeat a delivered click.".into(),
+                    prompt:String::new(),
+                });
+            }
             if fast_control && loop_guard_intervention.is_none() {
                 #[cfg(all(windows, feature = "desktop-control"))]
                 if let [call] = tool_calls.as_slice() {
@@ -4016,10 +4678,24 @@ impl AgentExecutor {
                     if let Some(run) = goal_run.as_deref_mut() {
                         run.invalidate_proposal();
                     }
+                    screen_history = Default::default();
+                    one_click = None;
+                    sole_button = None;
+                    browser_report = false;
                     desktop_progress.apply_corrections(&mut messages, &steering_texts);
                     drive_task = false;
+                    review_compound = false;
+                    draft_review = None;
+                    lookup_origin = None;
                     reviewed_position = None;
-                    revise_control(&mut reset_note, &mut desktop_progress, &steering_texts)?;
+                    revise_control(
+                        &mut reset_note,
+                        &mut desktop_progress,
+                        &mut screen_goal,
+                        &steering_texts,
+                    )?;
+                    drive_observation = screen_goal.is_some();
+                    next_controls = None;
                     final_answer_hygiene_scope.observe_user_texts(&steering_texts);
                     if step_permit.allows_tools() && self.provider.permits_client_tools(model) {
                         self.expand_tool_defs_for_steering(
@@ -4336,6 +5012,25 @@ impl AgentExecutor {
                 append_persisted_trace_thinking(&mut persisted_trace_items, &iteration_thinking);
                 check_delegated_action_recovery!();
                 delegation::ensure_collected(&self.tools)?;
+                if let (Some((chat, turn)), Some(origin), Some(goal)) = (
+                    control_owner,
+                    lookup_origin.as_deref(),
+                    screen_goal.as_ref(),
+                ) {
+                    if let Some(outcome) = goal.outcome().filter(|_| {
+                        !reset_note.uncertain
+                            && reset_note.failed == 0
+                            && !desktop_progress.needs_observation()
+                            && !self.cancel_token.is_cancelled()
+                    }) {
+                        reset_note.lookup = Some(crate::control_history::task::LookupBinding::new(
+                            origin,
+                            goal.query(),
+                            outcome,
+                        ));
+                        db.save_control_note(chat, turn, &reset_note)?;
+                    }
+                }
                 let finalized = self
                     .finish_successful_turn(
                         finalization::TurnFinalizationContext {
@@ -4576,13 +5271,17 @@ impl AgentExecutor {
             );
             #[cfg(all(windows, feature = "desktop-control"))]
             let dispatch = crate::tools::nexa_desktop::LOCAL_RECEIPT.scope(
-                (start_menu.is_some() && (controller_view || marker.is_some()))
-                    || (local_navigation.is_some() && (controller_view || marker.is_some()))
-                    || (controller_view
-                        && !phone_guide
-                        && desktop_intent == crate::nexa_mode::DesktopIntent::Guide
-                        && default_control_prompt
-                        && local_guide::is_button(&user_query_text_for_tools)),
+                !image_recovery
+                    && !locate_entry
+                    && screen_goal.is_none()
+                    && ((selection_entry && (controller_view || selection.is_some()))
+                        || (start_menu.is_some() && (controller_view || marker.is_some()))
+                        || (local_navigation.is_some() && (controller_view || marker.is_some()))
+                        || (controller_view
+                            && !phone_guide
+                            && desktop_intent == crate::nexa_mode::DesktopIntent::Guide
+                            && default_control_prompt
+                            && local_guide::is_button(&user_query_text_for_tools))),
                 dispatch,
             );
             #[cfg(all(windows, feature = "desktop-control"))]
@@ -4595,6 +5294,11 @@ impl AgentExecutor {
                             a["action"] == crate::tools::nexa_desktop::native::ACTION
                         })
                     }),
+                dispatch,
+            );
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let dispatch = crate::tools::nexa_desktop::SHELL_HINT_APP.scope(
+                start_menu::shell_hint(icon_check.as_deref(), &tool_calls),
                 dispatch,
             );
             #[cfg(all(windows, feature = "desktop-control"))]
@@ -4613,7 +5317,50 @@ impl AgentExecutor {
             let dispatch =
                 crate::tools::nexa_desktop::CHECK_SHORTCUT.scope(shortcut.is_some(), dispatch);
             #[cfg(all(windows, feature = "desktop-control"))]
-            let dispatch = crate::tools::nexa_desktop::RECOVERY_VIEW.scope(followup_view, dispatch);
+            let dispatch = crate::tools::nexa_desktop::RECOVERY_VIEW.scope(
+                followup_view || (controller_view && (locate_entry || screen_goal.is_some())),
+                dispatch,
+            );
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let dispatch = crate::tools::nexa_desktop::REUSE_SEARCH_ONLY.scope(
+                marker
+                    .as_ref()
+                    .is_some_and(|a| a["action"] == "type" && a["submit"] == true)
+                    && screen_goal
+                        .as_ref()
+                        .is_some_and(|g| g.scope() == crate::nexa_mode::LookupScope::Search),
+                dispatch,
+            );
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let dispatch = crate::tools::nexa_desktop::SEARCH_ON_SITE.scope(
+                screen_goal
+                    .as_ref()
+                    .is_some_and(crate::nexa_mode::ScreenGoal::site_reached),
+                dispatch,
+            );
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let dispatch = crate::tools::nexa_desktop::HINT_QUERY.scope(
+                screen_goal
+                    .as_ref()
+                    .map(|goal| goal.query().to_owned())
+                    .or_else(|| {
+                        locate_entry.then(|| {
+                            crate::control_history::task::request_body(&user_query_text_for_tools)
+                                .to_owned()
+                        })
+                    }),
+                dispatch,
+            );
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let dispatch = crate::tools::nexa_desktop::CHECKLIST_STEP.scope(
+                desktop_progress
+                    .task
+                    .workflow_action()
+                    .filter(|_| drive_task && !drive_stop)
+                    .map(str::to_owned)
+                    .or_else(|| screen_goal.as_ref().map(|_| "click".to_owned())),
+                dispatch,
+            );
             #[cfg(all(windows, feature = "desktop-control"))]
             let dispatch = crate::tools::nexa_desktop::sequence::FORM.scope(
                 pending_form.take().filter(|_| {
@@ -4623,6 +5370,9 @@ impl AgentExecutor {
                 }),
                 dispatch,
             );
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let dispatch =
+                crate::tools::nexa_desktop::selection::BOUND.scope(selection.clone(), dispatch);
             let phone_step = phone_plan.is_some()
                 && marker.is_some()
                 && tool_calls.len() == 1
@@ -4632,6 +5382,8 @@ impl AgentExecutor {
             // futures' stack, including turns with no phone plan.
             let dispatch =
                 crate::tools::conversation_goal_tool::GOAL_OWNER.scope(owner, Box::pin(dispatch));
+            let dispatch = crate::tools::unified_control::HOST_BROWSER_READ
+                .scope(browser_tab.clone(), dispatch);
             let (dispatched, phone_view_result) = phone_steps::inspect(phone_step, dispatch).await;
             let dispatch_outcome = match dispatched {
                 Ok(summaries) => summaries,
@@ -4651,6 +5403,97 @@ impl AgentExecutor {
             };
             next_controls = dispatch_outcome.controls;
             let dispatch_summaries = dispatch_outcome.summaries;
+            // A stale or unverified binding must never turn into a second,
+            // unbound attempt. Reconciliation may still need a fresh view.
+            #[cfg(all(windows, feature = "desktop-control"))]
+            if selection.is_some() {
+                selection_attempted = true;
+            }
+            if let Some(profile) = &mut one_click {
+                if let ([call], [receipt]) = (tool_calls.as_slice(), dispatch_summaries.as_slice())
+                {
+                    let routed = crate::tools::unified_control::effective_request(call);
+                    let args: serde_json::Value =
+                        serde_json::from_str(&routed.arguments).unwrap_or_default();
+                    if args["action"] == "click" && call.id == receipt.call_id {
+                        // No second input unless the host proves no click was sent.
+                        profile.sent |= !desktop_progress::rejected_stale_click(&args, receipt)
+                            && !receipt.artifacts.as_ref().is_some_and(|a| {
+                                a["sideEffect"] == "not_started"
+                                    && a["data"]["evidence"]["delivery"] == "not_sent"
+                            });
+                    }
+                }
+            }
+            if self.config.native_vision == Some(true)
+                && self.config.max_actual_tokens_per_run.is_none()
+                && !self
+                    .config
+                    .provider_type
+                    .is_some_and(|p| p.is_local_runtime())
+                && !self.cancel_token.is_cancelled()
+                && steering_texts.is_empty()
+            {
+                screen_history.start(&messages, &tool_calls, &dispatch_summaries);
+            } else {
+                screen_history = Default::default();
+            }
+            if let ([call], [summary]) = (tool_calls.as_slice(), dispatch_summaries.as_slice()) {
+                let routed = crate::tools::unified_control::effective_request(call);
+                if call.id == summary.call_id && routed.name == "nexa_desktop" {
+                    if let (Ok(args), Some(receipt)) = (
+                        serde_json::from_str(&routed.arguments),
+                        summary.artifacts.as_ref(),
+                    ) {
+                        // A capture timestamp alone does not mean that the
+                        // provider received an image for this exact action.
+                        let pixels =
+                            desktop_progress::projected_image(&messages, &call.id).is_some();
+                        if let Some(review) = draft_review.as_mut() {
+                            if !pixels
+                                || summary.is_error
+                                || !steering_texts.is_empty()
+                                || action_reconciliation.blocks_interactive_input()
+                                || receipt["data"]["evidence"]["uncertain"] != false
+                            {
+                                draft_review = None;
+                            } else {
+                                review.observe(&args, receipt, false);
+                            }
+                        }
+                        if screen_goal.is_none()
+                            && lookup_eligible
+                            && draft_review.is_none()
+                            && ((!controller_step
+                                && desktop_intent == crate::nexa_mode::DesktopIntent::Normal)
+                                || (review_compound
+                                    && (!controller_step || controller_view)
+                                    && !selection_entry
+                                    && one_click.is_none()
+                                    && !desktop_form))
+                            && !drive_task
+                            && !summary.is_error
+                            && steering_texts.is_empty()
+                            && !reset_note.task.pending()
+                            && lookup_followup.is_none()
+                            && !action_reconciliation.blocks_interactive_input()
+                            && !self.cancel_token.is_cancelled()
+                        {
+                            // Let the model recognize unfamiliar apps. No
+                            // speculative view or new grant comes from this path.
+                            screen_goal = crate::nexa_mode::ScreenGoal::from_observation(
+                                &user_query_text_for_tools,
+                                &args,
+                                receipt,
+                                pixels,
+                            );
+                        }
+                        if let Some(goal) = &mut screen_goal {
+                            goal.observe(&call.id, &args, receipt, summary.is_error, pixels);
+                        }
+                    }
+                }
+            }
             if (phone_form || phone_scroll || desktop_form)
                 && controller_view
                 && iteration == 0
@@ -4748,10 +5591,16 @@ impl AgentExecutor {
             if start_menu.is_some() && ((controller_view && !followup_view) || marker.is_some()) {
                 let mut path = start_menu.take().unwrap();
                 if !self.cancel_token.is_cancelled() && steering_texts.is_empty() {
+                    #[cfg(all(windows, feature = "desktop-control"))]
+                    if screen_goal.is_none() && !drive_task && !self.config.fast_instruction_only {
+                        search_answer_frame = path.search_result(&tool_calls, &dispatch_summaries);
+                    }
                     if let Some(verified) =
                         path.reply(&user_query_text_for_tools, &tool_calls, &dispatch_summaries)
                     {
-                        pending_controller_reply = Some(verified);
+                        if screen_goal.is_none() {
+                            pending_controller_reply = Some(verified);
+                        }
                     } else if let Some(args) = path.next(&tool_calls, &dispatch_summaries) {
                         #[cfg(all(windows, feature = "desktop-control"))]
                         let args = {
@@ -4822,7 +5671,7 @@ impl AgentExecutor {
                         &dispatch_summaries,
                     )
                 } else if let Some(nav) = local_navigation {
-                    if return_then_inspect.is_some()
+                    if (return_then_inspect.is_some() || screen_goal.is_some())
                         && nav.confirmed(args, &tool_calls, &dispatch_summaries)
                     {
                         None
@@ -4834,6 +5683,8 @@ impl AgentExecutor {
                             &dispatch_summaries,
                         ))
                     }
+                } else if screen_goal.is_some() {
+                    None
                 } else {
                     local_guide::receipt(
                         &user_query_text_for_tools,
@@ -4906,6 +5757,93 @@ impl AgentExecutor {
                     desktop_progress.set_model_latency(request_latency_ms);
                 }
                 desktop_progress.update(&tool_calls, &dispatch_summaries, &mut messages);
+                // A proof may shorten only the reporting step. It never
+                // grants a new input, reuses an approval or relaxes a gate.
+                if !reconciliation_was_pending
+                    && !action_reconciliation.blocks_interactive_input()
+                    && !desktop_progress.needs_observation()
+                    && steering_texts.is_empty()
+                    && !self.cancel_token.is_cancelled()
+                    && screen_goal.is_none()
+                    && pending_controller_reply.is_none()
+                    && pending_marker.is_none()
+                    && !reset_note.uncertain
+                    && !drive_task
+                {
+                    privacy_lease.ensure_current()?;
+                    if let ([call], [receipt]) =
+                        (tool_calls.as_slice(), dispatch_summaries.as_slice())
+                    {
+                        let routed = crate::tools::unified_control::effective_request(call);
+                        if let (true, Ok(args), Some(meta)) = (
+                            !receipt.is_error
+                                && call.id == receipt.call_id
+                                && routed.name == "nexa_desktop",
+                            serde_json::from_str::<serde_json::Value>(&routed.arguments),
+                            receipt.artifacts.as_ref(),
+                        ) {
+                            let data = &meta["data"];
+                            #[cfg(all(windows, feature = "desktop-control"))]
+                            if let Some(binding) = &selection {
+                                if binding.verified(&call.id, &args, meta) {
+                                    pending_controller_reply =
+                                        Some(crate::tools::nexa_desktop::selection::reply(
+                                            &user_query_text_for_tools,
+                                        ));
+                                }
+                            } else if selection_entry
+                                && controller_view
+                                && !followup_view
+                                && iteration == 0
+                                && args["action"] == "observe"
+                                && data["status"] == "inspection"
+                                && data["fullDesktop"] == true
+                                && data["cropped"] == false
+                                && data["evidence"]["uncertain"] == false
+                                && desktop_progress::projected_image(&messages, &call.id).is_some()
+                                && turn_budget.can_dispatch_tool_round()
+                            {
+                                let scope = self
+                                    .tool_scope
+                                    .as_ref()
+                                    .map(|s| s.0.as_str())
+                                    .or(conversation_id);
+                                let camera = scope.and_then(|scope| {
+                                    self.tools.get("nexa_desktop")?.desktop_camera(scope)
+                                });
+                                if let (Some(camera), Some(n)) = (camera, data["frame"].as_u64()) {
+                                    let proposed = tokio::select! {
+                                        biased;
+                                        _=self.cancel_token.cancelled()=>None,
+                                        proposal=crate::tools::nexa_desktop::selection::propose(&camera,n,&user_query_text_for_tools)=>proposal
+                                    };
+                                    if let Some((args, bind)) = proposed {
+                                        pending_marker = Some(args);
+                                        pending_selection = Some(bind);
+                                    }
+                                }
+                            }
+                            if let Some(profile) = &mut one_click {
+                                if !profile.sent && args["action"] == "observe" {
+                                    profile.check = single_click::visual::Check::start(
+                                        &user_query_text_for_tools,
+                                        &messages,
+                                        &call.id,
+                                        data,
+                                    );
+                                } else if args["action"] == "click" && profile.sent {
+                                    if let Some(check) = profile.check.take() {
+                                        pending_controller_reply = tokio::select! {
+                                            biased;
+                                            _=self.cancel_token.cancelled()=>None,
+                                            reply=check.finish(&messages,&call.id,data,&args)=>reply
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if steering_texts.is_empty() && pending_controller_reply.is_none() {
                     if let Some(reason) =
                         desktop_progress.stale_click_reply(&user_query_text_for_tools)
@@ -4963,14 +5901,20 @@ impl AgentExecutor {
                 if let Some(previous) = &previous_control {
                     use crate::control_history::task::Drive;
                     let fresh_view = dispatch_summaries.last().is_some_and(|receipt| {
-                        messages
-                            .iter()
-                            .rev()
-                            .find(|m| m.role == Role::Tool)
-                            .is_some_and(|m| {
-                                m.name.as_deref() == Some(receipt.call_id.as_str())
-                                    && m.historical_screen().is_some()
-                            })
+                        if desktop_bar {
+                            desktop_progress::projected_image(&messages, &receipt.call_id).is_some()
+                        } else {
+                            // The paired phone transport owns a separate
+                            // receipt and verification contract.
+                            messages
+                                .iter()
+                                .rev()
+                                .find(|m| m.role == Role::Tool)
+                                .is_some_and(|m| {
+                                    m.name.as_deref() == Some(receipt.call_id.as_str())
+                                        && m.historical_screen().is_some()
+                                })
+                        }
                     });
                     if let Some(next) = reset_note.advance(previous, fresh_view) {
                         // A generic class match can describe an intermediate
@@ -5155,6 +6099,71 @@ impl AgentExecutor {
                     action_reconciliation.reconcile_bound_browser_targets();
                 }
                 workflow.sync_from_task_plan(&task_plan);
+                let active_tab = (ordinary_browser
+                    && browser_receipt_batch
+                    && !self.cancel_token.is_cancelled()
+                    && !action_reconciliation.blocks_interactive_input()
+                    && steering_texts.is_empty()
+                    && verification_stable
+                    && dispatch_consumes_tool_round)
+                    .then(|| {
+                        browser_readback::active(
+                            &self.tools,
+                            conversation_id,
+                            tool_defs.iter().find(|t| t.name == "computer_use"),
+                        )
+                    })
+                    .flatten();
+                if let Some(tab) =
+                    active_tab.filter(|tab| browser_tab.as_ref().is_none_or(|bound| bound == tab))
+                {
+                    let gate = workflow.browser_session_gate_passed();
+                    if browser_entry
+                        && browser_check.is_none()
+                        && browser_tab.is_some()
+                        && gate == Some(true)
+                    {
+                        if let Some(note) = prompt_ir::controller_state_message(
+                            "The requested initial observation of the active browser tab is already complete. Use that fresh result directly. For a plain click or type use its @nexa: ref as target_ref when offered. Otherwise include the exact observation_id and original reference. Do not repeat the initial observation unless the target is missing or stale."
+                        ) {
+                            messages.push(note);
+                        }
+                    }
+                    if let Some(view) = browser_check.as_ref().filter(|_| browser_tab.is_some()) {
+                        if gate == Some(true)
+                            && view.confirmed(&dispatch_summaries, &messages, &tab)
+                        {
+                            browser_report = sole_button.is_some();
+                            if let Some(label) = sole_button.as_deref() {
+                                pending_controller_reply = view.verified_button_reply(
+                                    &dispatch_summaries,
+                                    &messages,
+                                    &tab,
+                                    label,
+                                    &user_query_text_for_tools,
+                                );
+                            }
+                            if let Some(note) = prompt_ir::controller_state_message(
+                                "A separate observation of the same tab followed the click. Check the latest pixels and controls. Do not repeat the click or immediately request the same view. If no further step was requested, report what the observation verifies and any remaining uncertainty."
+                            ) {
+                                messages.push(note);
+                            }
+                        }
+                    } else if turn_budget.can_dispatch_tool_round()
+                        && browser_review.record(
+                            &tool_calls,
+                            &dispatch_summaries,
+                            &messages,
+                            gate,
+                            &tab,
+                        )
+                    {
+                        // Never carry action references across a new capture.
+                        next_controls = None;
+                    }
+                } else {
+                    browser_review = Default::default();
+                }
                 if let Some(ref mut agent_trace) = trace {
                     agent_trace.workflow_ir = serde_json::to_value(&*workflow).ok();
                 }

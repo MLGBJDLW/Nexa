@@ -325,3 +325,20 @@ test('Runway Hailuo text operations match the publisher schema', () => {
     assert.equal(op.aspectRatios.includes('adaptive'), false);
   }
 });
+
+test('Qianfan Qwen3 embeddings are fixed-dimension opt-ins without default changes', () => {
+  const q = embeddingPresets.find(row => row.id === 'baidu-qianfan');
+  assert.equal(q.baseUrl, 'https://qianfan.baidubce.com/v2');
+  assert.equal(q.apiStyle, 'openai_embeddings');
+  assert.deepEqual(q.models.filter(row => row.recommended).map(row=>row.id), ['embedding-v1']);
+  for(const [id,dim] of [['qwen3-embedding-0.6b',1024],['qwen3-embedding-4b',2560],['qwen3-embedding-8b',4096]]) {
+    const row=q.models.find(m=>m.id===id);
+    assert.deepEqual([row.dimensions,row.supportsDimensionOverride,row.effectiveInputTokens,row.maxBatchSize,row.access,row.recommended], [dim,false,8192,16,'account_enablement',false]);
+  }
+});
+test('SiliconFlow domestic Pro vector route retains its identity and is advised deprecated', () => {
+  const cn=embeddingPresets.find(row=>row.id==='siliconflow-cn');
+  const pro=cn.models.find(row=>row.id==='Pro/BAAI/bge-m3');
+  assert.deepEqual([pro.status,pro.deprecationDate,pro.dimensions,pro.replacementModelId],['deprecated','2027-01-08',1024,undefined]);
+  assert.equal(cn.models.find(row=>row.id==='BAAI/bge-m3').status,'active');
+});

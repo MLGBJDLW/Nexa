@@ -1,6 +1,6 @@
 import { measureCommand, uncertainInput, type CommandTiming } from './fastTiming';
 import { canPreviewLocalAnswer } from './fastReply';
-import { isControlNoise, isControlStop } from './controlSpeech';
+import { isPanelNoise, isPanelStop } from './controlSpeech';
 import { usePointerReply } from './FastPointerReply';
 import { overlayEdit } from './replyAppearance';
 import { useFastVoice, type VoiceCommand } from './useFastVoice';
@@ -11,11 +11,11 @@ import { useTranslation } from '../../i18n';
 import { useFastWorkspace } from './useFastWorkspace';
 import { streamStore } from '../../lib/streamStore';
 import { ComputerUsePanel } from './ComputerUsePanel';
-import { readComputerPreferences, type ComputerPanelAction, type ComputerPanelData } from './panel';
+import { readComputerPreferences, type AnnotationCommand, type ComputerPanelAction, type ComputerPanelData } from './panel';
 import { usePanelDictation } from './usePanelDictation';
 import { usePanelWindow } from './usePanelWindow';
 import { panelErrorKey } from './panel';
-import { displayOverview, operationSource } from './operationSource';
+import { desktopDrawing, displayOverview, operationSource } from './operationSource';
 import { recentGestures } from './GestureTrail';
 
 interface Props {
@@ -118,22 +118,40 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const [queued,setQueued]=useState<VoiceCommand>();
   const [guideVisible,setGuideVisible]=useState(false);
   const lastGuide=useRef('');
+  const refreshCanvas=useCallback(async (action:AnnotationCommand,displayIndex:number)=>{
+    const workspaceId=workspace.activeId;
+    if(!windows || !workspaceId)return;
+    const ticket=++canvasRevision.current;
+    const state=await invoke<NonNullable<ComputerPanelData['annotations']>>('annotation_panel_cmd',{
+      owner,epoch,workspace:workspaceId,displayIndex,action,
+    });
+    if(alive.current && ticket===canvasRevision.current) setCanvas({workspace:workspaceId,state});
+  },[owner,epoch,windows,workspace.activeId]);
   const guide=workspace.toolCalls.slice().reverse().find(
     call=>call.status==='done' && !call.isError && recentGestures([call])[0]==='highlight');
   useLayoutEffect(()=>{
     if(!guide || lastGuide.current===guide.callId || !present.current)return;
     lastGuide.current=guide.callId;
     setGuideVisible(true);
-  },[guide]);
+    if(desktopDrawing(guide)==='annotate')void refreshCanvas('list',0).catch(()=>{});
+  },[guide,refreshCanvas]);
+  useLayoutEffect(()=>{
+    if(!canvas?.state?.displays.length)return;
+    // A pin expires even if the panel stays open and no more calls arrive.
+    const expiry=window.setTimeout(()=>void refreshCanvas('list',0).catch(()=>{}),600_000);
+    return ()=>window.clearTimeout(expiry);
+  },[canvas,refreshCanvas]);
   useLayoutEffect(()=>{
     if(!guideVisible)return;
     const timer=window.setTimeout(()=>setGuideVisible(false),9000);
     return ()=>window.clearTimeout(timer);
   },[guideVisible,guide?.callId]);
-  const dismissGuides=useCallback(()=>{
+  const dismissGuides=useCallback((drawings=false)=>{
     setGuideVisible(false);
-    if(isTauri())void invoke('dismiss_computer_use_guides_cmd',{owner,conversationId:workspace.activeId}).catch(()=>{});
-  },[owner,workspace.activeId]);
+    if(drawings){canvasRevision.current++;setCanvas(undefined);}
+    if(isTauri())void invoke('dismiss_computer_use_guides_cmd',{owner,epoch,conversationId:workspace.activeId,drawings})
+      .catch(()=>{if(drawings && alive.current)setNotice(t('settings.fastDrawingFailed'));});
+  },[owner,epoch,workspace.activeId,t]);
   useLayoutEffect(()=>()=>{
     if(isTauri())void invoke('dismiss_computer_use_guides_cmd',{owner,conversationId:workspace.activeId}).catch(()=>{});
   },[owner,epoch,workspace.activeId]);
@@ -141,13 +159,12 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     if(collapsed || needsReview || workspace.isStreaming || launch.current)return false;
     const edit=overlayEdit(words);
     if(!edit)return false;
-    if(edit.type==='clear')dismissGuides();
+    if(edit.type==='clear' && edit.drawings)dismissGuides(true);
     pointer.customize(edit);
     setNotice('');
     return true;
   }
   const voiceLaunch=useRef<AbortController|null>(null);
-  const lastTicket=useRef('');
   const voiceEnabled = !!agent && !composerDictating && !collapsed && !!realtime;
   const voice = useFastVoice({owner,scope:epoch,choice:realtime,ensureConversation:signal=>ensureConversation(signal,true),reply:pointer.show,
     instructions:preferences.instructions,
@@ -160,10 +177,8 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       setNotice('');
     },
     onInput:command=>{
-      if(command && lastTicket.current===command.ticket)return;
-      if(command)lastTicket.current=command.ticket;
-      // The host has already paused or stopped the previous command.
-      // A launch still crossing IPC needs abort.
+      // A replacement ticket, explicit interrupt or session shutdown is
+      // authoritative. Recognition and preview events never reach here.
       retire();
       if(command)measuring.current=measureCommand(command.timing?'voice':'keyboard',command.timing);
       voiceLaunch.current?.abort();
@@ -230,18 +245,22 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     enabled: !realtime && !micBlocked,
     scope: epoch,
     autoFinish: preferences.autoSend,
+    continuous: handsFree,
+    onAddressedStop: stopByVoice,
     onFinal: (id, text, interrupted, playback) => {
-      const noise = !interrupted && isControlNoise(text);
-      if (noise || (playback && rearmed.current === id && continuation.current === id && !interrupted)) {
+      const noise = !interrupted && isPanelNoise(text);
+      const listeningDuringTask = recordingRun.current !== undefined || rearmed.current === id;
+      if (noise || (playback && listeningDuringTask && continuation.current === id && !interrupted)) {
         // A noise caption or overlapping playback is neither a correction
         // nor a stop. Only an armed session can listen for another phrase.
         automatic.current = null;
-        const listenAgain = continuation.current === id && recordingRun.current === runId && !micBlocked;
+        const listenAgain = continuation.current === id && !micBlocked &&
+          (recordingRun.current === runId || (!runId && !workspace.isStreaming && !holding && !launch.current));
         if (!listenAgain) disarm();
         setTranscript({id,text:'',auto:false,listenAgain});
         return;
       }
-      if (!playback && !interrupted && continuation.current === id && isControlStop(text)) {
+      if (!playback && !interrupted && continuation.current === id && isPanelStop(text)) {
         stopByVoice(id);
         return;
       }
@@ -253,11 +272,6 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     },
     onError: error => { if (error) disarm(); setNotice(error); },
   });
-  useLayoutEffect(() => {
-    if (handsFree && !dictation.playback && dictation.recording && dictation.id && isControlStop(dictation.partial, true)) {
-      stopByVoice(dictation.id);
-    }
-  }, [handsFree, dictation.playback, dictation.recording, dictation.id, dictation.partial]);
   useLayoutEffect(() => {
     onDictationChange(dictation.active || handsFree || voice.active);
     return () => onDictationChange(false);
@@ -296,7 +310,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       last?.status==='done'||last?.isError?'checking':last?.capabilities?.readOnly?'viewing':last?'operating':'accepted'
       :undefined);
   const data: ComputerPanelData = {
-    workflowAvailable, workflow:workspace.workflow, annotationAvailable: windows && !!workspace.activeId,
+    workflowAvailable, workflow:workspace.workflow, annotationAvailable: windows,
     annotations:canvas?.workspace===workspace.activeId ? canvas?.state : undefined,
     progress,canRecall:workspace.canRecall,recovered,
     guideVisible,answered:!!finalAnswer&&!uncertain&&!interrupted&&!failed&&!queued,
@@ -357,11 +371,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     }
     if(action.kind==='annotation'){
       if(action.epoch!==epoch || !windows || !workspace.activeId || workspace.activeId!==action.workspace) return;
-      const ticket=++canvasRevision.current;
-      const state=await invoke<NonNullable<ComputerPanelData['annotations']>>('annotation_panel_cmd',{
-        owner,epoch,workspace:action.workspace,displayIndex:action.displayIndex,action:action.action,
-      });
-      if(alive.current && ticket===canvasRevision.current) setCanvas({workspace:action.workspace,state});
+      await refreshCanvas(action.action,action.displayIndex);
       return;
     }
     if(action.kind==='clear' && action.recoveryId){
@@ -470,7 +480,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       case 'clear':
         pointer.clear();
         setNotice('');
-        dismissGuides();
+        dismissGuides(true);
         break;
       case 'startDictation':
         if (realtime) {

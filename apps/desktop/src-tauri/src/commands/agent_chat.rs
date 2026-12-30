@@ -269,6 +269,7 @@ pub(super) struct DesktopAgentChatLaunchRequest<'a> {
     pub collaboration_mode: Option<String>,
     pub moa_preset: Option<String>,
     pub moa_roles: Option<MoaRoleModels>,
+    pub worker_routes: Option<nexa_core::runtime::WorkerRoutes>,
     pub orchestration_profile: Option<String>,
     pub custom_orchestration: Option<CustomOrchestrationOptions>,
     pub vision_turn_override: Option<VisionTurnOverride>,
@@ -315,6 +316,41 @@ fn apply_computer_use_instructions(prompt: &str, artifacts: &mut Option<serde_js
 }
 
 pub(super) use nexa_core::agent::recent_control_dialogue as recent_panel_dialogue;
+
+struct TurnWorkers {
+    disabled: bool,
+    routes: Option<nexa_core::runtime::WorkerRoutes>,
+}
+
+/// A checkpoint prompt or interaction answer belongs to the same run.
+/// Only the run's original user message can carry a previous opt-out
+/// forward. An ordinary next turn or a retry/edit owns its own instruction.
+fn resolve_turn_workers(
+    db: &Database,
+    conversation_id: &str,
+    resumed_run: Option<&str>,
+    message: &str,
+    routes: Option<nexa_core::runtime::WorkerRoutes>,
+) -> Result<TurnWorkers, String> {
+    let opted_out = |text: &str| nexa_core::intelligence::worker_preference(text) == Some(false);
+    let disabled = if let Some(run_id) = resumed_run {
+        let run = db.get_agent_task_run(run_id).map_err(|e| e.to_string())?;
+        if run.conversation_id != conversation_id {
+            return Err("Task continuation belongs to a different conversation.".into());
+        }
+        let original = db
+            .turn_prompt(conversation_id, &run.user_message_id)
+            .map_err(|e| e.to_string())?;
+        opted_out(&original.content) || opted_out(message)
+    } else {
+        opted_out(message)
+    };
+    let routes = routes.filter(|_| !disabled);
+    if let Some(routes) = &routes {
+        crate::subagent_tool::validate_worker_routes(db, routes).map_err(|e| e.to_string())?;
+    }
+    Ok(TurnWorkers { disabled, routes })
+}
 
 fn launch_model_route<'a>(
     config: &'a DbAgentConfig,
@@ -563,6 +599,7 @@ pub async fn agent_chat_cmd(
         || request.collaboration_mode.is_moa()
         || request.custom_orchestration.is_some()
         || request.moa_roles.is_some()
+        || request.worker_routes.is_some()
         || request.execution_mode.is_plan()
         || request.power_mode.is_nexus()
         || request.orchestration_profile != OrchestrationProfile::Balanced)
@@ -632,6 +669,7 @@ pub async fn agent_chat_cmd(
         collaboration_mode: Some(request.collaboration_mode.as_str().to_string()),
         moa_preset: Some(request.moa_preset.as_str().to_string()),
         moa_roles: request.moa_roles,
+        worker_routes: request.worker_routes,
         orchestration_profile: Some(request.orchestration_profile.as_str().to_string()),
         custom_orchestration: request.custom_orchestration,
         vision_turn_override: request.vision_turn_override,
@@ -658,10 +696,16 @@ pub async fn record_agent_frontend_paint_cmd(
     run_id: String,
     turn_id: String,
     elapsed_ms: u64,
+    answer: Option<bool>,
 ) -> Result<(), String> {
+    let stage = if answer == Some(true) {
+        TurnLaunchStage::FrontendFirstAnswerPaintMs
+    } else {
+        TurnLaunchStage::FrontendFirstPaintMs
+    };
     if !agent_state
         .sessions
-        .claim_frontend_paint_metric(&conversation_id, &run_id, &turn_id)
+        .claim_frontend_paint_metric(&conversation_id, &run_id, &turn_id, stage)
         .await
     {
         return Ok(());
@@ -669,7 +713,7 @@ pub async fn record_agent_frontend_paint_cmd(
     let elapsed_ms = elapsed_ms.min(60 * 60 * 1_000);
     let payload = serde_json::json!({
         "kind": "turnLaunchMetric",
-        "stage": TurnLaunchStage::FrontendFirstPaintMs.as_str(),
+        "stage": stage.as_str(),
         "elapsedMs": elapsed_ms,
         "turnId": turn_id,
     });
@@ -678,7 +722,7 @@ pub async fn record_agent_frontend_paint_cmd(
         .record_agent_task_run_event(
             &run_id,
             "telemetry",
-            TurnLaunchStage::FrontendFirstPaintMs.as_str(),
+            stage.as_str(),
             Some("recorded"),
             Some(&payload),
         )
@@ -718,6 +762,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         collaboration_mode,
         moa_preset,
         moa_roles,
+        worker_routes,
         orchestration_profile,
         custom_orchestration,
         vision_turn_override,
@@ -745,6 +790,15 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     // Validate every launch path before retry can replace a durable tail.
     // An explicit assignment overrides the preset's default roster only.
     validate_moa_selection(collaboration_mode, moa_preset, moa_roles.as_ref())?;
+    if worker_routes.is_some()
+        && (execution_mode.is_plan()
+            || task_orchestrator_run_id.is_some()
+            || user_artifacts
+                .as_ref()
+                .is_some_and(|v| v["computerUseFast"] == true))
+    {
+        return Err("Worker assignments apply only to interactive execution.".into());
+    }
     let orchestration_profile = OrchestrationProfile::from_wire(orchestration_profile.as_deref())?;
     let attachments = normalize_turn_attachments(attachments.unwrap_or_default())?;
     let attachments = (!attachments.is_empty()).then_some(attachments);
@@ -1005,6 +1059,18 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     } else {
         None
     };
+    // Validate only routes this run can actually use, before detaching
+    // a live continuation or replacing a durable tail on retry.
+    let TurnWorkers {
+        disabled: workers_disabled,
+        routes: worker_routes,
+    } = resolve_turn_workers(
+        &state.db,
+        &conversation_id,
+        resumed_run_id.as_deref(),
+        &message,
+        worker_routes,
+    )?;
     let mut resumed_turn = if let Some(resumed_run_id) = resumed_run_id.as_deref() {
         agent_state
             .sessions
@@ -1157,6 +1223,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             "collaborationMode",
             "orchestrationProfile",
             "moaRoles",
+            "workerRoutes",
             "customOrchestration",
         ] {
             map.remove(key);
@@ -1170,6 +1237,17 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         moa_preset,
         orchestration_profile,
     );
+    if let Some(routes) = &worker_routes {
+        let artifacts = persisted_user_artifacts
+            .get_or_insert_with(|| serde_json::json!({ "kind": "messageContextChannels" }));
+        if let Some(map) = artifacts.as_object_mut() {
+            map.insert("workerRoutes".into(), serde_json::json!(routes));
+        } else {
+            return Err(
+                "Cannot preserve the requested worker assignments for this message.".into(),
+            );
+        }
+    }
     if let Some(artifacts) = persisted_user_artifacts
         .as_mut()
         .and_then(serde_json::Value::as_object_mut)
@@ -1557,6 +1635,9 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 });
         })
     });
+    let api_agent =
+        runtime_kind.is_none() && !provider_type_for_config(&db_config).is_local_runtime();
+    let measure_chat_answer = api_agent && !panel_request && task_orchestrator_run_id.is_none();
     let initialize_turn = async move {
         let _paired_control = paired_control;
         let _voice_claim = voice_claim;
@@ -1691,6 +1772,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     let launch = db.external_agent_launch(&db_config.id).map_err(|error| error.to_string())?;
                     Some(crate::agent_runtime::ExternalAgentBinding {
                         profile_id: db_config.id.clone(),
+                        worker_revision: None,
                         launch,
                         reasoning_effort: db_config.reasoning_effort.clone(),
                     })
@@ -1744,73 +1826,90 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             }
             DesktopAgentBackend::Nexa(provider)
             };
-            let preflight = if let DesktopAgentBackend::Nexa(provider) = &backend {
-                tokio::select! {
-                    biased;
-                    _ = cancel_token_clone.cancelled() => return Err("Agent execution cancelled during initialization.".to_string()),
-                    result = provider.model_preflight(&effective_db_config.model, true) => result.map_err(|error| error.to_string())?,
-                }
-            } else { Default::default() };
-            let primary_native_vision_allowed = preflight.native_images.unwrap_or(primary_native_vision_allowed)
-                && fallback_native_vision_allowed;
-            let primary_routes_local = primary_routes_local && !preflight.requires_remote_policy;
-            let has_input_images = attachments.as_ref().is_some_and(|attachments| {
-                attachments
-                    .iter()
-                    .any(|attachment| attachment.media_type.starts_with("image/"))
-            });
-            // Pin policy even when images first arrive from a later tool read.
-            // An invalid optional vision binding must not block a text-only
-            // task, but it must disable the native tool-image fast path.
-            let (vision_resolution, vision_policy_resolved) = match db.resolve_or_pin_task_runtime_capability(
-                    &registry_scope,
-                    "vision",
-                    &task_run_id,
-                ) {
-                Ok(resolution) => (resolution, true),
-                Err(error) if has_input_images => return Err(format!("Vision capability resolution failed for run {task_run_id}: {error}")),
-                Err(error) => {
-                    warn!("Optional tool vision policy unavailable for run {task_run_id}: {error}");
-                    (None, false)
-                }
-            };
-            let history_started = Instant::now();
-            // A standalone FastAnswer cannot use history. Do not load
-            // earlier screen/tool material only to discard it immediately.
-            let mut history = if quick_fact {
-                Vec::new()
-            } else {
-                let history_conversation_id = conv_id.clone();
-                db_executor
-                    .read(move |database| {
-                        if fast_control {
-                            nexa_core::context_maintenance::load_context_handoff_projection(
-                                database, &history_conversation_id, 8192,
-                            )
-                        } else {
-                            nexa_core::context_maintenance::load_context_projection(
-                                database, &history_conversation_id,
-                            )
-                        }
-                    })
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .value.messages
-            };
-            if fast_control && !quick_fact {
-                history=if conv_id.starts_with("fast-control-"){
-                    super::panel_dialogue::merge(&conv_id,history,user_message_sort_order)
-                }else{
-                    recent_panel_dialogue(history,user_message_sort_order)
+            // The committed transcript is read on a WAL worker. Start that
+            // local read while the selected route and workspace are prepared.
+            // No transcript reaches a provider or mutates the session here.
+            let history_read = load_turn_history(
+                &db_executor, &conv_id, &user_message_id, user_message_sort_order, fast_control, quick_fact,
+            );
+            // An explicit screen restriction leaves a voice handoff tool-free.
+            let voice_without_screen = fast_control && _voice_claim.is_some()
+                && (surface["mode"] == "tools" || nexa_core::nexa_mode::hybrid::forbids_screen(&message));
+            let prepare_context = async {
+                let preflight = if let DesktopAgentBackend::Nexa(provider) = &backend {
+                    provider.model_preflight(&effective_db_config.model, true).await.map_err(|error| error.to_string())?
+                } else { Default::default() };
+                let primary_native_vision_allowed = preflight.native_images.unwrap_or(primary_native_vision_allowed)
+                    && fallback_native_vision_allowed;
+                let primary_routes_local = primary_routes_local && !preflight.requires_remote_policy;
+                let has_input_images = attachments.as_ref().is_some_and(|attachments| {
+                    attachments
+                        .iter()
+                        .any(|attachment| attachment.media_type.starts_with("image/"))
+                });
+                // Pin policy even when images first arrive from a later tool read.
+                // An invalid optional vision binding must not block a text-only
+                // task, but it must disable the native tool-image fast path.
+                let (vision_resolution, vision_policy_resolved) = match db.resolve_or_pin_task_runtime_capability(
+                        &registry_scope,
+                        "vision",
+                        &task_run_id,
+                    ) {
+                    Ok(resolution) => (resolution, true),
+                    Err(error) if has_input_images => return Err(format!("Vision capability resolution failed for run {task_run_id}: {error}")),
+                    Err(error) => {
+                        warn!("Optional tool vision policy unavailable for run {task_run_id}: {error}");
+                        (None, false)
+                    }
                 };
-            }
-            let history = history.into_iter()
-                .filter(|entry| {
-                    entry.id != user_message_id && entry.sort_order < user_message_sort_order
-                })
-                .map(|entry| conv_message_to_llm(&entry))
-                .collect::<Vec<_>>();
-            let history = sanitize_tool_call_history(history, Some(&conv_id));
+                let context_started = Instant::now();
+                let scheduled_source_scope = if agent_config_override_is_authoritative && task_orchestrator_run_id_for_task.is_some() {
+                    let run_id = task_orchestrator_run_id_for_task.as_deref()
+                        .ok_or_else(|| "Scheduled source authority is missing its workflow run".to_string())?;
+                    let definition = db.get_workflow_definition_for_run(run_id).map_err(|error| error.to_string())?;
+                    db.validate_workflow_conversation(&definition, &conv_id).map_err(|error| error.to_string())?;
+                    Some(definition.source_scope)
+                } else { None };
+                let desktop_turn_config =
+                    build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+                        request_kind: if (quick_fact && fast_control) || voice_without_screen {
+                            nexa_core::agent::AgentRequestKind::FastAnswer
+                        } else if fast_control {
+                            nexa_core::agent::AgentRequestKind::FastComputerUse { minimum_reasoning }
+                        } else {
+                            nexa_core::agent::AgentRequestKind::MainAgentStep
+                        },
+                        live_limits: preflight.limits,
+                        source_scope_override: scheduled_source_scope.as_deref(),
+                        db: &db_executor.read_handle(),
+                        conversation: &conv,
+                        message: &message,
+                        persona_id: persona_id.as_deref(),
+                        explicit_skill_ids: &requested_skill_ids,
+                        db_config: &effective_db_config,
+                        app_cfg: &app_cfg,
+                        execution_mode,
+                        power_mode,
+                        collaboration_mode,
+                        moa_preset,
+                        orchestration_profile,
+                        custom_orchestration: custom_orchestration.clone(),
+                    }).await;
+                Ok::<_, String>((desktop_turn_config, elapsed_millis(context_started),
+                    primary_native_vision_allowed, primary_routes_local, vision_resolution, vision_policy_resolved))
+            };
+            let ((history, history_ms), (desktop_turn_config, context_ms,
+                primary_native_vision_allowed, primary_routes_local, vision_resolution, vision_policy_resolved))
+                = if api_agent {
+                    prepare_turn_inputs(history_read, prepare_context, &cancel_token_clone).await?
+                } else {
+                    // Keep the original serial route cancellable too.
+                    tokio::select! {
+                        biased;
+                        _ = cancel_token_clone.cancelled() => return Err("Agent execution cancelled during initialization.".into()),
+                        result = async { Ok::<_, String>((history_read.await?, prepare_context.await?)) } => result?,
+                    }
+                };
             record_turn_launch_metric(
                 &db,
                 &handle,
@@ -1819,42 +1918,8 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 Some(&turn_id),
                 &stream_event_seq_for_task,
                 TurnLaunchStage::HistoryLoadMs,
-                elapsed_millis(history_started),
+                history_ms,
             ).await;
-
-            let context_started = Instant::now();
-            let scheduled_source_scope = if agent_config_override_is_authoritative && task_orchestrator_run_id_for_task.is_some() {
-                let run_id = task_orchestrator_run_id_for_task.as_deref()
-                    .ok_or_else(|| "Scheduled source authority is missing its workflow run".to_string())?;
-                let definition = db.get_workflow_definition_for_run(run_id).map_err(|error| error.to_string())?;
-                db.validate_workflow_conversation(&definition, &conv_id).map_err(|error| error.to_string())?;
-                Some(definition.source_scope)
-            } else { None };
-            let desktop_turn_config =
-                build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
-                    request_kind: if quick_fact && fast_control {
-                        nexa_core::agent::AgentRequestKind::FastAnswer
-                    } else if fast_control {
-                        nexa_core::agent::AgentRequestKind::FastComputerUse { minimum_reasoning }
-                    } else {
-                        nexa_core::agent::AgentRequestKind::MainAgentStep
-                    },
-                    live_limits: preflight.limits,
-                    source_scope_override: scheduled_source_scope.as_deref(),
-                    db: &db_executor.read_handle(),
-                    conversation: &conv,
-                    message: &message,
-                    persona_id: persona_id.as_deref(),
-                    explicit_skill_ids: &requested_skill_ids,
-                    db_config: &effective_db_config,
-                    app_cfg: &app_cfg,
-                    execution_mode,
-                    power_mode,
-                    collaboration_mode,
-                    moa_preset,
-                    orchestration_profile,
-                    custom_orchestration: custom_orchestration.clone(),
-                }).await;
             apply_desktop_agent_turn_config_effects(&db, &desktop_turn_config.effects);
             record_turn_launch_metric(
                 &db,
@@ -1864,7 +1929,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 Some(&turn_id),
                 &stream_event_seq_for_task,
                 TurnLaunchStage::ContextBuildMs,
-                elapsed_millis(context_started),
+                context_ms,
             ).await;
             let context_resolution_payload = serde_json::json!({
                 "contextCapacity": desktop_turn_config.context_window_resolution.capacity_tokens,
@@ -1936,9 +2001,30 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             if control_workflow_ticket.is_some() && executor_config.panel_plan.is_none() {
                 return Err("The interactive workflow did not acquire the approved panel.".into());
             }
-            if fast_control && !quick_fact && !limited_gestures && !execution_mode.is_plan() {
+            if fast_control && !quick_fact && !limited_gestures && !voice_without_screen && !execution_mode.is_plan() {
                 executor_config.voice_correction =
                     _voice_claim.as_ref().map(|claim| claim.correction.clone());
+                // Typed requests and voice handoffs use the same actor.
+                // Navigation advice must never add tools or override an
+                // explicit file, web, paired-device or fixed-window scope.
+                if conv_id.starts_with("fast-control-")
+                    && control_workflow_ticket.is_none()
+                    && executor_config.panel_plan.as_ref().is_none_or(|p| p.desktop && !p.web && !p.files)
+                {
+                    if let Some(hint) = nexa_core::nexa_mode::hybrid::account_navigation_hint(&message) {
+                        executor_config.volatile_system_sections.push(hint.into());
+                    }
+                }
+            }
+            if workers_disabled && resumes_existing_run {
+                executor_config.volatile_system_sections.push(
+                    "The user disabled worker delegation for this task. Continue in the parent without delegating.".into()
+                );
+            } else if let Some(routes) = &worker_routes {
+                let jobs = routes.assigned().map(|(job,_)|job).collect::<Vec<_>>().join(", ");
+                executor_config.volatile_system_sections.push(format!(
+                    "Worker assignments for this turn: {jobs}. The host selects the user's saved route by role_id. Use researcher or planner for investigation, critic or verifier for checks, and writer for drafts or code. Omit provider, account, model and reasoning fields for assigned roles. Assignments neither grant extra tools nor require a worker for a trivial step. Tool-free advisor suggestions identify checks for workers and never count as worker evidence."
+                ));
             }
             let tool_vision_policy = vision_resolution.as_ref()
                 .map(|resolution| nexa_core::vision_router::VisionRouterPolicy::from_binding_options(&resolution.snapshot.options))
@@ -1987,6 +2073,9 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     pinned_skill_ids: &pinned_skill_ids,
                     provider_config: provider_config.clone(),
                     executor_config: executor_config.clone(),
+                    worker_routes: worker_routes.clone(),
+                    workers_disabled,
+                    parent_connection_id: effective_db_config.id.clone(),
                     root_allowed_tools: root_allowed_tools.clone(),
                     subagent_allowed_tools: effective_db_config.subagent_allowed_tools.clone(),
                     subagent_allowed_skill_ids: effective_db_config
@@ -2337,10 +2426,76 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             event_outbox: Arc::clone(&stream_event_seq),
             orchestrator_run_id: task_orchestrator_run_id,
             frontend_paint_recorded: AtomicBool::new(false),
+            api_answer_paint_recorded: measure_chat_answer.then(|| AtomicBool::new(false)),
         })
         .await;
 
     Ok(launch)
+}
+
+async fn prepare_turn_inputs<H, C>(
+    history: impl std::future::Future<Output = Result<H, String>>,
+    context: impl std::future::Future<Output = Result<C, String>>,
+    cancellation: &nexa_core::agent::CancellationToken,
+) -> Result<(H, C), String> {
+    // Neither branch may outlive this launch as a detached async task. The
+    // read-only database operation can finish on its worker after cancellation.
+    let cancelled = || "Agent execution cancelled during initialization.".to_string();
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(cancelled()),
+        result = async { tokio::try_join!(history, context) } => {
+            if cancellation.is_cancelled() { Err(cancelled()) } else { result }
+        }
+    }
+}
+
+async fn load_turn_history(
+    executor: &DatabaseExecutor,
+    conversation: &str,
+    current_message: &str,
+    before: i64,
+    fast_control: bool,
+    quick_fact: bool,
+) -> Result<(Vec<Message>, u64), String> {
+    // Standalone FastAnswer must not read prior messages or screenshots.
+    if quick_fact {
+        return Ok((Vec::new(), 0));
+    }
+    let conversation = conversation.to_owned();
+    let current_message = current_message.to_owned();
+    let start = Instant::now();
+    executor
+        .read(move |database| {
+            let mut history = if fast_control {
+                nexa_core::context_maintenance::load_context_handoff_projection(
+                    database,
+                    &conversation,
+                    8192,
+                )?
+            } else {
+                nexa_core::context_maintenance::load_context_projection(database, &conversation)?
+            }
+            .messages;
+            if fast_control {
+                history = if conversation.starts_with("fast-control-") {
+                    super::panel_dialogue::merge(&conversation, history, before)
+                } else {
+                    recent_panel_dialogue(history, before)
+                };
+            }
+            let history = history
+                .into_iter()
+                .filter(|entry| entry.id != current_message && entry.sort_order < before)
+                .map(|entry| conv_message_to_llm(&entry))
+                .collect::<Vec<_>>();
+            let history = sanitize_tool_call_history(history, Some(&conversation));
+            // Do not charge the other branch's time to this independent read.
+            Ok((history, elapsed_millis(start)))
+        })
+        .await
+        .map(|result| result.value)
+        .map_err(|error| error.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2459,6 +2614,220 @@ mod initialization_error_tests {
         SaveWorkflowAutomationInput, WorkflowAutomationApprovalPolicy, WorkflowAutomationTrigger,
     };
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn turn_history_keeps_the_committed_boundary_and_skips_standalone_answers() {
+        let db = Database::open_memory().unwrap();
+        let chat = db
+            .create_conversation(&CreateConversationInput {
+                provider: "open_ai".into(),
+                model: "gpt-test".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        for sort_order in 0..4 {
+            db.add_message(&ConversationMessage {
+                id: format!("m-{sort_order}"),
+                conversation_id: chat.id.clone(),
+                role: Role::User,
+                content: format!("message-{sort_order}"),
+                tool_call_id: None,
+                tool_calls: vec![],
+                artifacts: None,
+                token_count: 4,
+                created_at: String::new(),
+                sort_order,
+                thinking: None,
+                image_attachments: None,
+            })
+            .unwrap();
+        }
+        let executor = nexa_core::db_executor::DatabaseExecutor::new(db, 8).unwrap();
+        let (history, _) = super::load_turn_history(&executor, &chat.id, "m-1", 2, false, false)
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].text_content(), "message-0");
+        let (history, elapsed) =
+            super::load_turn_history(&executor, &chat.id, "m-1", 2, true, true)
+                .await
+                .unwrap();
+        assert!(history.is_empty());
+        assert_eq!(elapsed, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turn_preparation_overlaps_history_and_context_and_honors_cancellation() {
+        use nexa_core::agent::CancellationToken;
+        use tokio::time::{sleep, Duration, Instant};
+
+        let token = CancellationToken::new();
+        let start = Instant::now();
+        let result = super::prepare_turn_inputs(
+            async {
+                sleep(Duration::from_millis(40)).await;
+                Ok(1)
+            },
+            async {
+                sleep(Duration::from_millis(70)).await;
+                Ok(2)
+            },
+            &token,
+        )
+        .await;
+        assert_eq!(result, Ok((1, 2)));
+        assert_eq!(start.elapsed(), Duration::from_millis(70));
+
+        let pending = std::future::pending::<Result<(), String>>;
+        let error = super::prepare_turn_inputs(
+            pending(),
+            async { Err::<(), _>("policy unavailable".into()) },
+            &token,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "policy unavailable");
+        let error = super::prepare_turn_inputs(
+            async { Err::<(), _>("history unavailable".into()) },
+            pending(),
+            &token,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "history unavailable");
+        let error = super::prepare_turn_inputs(
+            async {
+                token.cancel();
+                Ok(())
+            },
+            async { Ok(()) },
+            &token,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("cancelled"));
+        let result = super::prepare_turn_inputs(
+            async {
+                assert!(!token.is_cancelled(), "cancelled read was polled");
+                Ok(())
+            },
+            pending(),
+            &token,
+        )
+        .await;
+        assert!(result.unwrap_err().contains("cancelled"));
+    }
+
+    fn missing_worker() -> nexa_core::runtime::WorkerRoutes {
+        nexa_core::runtime::WorkerRoutes {
+            general: Some(nexa_core::runtime::WorkerRoute {
+                connection_id: "deleted-account".into(),
+                provider: "openai".into(),
+                provider_endpoint_id: None,
+                model: "worker".into(),
+                binding: "0".repeat(64),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn worker_opt_out_skips_stale_routes_only_for_the_requested_turn() {
+        let db = Database::open_memory().unwrap();
+        for text in ["不要使用子智能体，直接回答", "Do not delegate this task"] {
+            let workers =
+                super::resolve_turn_workers(&db, "chat", None, text, Some(missing_worker()))
+                    .unwrap();
+            assert!(workers.disabled && workers.routes.is_none());
+        }
+        for text in [
+            "下一轮正常执行",
+            "Use subagents",
+            "Retry my previous request",
+        ] {
+            assert!(
+                super::resolve_turn_workers(&db, "chat", None, text, Some(missing_worker()))
+                    .is_err()
+            );
+            let ordinary = super::resolve_turn_workers(&db, "chat", None, text, None).unwrap();
+            assert!(!ordinary.disabled && ordinary.routes.is_none());
+        }
+    }
+
+    #[test]
+    fn worker_opt_out_resume_uses_the_original_run_not_the_latest_message() {
+        let db = Database::open_memory().unwrap();
+        let chat = db
+            .create_conversation(&CreateConversationInput {
+                provider: "openai".into(),
+                model: "model".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let create = |id: &str, content: &str| {
+            let message = ConversationMessage {
+                id: id.into(),
+                conversation_id: chat.id.clone(),
+                role: Role::User,
+                content: content.into(),
+                tool_call_id: None,
+                tool_calls: vec![],
+                artifacts: None,
+                token_count: 1,
+                created_at: String::new(),
+                sort_order: 0,
+                thinking: None,
+                image_attachments: None,
+            };
+            db.create_agent_turn_and_run(&message, "fixture", None, None, id)
+                .unwrap()
+        };
+        let original = create("first", "不要委派，直接检查这个项目。");
+        db.finish_agent_task_run(&original.run_id, "completed", None, None, None)
+            .unwrap();
+        let next = create("next", "Use subagents to check the next project.");
+        for answer in ["继续", "选择选项一", "use subagents"] {
+            let workers = super::resolve_turn_workers(
+                &db,
+                &chat.id,
+                Some(&original.run_id),
+                answer,
+                Some(missing_worker()),
+            )
+            .unwrap();
+            assert!(workers.disabled && workers.routes.is_none());
+        }
+        assert!(super::resolve_turn_workers(
+            &db,
+            &chat.id,
+            Some(&next.run_id),
+            "继续",
+            Some(missing_worker())
+        )
+        .is_err());
+        let normal =
+            super::resolve_turn_workers(&db, &chat.id, Some(&next.run_id), "继续", None).unwrap();
+        assert!(!normal.disabled);
+        let disabled = super::resolve_turn_workers(
+            &db,
+            &chat.id,
+            Some(&next.run_id),
+            "no subagents",
+            Some(missing_worker()),
+        )
+        .unwrap();
+        assert!(disabled.disabled && disabled.routes.is_none());
+        assert!(
+            super::resolve_turn_workers(&db, "other", Some(&original.run_id), "继续", None)
+                .is_err()
+        );
+    }
 
     #[test]
     fn panel_dialogue_keeps_the_draft_corrections_and_drops_old_tool_authority() {

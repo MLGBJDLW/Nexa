@@ -260,6 +260,14 @@ Realtime microphone input stays available during playback. WebView microphone
 echo cancellation and noise suppression depend on device support. They
 cannot verify a speaker or exclude all background audio.
 
+The Windows bar can keep listening while the model works. An acoustic
+onset alone is a candidate for transcription. A confirmed stop still
+interrupts the task. A recognized correction can supersede a pending
+proposal. While the host resolves an interruption, it can hold one
+uncommitted provider event and release it only after revalidation.
+Do not rely on speaker identification or on a voice command being heard.
+The Stop control and double Esc remain available.
+
 ### Dictation
 
 Use the microphone button or Ctrl+D (Command+D on Mac) to dictate. The bars
@@ -296,6 +304,11 @@ some applications, precision and resize cursors can still look different.
 
 ## Complete several steps
 
+You can describe the result from an open page or app. For example, ask
+“Switch to the project history tab.” Nexa checks the visible controls and
+the effect of a selection. If it asks about two matching tabs, you can
+reply “the right one.” It locates both again on the current screen.
+
 Give actions in order, for example “Open Calendar then click Week then scroll
 down.” For ordinary tasks, press **Send**. Nexa can work through several
 steps in that request without a separate workflow approval. It uses confirmed
@@ -321,7 +334,10 @@ verification boundary, protected pages and recovery behavior.
 In the native Windows bar, use **Auto** without a project. Describe 2–24
 actions in one foreground window. You can use a numbered list or type
 “click History, then scroll down and select May”. To let Nexa continue if
-the current run ends early, read the scope and choose **Authorize and run**.
+the current run ends early, right-click the bar's avatar and open
+**Task and drawing controls**. With the pet off, right-click the Nexa logo.
+Keyboard users can focus the same control and press Shift+F10.
+Read the scope and choose **Authorize and run**.
 To review the text before authorizing, open **Task and drawing controls**,
 check **Continue this task automatically** and send the draft for review.
 Editing the draft invalidates that confirmation. Approval applies to this

@@ -3,7 +3,11 @@
 use crate::{db::Database, error::CoreError};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
 
 pub mod credentials;
 pub mod launch;
@@ -339,7 +343,140 @@ impl ExternalAgentLaunch {
     }
 }
 
+// Several profiles can share one CLI credential store. A provider's
+// random revision identifies a sign-in boundary, never a credential.
+const LOGIN_PREFIX: &str = "acp_login_revision:";
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct LoginKey {
+    path: Option<PathBuf>,
+    memory: Option<usize>,
+    provider: String,
+}
+
+impl LoginKey {
+    fn new(db: &Database, provider: &str) -> Self {
+        let path = db.db_path().map(Path::to_path_buf);
+        Self {
+            memory: path.is_none().then(|| db.runtime_identity()),
+            path,
+            provider: provider.to_owned(),
+        }
+    }
+}
+
+fn active_logins() -> &'static Mutex<HashSet<LoginKey>> {
+    static ACTIVE: OnceLock<Mutex<HashSet<LoginKey>>> = OnceLock::new();
+    ACTIVE.get_or_init(Default::default)
+}
+
+fn changed_login() -> CoreError {
+    CoreError::Conflict(
+        "The external agent's sign-in changed or is in progress. Check the connection again."
+            .into(),
+    )
+}
+
+/// Lives across the provider RPC or the lifetime of a login PTY. No SQL
+/// transaction is held while the user interacts with the external agent.
+pub struct AcpSignIn {
+    db: Database,
+    key: LoginKey,
+}
+
+impl Drop for AcpSignIn {
+    fn drop(&mut self) {
+        active_logins()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
+impl AcpSignIn {
+    /// Only an acknowledged sign-in or a successfully started external
+    /// login process can retire the old account. Discovery alone cannot.
+    pub fn rotate(&self) -> Result<String, CoreError> {
+        let revision = uuid::Uuid::new_v4().to_string();
+        let conn = self.db.conn();
+        ensure_launch_storage(&conn)?;
+        conn.execute(
+            "INSERT INTO app_config(key,value) VALUES (?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
+            rusqlite::params![format!("{LOGIN_PREFIX}{}", self.key.provider), revision],
+        )?;
+        Ok(revision)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Discovery {
+    // Older releases wrote a bare list. It remains valid only until the
+    // first explicit account change for its provider.
+    Legacy(Vec<String>),
+    Checked {
+        revision: String,
+        models: Vec<String>,
+    },
+}
+
+fn has_launch_storage(connection: &rusqlite::Connection) -> Result<bool, CoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_config')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn login_revision(conn: &rusqlite::Connection, provider: &str) -> Result<String, CoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM app_config WHERE key=?1",
+            [format!("{LOGIN_PREFIX}{provider}")],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
 impl Database {
+    pub fn begin_acp_sign_in(&self, provider: &str) -> Result<AcpSignIn, CoreError> {
+        preset(provider).ok_or_else(|| CoreError::InvalidInput("Unknown ACP provider".into()))?;
+        let key = LoginKey::new(self, provider);
+        if !active_logins()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone())
+        {
+            return Err(changed_login());
+        }
+        Ok(AcpSignIn {
+            db: self.clone(),
+            key,
+        })
+    }
+
+    fn signing_in(&self, provider: &str) -> bool {
+        active_logins()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&LoginKey::new(self, provider))
+    }
+
+    pub fn acp_login_revision(&self, provider: &str) -> Result<String, CoreError> {
+        let conn = self.conn();
+        let revision = if has_launch_storage(&conn)? {
+            login_revision(&conn, provider)?
+        } else {
+            String::new()
+        };
+        if self.signing_in(provider) {
+            return Err(changed_login());
+        }
+        Ok(revision)
+    }
+
     /// Bind discovery to the exact saved executable, account environment and
     /// adapter version. No credential values are stored in the discovery key.
     fn acp_discovery_key(
@@ -366,19 +503,43 @@ impl Database {
         models: &[String],
         checked_adapter: &str,
     ) -> Result<(), CoreError> {
+        let revision = self.acp_login_revision(provider)?;
+        self.record_acp_discovery_at(provider, launch, models, checked_adapter, &revision)
+    }
+
+    /// Compare the identity captured *before* the probe and publish under
+    /// the same write transaction. A late result cannot update a new login.
+    pub fn record_acp_discovery_at(
+        &self,
+        provider: &str,
+        launch: &ExternalAgentLaunch,
+        models: &[String],
+        checked_adapter: &str,
+        checked_revision: &str,
+    ) -> Result<(), CoreError> {
         let key = Self::acp_discovery_key(provider, launch, Some(checked_adapter))?;
-        let conn = self.conn();
+        let mut db = self.conn();
+        let conn = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure_launch_storage(&conn)?;
+        let revision = login_revision(&conn, provider)?;
+        if self.signing_in(provider) || checked_revision != revision {
+            return Err(changed_login());
+        }
         if models.is_empty() {
             conn.execute("DELETE FROM app_config WHERE key=?1", [key])?;
-            return Ok(());
-        }
-        conn.execute(
-            "INSERT INTO app_config(key,value) VALUES (?1,?2)
+        } else {
+            let record = Discovery::Checked {
+                revision,
+                models: models.to_vec(),
+            };
+            conn.execute(
+                "INSERT INTO app_config(key,value) VALUES (?1,?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
              WHERE app_config.value <> excluded.value",
-            rusqlite::params![key, serde_json::to_string(models)?],
-        )?;
+                rusqlite::params![key, serde_json::to_string(&record)?],
+            )?;
+        }
+        conn.commit()?;
         Ok(())
     }
 
@@ -389,43 +550,68 @@ impl Database {
     ) -> Result<Option<Vec<String>>, CoreError> {
         let key = Self::acp_discovery_key(provider, launch, None)?;
         let conn = self.conn();
-        if !conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_config')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )? {
+        if !has_launch_storage(&conn)? || self.signing_in(provider) {
             return Ok(None);
         }
-        let value: Option<String> = conn
-            .query_row("SELECT value FROM app_config WHERE key=?1", [key], |r| {
-                r.get(0)
-            })
+        let value: Option<(String, String)> = conn
+            .query_row(
+                "SELECT value, COALESCE((SELECT value FROM app_config WHERE key=?2),'')
+                FROM app_config WHERE key=?1",
+                [key, format!("{LOGIN_PREFIX}{provider}")],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
-        value
-            .map(|v| serde_json::from_str(&v).map_err(CoreError::from))
-            .transpose()
+        let Some((json, current)) = value else {
+            return Ok(None);
+        };
+        Ok(match serde_json::from_str::<Discovery>(&json)? {
+            Discovery::Legacy(models) if current.is_empty() => Some(models),
+            Discovery::Checked { revision, models } if revision == current => Some(models),
+            _ => None,
+        }
+        .filter(|models| !models.is_empty()))
     }
 
     pub fn external_agent_launch(
         &self,
         agent_config_id: &str,
     ) -> Result<ExternalAgentLaunch, CoreError> {
+        self.external_agent_launch_snapshot(agent_config_id)
+            .map(|(launch, _)| launch)
+    }
+
+    /// Read a launch and its revision atomically. The revision is derived
+    /// from the protected storage record, never from individual secrets.
+    /// Saving a replacement profile retires old worker bindings even when
+    /// it advertises exactly the same agent and model IDs.
+    pub fn external_agent_launch_snapshot(
+        &self,
+        agent_config_id: &str,
+    ) -> Result<(ExternalAgentLaunch, String), CoreError> {
         let connection = self.conn();
-        let exists: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_config')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Ok(ExternalAgentLaunch::default());
+        if !has_launch_storage(&connection)? {
+            return Ok((ExternalAgentLaunch::default(), String::new()));
         }
-        let json: Option<String> = connection
-            .query_row(
-                "SELECT value FROM app_config WHERE key = ?1",
-                [format!("external_agent_profile:{agent_config_id}")],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let (json, login): (Option<String>, Option<String>) = connection.query_row(
+            "SELECT (SELECT value FROM app_config WHERE key=?1),
+                    (SELECT v.value FROM agent_configs a JOIN app_config v ON v.key=?2||a.provider
+                     WHERE a.id=?3)",
+            rusqlite::params![
+                format!("external_agent_profile:{agent_config_id}"),
+                LOGIN_PREFIX,
+                agent_config_id
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut revision = json
+            .as_ref()
+            .map(|raw| blake3::hash(raw.as_bytes()).to_hex().to_string())
+            .unwrap_or_default();
+        if let Some(login) = login {
+            revision = blake3::hash(&serde_json::to_vec(&(&revision, login))?)
+                .to_hex()
+                .to_string();
+        }
         let launch: ExternalAgentLaunch = json
             .map(|json| {
                 let decoded = crate::crypto::decrypt_api_key(&json)?;
@@ -433,7 +619,7 @@ impl Database {
             })
             .transpose()?
             .unwrap_or_default();
-        Ok(launch)
+        Ok((launch, revision))
     }
 }
 
@@ -453,6 +639,123 @@ pub(crate) fn ensure_launch_storage(connection: &rusqlite::Connection) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_login_revision_retires_shared_profiles_and_stale_probes_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nexa.db");
+        let db = Database::new(&path).unwrap();
+        let peer = Database::new(&path).unwrap();
+        let input = serde_json::from_value(serde_json::json!({
+            "name":"A","provider":"hermes","model":"p:a","apiKey":"","isDefault":false
+        }))
+        .unwrap();
+        let profile = db
+            .save_external_agent_profile(&input, &ExternalAgentLaunch::default())
+            .unwrap();
+        let (launch, original_stamp) = db.external_agent_launch_snapshot(&profile.id).unwrap();
+        let second = ExternalAgentLaunch {
+            authentication_method: Some("another-method".into()),
+            ..launch.clone()
+        };
+        let adapter = registry::launch_identity(&preset("hermes").unwrap());
+        let other = registry::launch_identity(&preset("custom_acp").unwrap());
+        db.record_acp_discovery("custom_acp", &launch, &["other".into()], &other)
+            .unwrap();
+        let old = db.acp_login_revision("hermes").unwrap();
+        db.record_acp_discovery_at("hermes", &launch, &["p:a".into()], &adapter, &old)
+            .unwrap();
+        let legacy_key = Database::acp_discovery_key("hermes", &second, None).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO app_config(key,value) VALUES (?1,?2)",
+                rusqlite::params![legacy_key, r#"["legacy"]"#],
+            )
+            .unwrap();
+        assert_eq!(
+            peer.verified_acp_models("hermes", &second)
+                .unwrap()
+                .unwrap(),
+            ["legacy"]
+        );
+        {
+            let _cancelled = db.begin_acp_sign_in("hermes").unwrap();
+            assert!(peer.begin_acp_sign_in("hermes").is_err());
+            assert!(peer.acp_login_revision("hermes").is_err());
+            assert!(peer
+                .verified_acp_models("hermes", &launch)
+                .unwrap()
+                .is_none());
+            assert!(peer
+                .record_acp_discovery_at("hermes", &launch, &[], &adapter, &old)
+                .is_err());
+            assert_eq!(peer.external_agent_launch(&profile.id).unwrap(), launch);
+            assert_eq!(
+                peer.verified_acp_models("custom_acp", &launch)
+                    .unwrap()
+                    .unwrap(),
+                ["other"]
+            );
+        }
+        assert_eq!(db.acp_login_revision("hermes").unwrap(), old);
+        assert_eq!(
+            db.verified_acp_models("hermes", &launch).unwrap().unwrap(),
+            ["p:a"]
+        );
+        let login = db.begin_acp_sign_in("hermes").unwrap();
+        let new = login.rotate().unwrap();
+        assert!(uuid::Uuid::parse_str(&new).is_ok());
+        drop(login);
+        assert_ne!(new, old);
+        assert!(peer
+            .verified_acp_models("hermes", &launch)
+            .unwrap()
+            .is_none());
+        assert!(peer
+            .verified_acp_models("hermes", &second)
+            .unwrap()
+            .is_none());
+        let (unchanged, new_stamp) = peer.external_agent_launch_snapshot(&profile.id).unwrap();
+        assert_eq!(unchanged, launch);
+        assert_ne!(original_stamp, new_stamp);
+        peer.record_acp_discovery_at("hermes", &launch, &["p:a".into()], &adapter, &new)
+            .unwrap();
+        // Both stale success and stale auth challenges are rejected.
+        for rows in [vec!["stale".to_owned()], vec![]] {
+            assert!(db
+                .record_acp_discovery_at("hermes", &launch, &rows, &adapter, &old)
+                .is_err());
+        }
+        drop(peer);
+        drop(db);
+        let reopened = Database::new(&path).unwrap();
+        assert_eq!(reopened.acp_login_revision("hermes").unwrap(), new);
+        assert_eq!(
+            reopened
+                .external_agent_launch_snapshot(&profile.id)
+                .unwrap()
+                .1,
+            new_stamp
+        );
+        assert_eq!(
+            reopened
+                .verified_acp_models("hermes", &launch)
+                .unwrap()
+                .unwrap(),
+            ["p:a"]
+        );
+        assert!(reopened
+            .verified_acp_models("hermes", &second)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            reopened
+                .verified_acp_models("custom_acp", &launch)
+                .unwrap()
+                .unwrap(),
+            ["other"]
+        );
+    }
 
     #[test]
     fn custom_launch_keeps_literal_arguments_and_encrypts_the_entire_profile() {

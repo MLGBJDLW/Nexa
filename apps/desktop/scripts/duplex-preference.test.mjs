@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { legacyDuplexPreference, resolveDuplexPreference, sessionDelegationHandler } from '../src/features/live/duplexPreference.ts';
+import { defaultDuplexSelection, legacyDuplexPreference, resolveDuplexPreference, sessionDelegationHandler,
+  supportsLiveFrames, supportsLiveText, supportsLiveTools, supportsOpenRouterControl } from '../src/features/live/duplexPreference.ts';
 
 const openai = {
   id: 'openai', model: 'text', nativeProtocols: ['openAiRealtime'],
@@ -57,7 +58,44 @@ test('saved voices follow the advertised account and model across local and pair
 });
 
 import catalog from '../../../shared/duplex-provider-presets.json' with { type:'json' };
-import { duplexProviders, liveModelInfo, duplexModels, acceptsDuplexSelection } from '../src/features/live/duplexPreference.ts';
+import { duplexProviders, liveModelInfo, duplexModels, acceptsDuplexSelection, qwenVoiceAccountBase } from '../src/features/live/duplexPreference.ts';
+
+test('Omni supports workspace IDs and matching official URLs without widening the credential scope', () => {
+  for (const [region, code, regional] of [
+    ['beijing', 'cn-beijing', 'dashscope'],
+    ['singapore', 'ap-southeast-1', 'dashscope-intl'],
+  ]) {
+    const host = `ws-demo.${code}.maas.aliyuncs.com`;
+    const url = `https://${host}/compatible-mode/v1`;
+    for (const input of [' ws-DEMO ', host, 'https://' + host, url, url + '/']) {
+      assert.equal(qwenVoiceAccountBase('qwenRealtime', region, input), url);
+      assert.equal(qwenVoiceAccountBase('qwenAudioLive', region, input), url);
+    }
+    assert.equal(qwenVoiceAccountBase('qwenRealtime', region, ''), `https://${regional}.aliyuncs.com/compatible-mode/v1`);
+    assert.equal(qwenVoiceAccountBase('qwenAudioLive', region, ''), null);
+    for (const bad of ['-ws', 'a'.repeat(64), 'trial', 'token-plan', 'user@' + host,
+      'http://' + host, host + '.example.com', url + '?override=1', url + '#x',
+      `ws-demo.${region === 'beijing' ? 'ap-southeast-1' : 'cn-beijing'}.maas.aliyuncs.com`]) {
+      assert.equal(qwenVoiceAccountBase('qwenRealtime', region, bad), null, bad);
+    }
+  }
+});
+
+test('workspace upgrades preserve explicit preferences and respect a paired host’s catalog', async () => {
+  const protocol = 'qwenRealtime';
+  const { model: old, workspaceDefaultModel: latest } = duplexProviders[protocol];
+  assert.equal(latest, 'qwen3.8-omni-flash-realtime');
+  assert.equal(liveModelInfo(protocol, old).replacement, latest);
+  const account = { ...openai, id:'voice-account:ws', model:latest, duplexOnly:true, nativeProtocols:[protocol], duplexModels:{[protocol]:[latest,old]} };
+  const previous = { connectionId:account.id, protocol, model:old };
+  const current = { ...previous, model:latest };
+  const resolve = (saved, connection) => resolveDuplexPreference({duplexPreference:async () => saved}, [connection]);
+  assert.deepEqual(await resolve(null,account), current);
+  assert.deepEqual(await resolve(previous,account), previous);
+  const regional = { ...account, model:old, duplexModels:{[protocol]:[old]} };
+  assert.deepEqual(await resolve(null,regional), previous);
+  assert.equal(await resolve(current,regional), null);
+});
 
 test('every duplex route inherits the reviewed catalog while a paired host owns its advertised subset',()=>{
   for (const route of catalog.protocols) {
@@ -85,4 +123,38 @@ test('an unavailable dedicated voice account cannot switch credentials during ca
     const other = { ...gemini, id: dedicated.connectionId, duplexOnly: true };
     assert.equal(await resolveDuplexPreference(transport, [openai, other], undefined, chat), null);
   }
+});
+
+test('OpenRouter voice capabilities intersect the host models, session and protocol', async () => {
+  const protocol = 'openRouterRealtime';
+  const route = catalog.protocols.find(row => row.id === protocol);
+  const models = route.models.map(row => row.id);
+  const account = {
+    ...openai, id:'router', nativeProtocols:[protocol], duplexModels:{[protocol]:[...models,'unknown-stt']},
+    audioOnlyModels:[], toolModels:models,
+  };
+  assert.deepEqual(duplexModels(account,protocol),models);
+  assert.equal(defaultDuplexSelection([account]).model,route.defaultModel);
+  assert.equal(defaultDuplexSelection([{ ...account, externalAgent:true }]),null);
+  for (const model of models) {
+    const selection = {connectionId:account.id,protocol,model};
+    assert.equal(acceptsDuplexSelection([account],selection),true);
+    assert.deepEqual(await resolveDuplexPreference({duplexPreference:async()=>selection},[account]),selection);
+    const capability = liveModelInfo(protocol,model).capabilities;
+    assert.equal(supportsLiveFrames(account,protocol,model),capability.frames);
+    assert.equal(supportsLiveFrames({...account,audioOnlyModels:[model]},protocol,model),false);
+    assert.equal(supportsLiveText({mode:protocol,model,textInput:true}),capability.textInput !== false && capability.wire !== 'gptLive');
+    assert.equal(supportsLiveTools(account,protocol,model),capability.functionTools);
+    assert.equal(supportsLiveTools({...account,toolModels:[]},protocol,model),false);
+    assert.equal(supportsLiveText({mode:protocol,model,textInput:false}),false);
+    assert.equal(supportsOpenRouterControl({...account, nativeProtocols:[]},model),false);
+    assert.equal(supportsOpenRouterControl({...account, toolModels:[]},model),false);
+  }
+  assert.deepEqual(models.filter(m=>supportsOpenRouterControl(account,m)).sort(),
+    ['openai/gpt-realtime-2.1','openai/gpt-realtime-2.1-mini']);
+  for(const model of ['meta/muse-realtime-voice-1.0','google/gemini-live-duplex-1','unknown-stt']) {
+    assert.equal(supportsLiveText({mode:protocol,model,textInput:true}),false);
+  }
+  const stale = {connectionId:account.id,protocol,model:'unknown-stt'};
+  assert.equal(await resolveDuplexPreference({duplexPreference:async()=>stale},[account],undefined,account.id),null);
 });

@@ -30,6 +30,7 @@ import {
   usesDiscoveredReasoning,
   defaultThinkingBudget,
   normalizeThinkingBudget,
+  selectedThinkingBudget,
   thinkingBudgetOptions,
 } from '../../lib/reasoningControls';
 import {
@@ -419,8 +420,17 @@ export function AgentModelPicker({
     setQuery(''); setPickerStep('reasoning'); setOpen(true);
   } });
   const selectedLabel = selectedModelRow?.model.name || selectedConfig?.model || t('settings.defaultModel');
-  const selectedReasoningLabel = selectedConfig?.reasoningEffort && (selectedConfig.reasoningEffort !== 'none' || selectedModelRow?.reasoning?.disabledMode === 'effort')
-    ? reasoningEffortLabel(t, selectedConfig.reasoningEffort)
+  const selectedEffort = selectedConfig?.reasoningEffort ?? (
+    !selectedConfig?.thinkingBudget && selectedConfig?.reasoningEnabled !== false
+    && selectedModelRow?.reasoning?.effortBudgetExclusive
+    && !usesDiscoveredReasoning(selectedConfig?.provider)
+    && !selectedModelRow.reasoning.nativeEffortLevels
+    && selectedModelRow.reasoning.disabledMode !== 'effort'
+    && selectedModelRow.reasoning.effortLevels?.includes(selectedModelRow.reasoning.defaultEffort ?? '')
+      ? selectedModelRow.reasoning.defaultEffort : null
+  );
+  const selectedReasoningLabel = selectedEffort && (selectedEffort !== 'none' || selectedModelRow?.reasoning?.disabledMode === 'effort')
+    ? reasoningEffortLabel(t, selectedEffort)
     : selectedConfig?.thinkingBudget
       ? formatBudget(selectedConfig.thinkingBudget)
       : selectedConfig?.reasoningEnabled === true && !usesDiscoveredReasoning(selectedConfig.provider) && !selectedModelRow?.reasoning?.nativeEffortLevels && selectedModelRow?.reasoning?.disabledMode !== 'effort'
@@ -532,7 +542,7 @@ export function AgentModelPicker({
         model: row.model.id,
         reasoningEnabled: row.reasoning ? effort !== 'none' : null,
         thinkingBudget: preserveReasoning
-          ? savedConfig.thinkingBudget
+          ? selectedThinkingBudget(row.reasoning, effort, savedConfig.thinkingBudget)
           : defaultEffort
             ? null
             : defaultBudget,
@@ -564,8 +574,10 @@ export function AgentModelPicker({
   useEffect(() => {
     if (!activeModelRow) return;
     const currentConfig = activeModelRow.providerRow.config;
-    setBudgetDraft(String(currentConfig.thinkingBudget ?? defaultThinkingBudget(activeModelRow.reasoning) ?? ''));
-  }, [activeModelRow?.key]);
+    const capability = activeModelRow.reasoning;
+    const active = selectedThinkingBudget(capability, currentConfig.reasoningEffort, currentConfig.thinkingBudget);
+    setBudgetDraft(String(active ?? (capability?.effortBudgetExclusive ? '' : defaultThinkingBudget(capability) ?? '')));
+  }, [activeModelRow?.key, activeModelRow?.providerRow.config.reasoningEffort, activeModelRow?.providerRow.config.thinkingBudget]);
 
   // A tier click edits only speed and a slider action edits only reasoning. Both
   // extend the latest choice for this route while the shared save queue drains.
@@ -583,7 +595,7 @@ export function AgentModelPicker({
         model: activeModelRow.model.id,
         reasoningEnabled: activeControls.reasoningEnabled,
         reasoningEffort: activeControls.reasoningEffort,
-        thinkingBudget: activeControls.thinkingBudget,
+        thinkingBudget: selectedThinkingBudget(activeModelRow.reasoning, activeControls.reasoningEffort, activeControls.thinkingBudget),
         serviceTier: activeTier,
         ...patch,
       };
@@ -622,6 +634,7 @@ export function AgentModelPicker({
   const providerControlsDefault = usesDiscoveredReasoning(activeModelRow?.providerRow.config.provider) || intensityCapability?.nativeEffortLevels || intensityCapability?.disabledMode === 'effort';
   const hasEffortLevels = Boolean((intensityCapability?.nativeEffortLevels ?? intensityCapability?.effortLevels)?.length);
   const budget = intensityCapability?.thinkingBudget;
+  const currentBudget = selectedThinkingBudget(intensityCapability, selected?.reasoningEffort, selected?.thinkingBudget);
   const budgetEditor = budget?.enabled && <form className="flex items-center gap-2 py-1"
     onSubmit={event => { event.preventDefault(); applyBudget(); }}>
     <input type="number" aria-label={t('settings.thinkingBudget')} value={budgetDraft}
@@ -639,8 +652,8 @@ export function AgentModelPicker({
     }
     if (levels.length) {
       intensityOptions.push(...levels.map(level => ({ key: `effort:${level}`, label: reasoningEffortLabel(t, level), selection: { reasoningEnabled: level !== 'none', thinkingBudget: null, reasoningEffort: level } })));
-      if (budget?.enabled && selected?.thinkingBudget) {
-        const tokens = selected.thinkingBudget;
+      if (budget?.enabled && currentBudget) {
+        const tokens = currentBudget;
         intensityOptions.push({ key: `budget:${tokens}`, label: formatBudget(tokens), selection: { reasoningEnabled: true, thinkingBudget: tokens, reasoningEffort: null } });
       }
     } else if (intensityCapability.thinkingBudget?.enabled) {
@@ -650,7 +663,7 @@ export function AgentModelPicker({
       intensityOptions.push(...budgets.sort((a, b) => a - b).map(budget => ({ key: `budget:${budget}`, label: formatBudget(budget), selection: { reasoningEnabled: true, thinkingBudget: budget, reasoningEffort: null } })));
     }
   }
-  const intensityKey = budget?.enabled && selected?.thinkingBudget ? `budget:${selected.thinkingBudget}`
+  const intensityKey = budget?.enabled && currentBudget ? `budget:${currentBudget}`
     : providerControlsDefault && selected?.reasoningEffort == null ? 'native-default'
     : (intensityCapability?.nativeEffortLevels ?? intensityCapability?.effortLevels)?.length ? `effort:${selected?.reasoningEffort ?? defaultReasoningEffort(intensityCapability ?? null)}`
       : intensityCapability?.thinkingBudget?.enabled ? `budget:${selected?.thinkingBudget ?? defaultThinkingBudget(intensityCapability ?? null)}` : 'native-default';

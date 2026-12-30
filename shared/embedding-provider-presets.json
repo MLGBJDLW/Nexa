@@ -797,17 +797,18 @@
         "contextTokens": 8192,
         "supportsDimensionOverride": false,
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://docs.siliconflow.cn/docs/api/embeddings-post",
+        "lastVerifiedAt": "2026-12-30",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "inputModalities": [
           "text"
         ],
         "outputModalities": [
           "embedding"
-        ]
+        ],
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "BAAI/bge-large-en-v1.5",
@@ -1033,6 +1034,69 @@
         "productReadiness": "known",
         "lastVerifiedAt": "2026-11-18",
         "documentationRef": "https://cloud.baidu.com/doc/qianfan-api/s/qmwbl45cf"
+      },
+      {
+        "id": "qwen3-embedding-0.6b",
+        "name": "Qwen3 Embedding 0.6B",
+        "dimensions": 1024,
+        "supportsDimensionOverride": false,
+        "contextTokens": 8192,
+        "effectiveInputTokens": 8192,
+        "maxBatchSize": 16,
+        "source": "official",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-30",
+        "documentationRef": "https://cloud.baidu.com/doc/qianfan/s/rmh4stp0j",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "embedding"
+        ]
+      },
+      {
+        "id": "qwen3-embedding-4b",
+        "name": "Qwen3 Embedding 4B",
+        "dimensions": 2560,
+        "supportsDimensionOverride": false,
+        "contextTokens": 8192,
+        "effectiveInputTokens": 8192,
+        "maxBatchSize": 16,
+        "source": "official",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-30",
+        "documentationRef": "https://cloud.baidu.com/doc/qianfan/s/rmh4stp0j",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "embedding"
+        ]
+      },
+      {
+        "id": "qwen3-embedding-8b",
+        "name": "Qwen3 Embedding 8B",
+        "dimensions": 4096,
+        "supportsDimensionOverride": false,
+        "contextTokens": 8192,
+        "effectiveInputTokens": 8192,
+        "maxBatchSize": 16,
+        "source": "official",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-30",
+        "documentationRef": "https://cloud.baidu.com/doc/qianfan/s/rmh4stp0j",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "embedding"
+        ]
       }
     ],
     "documentationUrl": "https://cloud.baidu.com/doc/qianfan-api/s/qmwbl45cf"

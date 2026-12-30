@@ -1,4 +1,8 @@
 {
+  "voiceTools": "Sprachwerkzeuge",
+  "voiceToolsHint": "Tools für diesen Anruf im ausgewählten Chat zulassen. Einige Modelle benötigen Zugriff auf die Transkription.",
+  "chooseToolsChat": "Chat für Tools auswählen",
+  "noTypedTurns": "Dieses Modell unterstützt im Gespräch keine Texteingabe.",
   "recommendedVoiceModel": "Empfohlenes Upgrade",
   "voiceSunset": "Endet am {date}",
   "typeMessage": "Nachricht eingeben",
@@ -15,6 +19,8 @@
   "waterScene.moonpool": "Mondlichtteich",
   "standaloneVoice": "Eigenständiges Sprachgespräch",
   "workspaceId": "Arbeitsbereich-ID",
+  "workspaceModelHint": "Für {model} benötigst du die Arbeitsbereich-ID und den zugehörigen API-Schlüssel von Model Studio. Ohne ID wird der regionale Endpunkt verwendet.",
+  "workspaceInvalid": "Prüfe die Arbeitsbereich-ID oder URL und die ausgewählte Region.",
   "dedicatedKey": "Eigener Sprachschlüssel",
   "localTools": "Lokale Werkzeuge",
   "audioOnly": "Nur Audio",

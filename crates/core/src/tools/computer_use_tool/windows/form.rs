@@ -2,6 +2,8 @@
 //! Never focus a control by name or invoke a setter.
 //! Identifiers and values stay inside the current observation and dispatch.
 use super::*;
+#[path = "page_search.rs"]
+mod page_search;
 use windows::Win32::UI::Accessibility::{
     IUIAutomationSelectionPattern, TreeScope_Descendants,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsInvokePatternAvailablePropertyId,
@@ -16,7 +18,17 @@ pub(in crate::tools) struct FormField {
     id: blake3::Hash,
     bounds: [i32; 4],
     // The selection container must also be identical on revalidation.
-    selection: Option<(i32, blake3::Hash)>,
+    selection: Option<Selection>,
+    // A page-search guard exists only within a native compound action.
+    search: Option<page_search::Search>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Selection {
+    kind: i32,
+    owner: blake3::Hash,
+    // A standalone receipt must also identify both live UIA objects.
+    runtime: Option<blake3::Hash>,
 }
 
 /// No buttons, submit controls, menu items, shell actions, or controls with
@@ -25,7 +37,7 @@ unsafe fn selection(
     field: &IUIAutomationElement,
     kind: UIA_CONTROLTYPE_ID,
     receiver: Receiver,
-) -> Option<(blake3::Hash, bool)> {
+) -> Option<(Selection, bool)> {
     let owner_kind = if kind == UIA_ListItemControlTypeId {
         UIA_ListControlTypeId
     } else if kind == UIA_TabItemControlTypeId {
@@ -63,13 +75,53 @@ unsafe fn selection(
     {
         return None;
     }
+    let runtime = page_search::runtime_id(field)
+        .zip(page_search::runtime_id(&owner))
+        .filter(|(item, container)| item != container)
+        .map(|(item, container)| {
+            let mut hash = blake3::Hasher::new();
+            hash.update(item.as_bytes());
+            hash.update(container.as_bytes());
+            hash.finalize()
+        });
     Some((
-        blake3::hash(id.as_bytes()),
+        Selection {
+            kind: kind.0,
+            owner: blake3::hash(id.as_bytes()),
+            runtime,
+        },
         item.CurrentIsSelected().ok()?.as_bool(),
     ))
 }
 
 impl FormField {
+    pub(in crate::tools) fn selection_role(self) -> Option<&'static str> {
+        let selection = self.selection?;
+        selection.runtime?;
+        match selection.kind {
+            k if k == UIA_TabItemControlTypeId.0 => Some("tab"),
+            k if k == UIA_ListItemControlTypeId.0 => Some("list_item"),
+            _ => None,
+        }
+    }
+
+    /// Bind only the editor the user already approved typing into. Never
+    /// search by label or make a different control the keyboard recipient.
+    pub(in crate::tools) fn focused_editor(receiver: Receiver) -> Option<Self> {
+        let _dpi = PhysicalPixels::enter().ok()?;
+        if foreground_receiver() != Some(receiver) {
+            return None;
+        }
+        PROTECTION_CLIENT.with(|probe| {
+            let (client, _) = probe.as_ref()?;
+            let field = unsafe { client.GetFocusedElement() }.ok()?;
+            if !unsafe { field.CurrentHasKeyboardFocus() }.ok()?.as_bool() {
+                return None;
+            }
+            Self::bind(&field, receiver, true, false)
+        })
+    }
+
     pub(in crate::tools) fn center(self) -> (i32, i32) {
         let [left, top, right, bottom] = self.bounds;
         (left + (right - left) / 2, top + (bottom - top) / 2)
@@ -109,11 +161,11 @@ impl FormField {
             let selection = if editor {
                 None
             } else {
-                let (owner, state) = selection(field, kind, receiver)?;
+                let (binding, state) = selection(field, kind, receiver)?;
                 if state != selected {
                     return None;
                 }
-                Some((kind.0, owner))
+                Some(binding)
             };
             Some(Self {
                 receiver,
@@ -121,6 +173,7 @@ impl FormField {
                 id: blake3::hash(id.as_bytes()),
                 bounds: [rect.left, rect.top, rect.right, rect.bottom],
                 selection,
+                search: None,
             })
         }
     }
@@ -177,11 +230,12 @@ impl FormField {
             if found[index].is_some()
                 || bound.name != blake3::hash(label.as_bytes())
                 || found.iter().flatten().any(|old: &Self| old.id == bound.id)
-                || bound.selection.is_some()
-                    && found
-                        .iter()
-                        .flatten()
-                        .any(|old| old.selection == bound.selection)
+                || bound.selection.is_some_and(|selection| {
+                    found.iter().flatten().any(|old| {
+                        old.selection
+                            .is_some_and(|previous| previous.owner == selection.owner)
+                    })
+                })
                 || !click::on_surface(client, &field, window)
                 || !bound.matches(bound.center(), false, "")
             {
@@ -203,6 +257,9 @@ impl FormField {
         focused: bool,
         expected: &str,
     ) -> bool {
+        if self.search.is_some() {
+            return focused && expected.is_empty() && self.search_matches(false);
+        }
         self.check(point, focused, expected, false)
     }
 

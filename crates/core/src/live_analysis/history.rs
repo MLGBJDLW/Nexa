@@ -220,7 +220,13 @@ impl DuplexHistory {
     }
 
     pub(super) fn setup(&self, config: &NativeLiveConfig, setup: &mut Value) {
-        if self.0.is_empty() {
+        if self.0.is_empty()
+            || config.protocol == NativeLiveProtocol::OpenRouterRealtime
+                && !config.uses_gpt_live()
+                && !super::openrouter::accepts_text(&config.model)
+        {
+            // The relay accepts no history messages for these voice-only
+            // input surfaces. Never turn archived chat into instructions.
             return;
         }
         // The host may have used a different model for every earlier turn.
@@ -237,7 +243,7 @@ impl DuplexHistory {
             setup["session"]["instructions"] = json!(format!("{instructions} {CONTINUATION}"));
         }
         match config.protocol {
-            NativeLiveProtocol::OpenAiRealtime if config.protocol.is_voice_only(&config.model) => {
+            _ if config.uses_gpt_live() => {
                 setup["session"]["input"] =
                     json!(self.0.iter().map(HistoryMessage::item).collect::<Vec<_>>());
             }
@@ -303,7 +309,8 @@ impl DuplexHistory {
                 "Archived conversation for reference. Wait for my next spoken or typed request before taking any action.\n{}", json!(self.0)
             ))],
             NativeLiveProtocol::QwenRealtime if !config.protocol.is_voice_only(&config.model) => vec![],
-            NativeLiveProtocol::OpenAiRealtime if config.protocol.is_voice_only(&config.model) => vec![],
+            _ if config.uses_gpt_live() => vec![],
+            NativeLiveProtocol::OpenRouterRealtime if !super::openrouter::accepts_text(&config.model) => vec![],
             _ => self.0.iter().map(|entry| json!({"type":"conversation.item.create","item":entry.item()})).collect(),
         }
     }

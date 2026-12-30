@@ -331,7 +331,7 @@ test('SiliconFlow January 8 DeepSeek retirement notice is advisory and mainland-
   ]);
   assert.deepEqual(
     mainland.filter(row => row.deprecationDate === '2027-01-08').map(row => row.id).sort(),
-    expected.toSorted(),
+    [...expected, 'Pro/moonshotai/Kimi-K2.6', 'Pro/deepseek-ai/DeepSeek-V3.2', 'Pro/Qwen/Qwen2.5-7B-Instruct'].toSorted(),
   );
   for (const id of expected) {
     const row = model('siliconflow', id);
@@ -377,4 +377,12 @@ test('new OpenRouter TEE contracts remain explicit paid selections separate from
   assert.equal(model('openrouter', 'deepseek/deepseek-v3.2:tee').capabilities.reasoning.defaultEnabled, false);
   assert.equal(model('openrouter', 'openai/gpt-oss-120b:tee').capabilities.reasoning.mode, 'always');
   assert.equal(model('openrouter', 'openai/gpt-6.2-cyber'), undefined);
+});
+
+test('SiliconFlow Jan 8 Pro notice is domestic-only and does not rewrite paid selections', () => {
+  for(const id of ['Pro/moonshotai/Kimi-K2.6','Pro/deepseek-ai/DeepSeek-V3.2','Pro/Qwen/Qwen2.5-7B-Instruct']) {
+    const row=model('siliconflow',id);
+    assert.deepEqual([row.status,row.deprecationDate,row.recommended,row.replacementModelId],['deprecated','2027-01-08',false,undefined]);
+  }
+  assert.equal(model('siliconflow','Pro/moonshotai/Kimi-K2.5').status,'removed');
 });

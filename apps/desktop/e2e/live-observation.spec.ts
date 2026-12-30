@@ -540,6 +540,174 @@ for (const recovery of ['retry', 'terminal event'] as const) {
   });
 }
 
+for (const workspace of [false, true]) {
+  test(`Qwen Omni Live suggests only available models on a ${workspace ? 'workspace' : 'regional'} endpoint`, async ({page}) => {
+    const newer = 'qwen3.8-omni-flash-realtime', older = 'qwen3.5-omni-flash-realtime';
+    const models = workspace ? [newer, older] : [older];
+    await page.addInitScript(models => {
+      sessionStorage.setItem('test.workspaceVoice', JSON.stringify({id:'voice', name:'Qwen', model:models[0],
+        isDefault:true, duplexOnly:true, voiceConversation:true, vision:'supported', nativeProtocols:['qwenRealtime'],
+        duplexModels:{qwenRealtime:models}, audioOnlyModels:[], toolModels:models}));
+    }, models);
+    await page.goto('/live');
+    const input = page.getByLabel('Live model');
+    const start = page.getByRole('button', {name:'Start Live', exact:true});
+    await expect(input).toHaveValue(models[0]);
+    expect(await input.evaluate((field: HTMLInputElement) => Array.from(field.list?.options ?? [], item => item.value))).toEqual(models);
+    if (!workspace) {
+      await input.fill(newer);
+      await expect(page.getByRole('alert')).toContainText('Model Studio workspace ID');
+      await expect(start).toBeDisabled();
+      await input.fill(older);
+    }
+    await start.click();
+    await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+    expect(await page.evaluate(() => (window as any).__liveRequest)).toMatchObject({
+      protocol:'qwenRealtime', nativeModel:models[0], microphone:true,
+    });
+    await page.getByRole('button',{name:'Stop capture'}).click();
+  });
+}
+
+const routerVoice = {
+  id:'router', name:'OpenRouter', model:'text',isDefault:true,voiceConversation:true,
+  vision:'supported',nativeProtocols:['openRouterRealtime'],
+  duplexModels:{openRouterRealtime:['openai/gpt-realtime-2.1-mini','openai/gpt-realtime-2.1','meta/muse-realtime-voice-1.0']},
+  toolModels:['openai/gpt-realtime-2.1-mini','openai/gpt-realtime-2.1'],audioOnlyModels:[],
+};
+
+test('OpenRouter chat starts without tools and consumes the opt-in even on rejection', async ({ page }) => {
+  await page.addInitScript(account=>sessionStorage.setItem('test.workspaceVoice',JSON.stringify(account)),routerVoice);
+  await page.goto('/chat');
+  const toggle=page.getByTestId('chat-input-toolbar').getByRole('button',{name:'Voice tools',exact:true});
+  const call=page.getByTestId('composer-voice-action');
+  const enable=async()=>{
+    await toggle.click();
+    await page.getByRole('switch',{name:'Voice tools'}).check();
+    await page.keyboard.press('Escape');
+    await expect(toggle).toHaveAttribute('aria-pressed','true');
+  };
+  await expect(toggle).toHaveAttribute('aria-pressed','false');
+  await call.click();
+  await expect.poll(async()=>(await state(page)).audio).toBeGreaterThan(0);
+  const request=()=>page.evaluate(()=>(window as any).__liveRequest);
+  expect(await request()).toMatchObject({protocol:'openRouterRealtime',chatTools:false,microphone:true,images:false});
+  expect((await request()).agentMode).toBeUndefined();
+  await page.getByRole('dialog',{name:'Voice conversation'}).getByRole('button',{name:'End voice chat'}).click();
+  await enable();
+  await page.evaluate(()=>{
+    const bridge=(window as any).__TAURI_INTERNALS__;
+    const invoke=bridge.invoke;
+    (window as any).__toolRequests=[];
+    bridge.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='start_live_cmd'){
+        (window as any).__toolRequests.push(args.request.chatTools);
+        throw new Error('Transcription not allowed (403)');
+      }
+      return invoke(cmd,args,options);
+    };
+  });
+  await call.click();
+  await expect(page.getByRole('alert')).toContainText('403');
+  await expect(toggle).toHaveAttribute('aria-pressed','false');
+  expect(await page.evaluate(()=>(window as any).__toolRequests)).toEqual([true]);
+  await enable();
+  await page.evaluate(model=>{
+    localStorage.setItem('test.hostVoiceRoute',JSON.stringify({connectionId:'router',protocol:'openRouterRealtime',model}));
+    window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
+  }, routerVoice.duplexModels.openRouterRealtime[1]);
+  await expect(toggle).toHaveAttribute('aria-pressed','false');
+  await enable();
+  await page.evaluate(account=>{
+    sessionStorage.setItem('test.workspaceVoice',JSON.stringify({...account,id:'another'}));
+    localStorage.setItem('test.hostVoiceRoute',JSON.stringify({connectionId:'another',protocol:'openRouterRealtime',model:account.toolModels[1]}));
+    window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
+  },routerVoice);
+  await expect(toggle).toHaveAttribute('aria-pressed','false');
+  expect(await page.evaluate(()=>(window as any).__toolRequests)).toEqual([true]);
+});
+
+test('OpenRouter Live requires an explicit tool switch and a chosen chat for each call', async ({page})=>{
+  await page.addInitScript(account=>{
+    sessionStorage.setItem('test.workspaceChat','voice-chat');
+    sessionStorage.setItem('test.workspaceVoice',JSON.stringify({...account,duplexOnly:true}));
+  },routerVoice);
+  await page.goto('/live');
+  const start=page.getByRole('button',{name:'Start Live',exact:true});
+  const tools=page.getByRole('switch',{name:'Voice tools'});
+  const chat=page.getByRole('combobox',{name:'Voice conversation',exact:true});
+  await expect(tools).not.toBeChecked();
+  await tools.check();
+  await expect(start).toBeDisabled();
+  await selectControl(chat,'voice-chat');
+  await selectControl(page.getByLabel('Live model'),routerVoice.toolModels[1]);
+  await expect(tools).not.toBeChecked();
+  await expect(chat).toHaveCount(0);
+  await tools.check();
+  await selectControl(chat,'voice-chat');
+  await start.click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__liveRequest)).toMatchObject({
+    protocol:'openRouterRealtime',chatTools:true,conversationId:'voice-chat',
+  });
+  await page.getByRole('button',{name:'Stop capture'}).click();
+  await expect(tools).not.toBeChecked();
+  await selectControl(page.getByLabel('Live model'),routerVoice.duplexModels.openRouterRealtime[2]);
+  await expect(tools).toHaveCount(0);
+  await start.click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__liveRequest)).toMatchObject({chatTools:false});
+  expect(await page.evaluate(()=>(window as any).__liveRequest.conversationId)).toBeUndefined();
+  await page.getByRole('button',{name:'Stop capture'}).click();
+});
+
+test('OpenRouter reuses a saved API account and preserves the chosen duplex model', async ({page}) => {
+  const protocol='openRouterRealtime';
+  const models=['openai/gpt-realtime-2.1-mini','google/gemini-live-duplex-1','meta/muse-realtime-voice-1.0'];
+  await page.addInitScript(({protocol,models}) => {
+    sessionStorage.setItem('test.workspaceVoice',JSON.stringify({
+      id:'router', name:'Existing OpenRouter account', model:'text',isDefault:true,
+      voiceConversation:true,vision:'unsupported',nativeProtocols:[protocol],
+      duplexModels:{[protocol]:models},toolModels:[],audioOnlyModels:[],
+    }));
+  },{protocol,models});
+  await page.goto('/settings?tab=providers');
+  await page.getByTestId('duplex-settings-panel').getByRole('button',{name:/Duplex voice models/}).click();
+  const setup=page.getByTestId('duplex-model-setup');
+  await expect(setup.getByLabel('Voice provider')).toHaveAttribute('data-value',protocol);
+  await expect(setup.getByLabel('Saved API connection')).toHaveAttribute('data-value','router');
+  await selectControl(setup.getByLabel('Live model'),models[1]);
+  await expect(setup).toContainText('Visual input');
+  await expect(setup).toContainText('does not accept typed messages');
+  await selectControl(setup.getByLabel('Live model'),models[2]);
+  await expect(setup).toContainText('Audio only');
+  await setup.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByText('Voice settings saved')).toBeVisible();
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('test.hostVoiceRoute')!)))
+    .toEqual({protocol,model:models[2],connectionId:'router'});
+  expect((await state(page)).starts).toBe(0);
+
+  await page.goto('/live');
+  await selectControl(page.getByLabel('Analysis mode'),protocol);
+  await selectControl(page.getByLabel('Live model'),models[2]);
+  await expect(page.getByLabel('Visual input')).toBeDisabled();
+  await page.evaluate(({protocol,model})=>Object.assign((window as any).__live.snapshot,
+    {mode:protocol,model,textInput:true,sampleRate:24000}),{protocol,model:models[2]});
+  await page.getByRole('button',{name:'Start Live',exact:true}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  expect(await page.evaluate(()=>(window as any).__liveRequest)).toMatchObject({
+    connectionId:'router',protocol,nativeModel:models[2],voiceConversation:true,
+    images:false,chatTools:false,microphone:true,
+  });
+  await expect(page.getByTestId('live-text-input')).toHaveCount(0);
+  await page.getByRole('button',{name:'Stop capture'}).click();
+  await selectControl(page.getByLabel('Live model'),models[0]);
+  await selectControl(page.getByLabel('Visual input'),'camera');
+  await page.evaluate(model=>Object.assign((window as any).__live.snapshot,{model}),models[0]);
+  await page.getByRole('button',{name:'Start Live',exact:true}).click();
+  await expect.poll(async () => (await state(page)).frames).toBeGreaterThan(0);
+  await expect(page.getByTestId('live-text-input')).toBeVisible();
+  await page.getByRole('button',{name:'Stop capture'}).click();
+});
+
 test('Qwen Audio Live starts a standalone voice session with audio and no chat tools', async ({page}) => {
   await page.addInitScript(() => {
     const models = ['qwen-audio-4.0-realtime-preview','qwen-audio-3.1-realtime-flash'];

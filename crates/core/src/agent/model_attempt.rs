@@ -10,6 +10,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+// Test-only timestamp of the first actual model attempt. The event
+// channel can lag and some chat providers emit no controller events.
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static FIRST_ATTEMPT: std::sync::Arc<std::sync::OnceLock<Instant>>;
+}
+
 use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -214,6 +221,10 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
         events: &'events mpsc::Sender<AgentEvent>,
         force_non_streaming: bool,
     ) -> Self {
+        #[cfg(test)]
+        let _ = FIRST_ATTEMPT.try_with(|stamp| {
+            stamp.get_or_init(Instant::now);
+        });
         let initial_provider_id = provider.name().to_string();
         let initial_model_id = original_request.model.clone();
         let connect_timeout = (!provider.manages_request_timeout()).then(|| {

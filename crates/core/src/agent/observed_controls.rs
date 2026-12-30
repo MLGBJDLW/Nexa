@@ -2,8 +2,9 @@
 //! computer_use observation. No lookups by label, coordinates or active app.
 //! Only the verified dispatch batch can expand a reference for execution.
 
+use crate::app_settings::ComputerUseMode;
 use crate::llm::{CompletionRequest, Message, ToolCallRequest, ToolDefinition};
-use crate::tools::unified_control::TOOL_NAME;
+use crate::tools::unified_control::{BROWSER_ALIAS_PREFIX, TOOL_NAME};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -11,6 +12,7 @@ use std::collections::BTreeMap;
 pub(super) struct ObservedControls {
     pub(super) revision: u64,
     pub(super) named: bool,
+    named_only: bool,
     target: Value,
     page_url: Option<String>,
     observation: String,
@@ -29,9 +31,31 @@ pub(super) struct ControlOffer {
 }
 
 impl ControlOffer {
+    fn matches(&self, tool: &ToolDefinition) -> bool {
+        if tool.name != TOOL_NAME {
+            return false;
+        }
+        let current = &tool.parameters;
+        if !self.bindings.named_only {
+            return current["properties"].get("control").is_some();
+        }
+        // Vision adapters may add advice for screenshot coordinates. Check
+        // every field used by a named click or type, independently of that
+        // advice. A change of actions or target scope retires this offer.
+        let original = &self.original.parameters;
+        ["required", "oneOf", "additionalProperties"]
+            .iter()
+            .all(|&k| current[k] == original[k])
+            && ["action", "target", "target_ref", "observation_id", "text"]
+                .iter()
+                .all(|&k| current["properties"][k] == original["properties"][k])
+    }
+
     pub(super) fn restore(self, tools: &mut [ToolDefinition]) -> ObservedControls {
-        if let Some(tool) = tools.iter_mut().find(|tool| tool.name == TOOL_NAME) {
-            *tool = self.original;
+        if !self.bindings.named_only {
+            if let Some(tool) = tools.iter_mut().find(|tool| tool.name == TOOL_NAME) {
+                *tool = self.original;
+            }
         }
         self.bindings
     }
@@ -42,15 +66,14 @@ impl ControlOffer {
         definitions: &mut [ToolDefinition],
     ) {
         let Some(offer) = active.as_ref() else { return };
-        let offered = request.tools.as_mut().and_then(|tools| {
-            tools.iter_mut().find(|tool| {
-                tool.name == TOOL_NAME && tool.parameters["properties"].get("control").is_some()
-            })
-        });
+        let offered = request
+            .tools
+            .as_mut()
+            .and_then(|tools| tools.iter_mut().find(|tool| offer.matches(tool)));
         if offered.is_some() && offer.bindings.present_in(&request.messages) {
             return;
         }
-        if let Some(tool) = offered {
+        if let Some(tool) = offered.filter(|_| !offer.bindings.named_only) {
             tool.clone_from(&offer.original);
         }
         if let Some(offer) = active.take() {
@@ -73,6 +96,24 @@ struct Choice {
     highlight_style: Option<String>,
     guide_label: Option<String>,
     tap_count: Option<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserTarget {
+    kind: String,
+    session_id: Option<String>,
+    tab_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserChoice {
+    action: String,
+    target: BrowserTarget,
+    target_ref: String,
+    observation_id: Option<String>,
+    text: Option<String>,
 }
 
 // Some local chat templates repeat the tab or full surface even with a short
@@ -116,7 +157,7 @@ fn identity(value: &Value) -> Option<&str> {
 /// For a text-only step, put the name next to its short reference. Preserve
 /// the real DOM ref, link destination, form values, state and every inactive
 /// item. Native vision and explicit image requests keep full geometry.
-fn text_browser_view(mut root: Value) -> Option<String> {
+fn text_browser_view(mut root: Value, keep_geometry: bool) -> Option<String> {
     #[derive(serde::Serialize)]
     struct Element {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,9 +182,11 @@ fn text_browser_view(mut root: Value) -> Option<String> {
             return None;
         };
         let name = item.remove("name");
-        let control = item.remove("control");
+        let mut control = item.remove("control");
         if control.is_some() && name.as_ref().and_then(identity).is_some() {
-            item.remove("bounds");
+            if !keep_geometry {
+                item.remove("bounds");
+            }
             for key in ["inputType", "tag", "href"] {
                 if item
                     .get(key)
@@ -156,6 +199,15 @@ fn text_browser_view(mut root: Value) -> Option<String> {
                 if item.get(key) == Some(&Value::Bool(true)) {
                     item.remove(key);
                 }
+            }
+            if keep_geometry {
+                // Standard providers frequently copy 'ref' even when a
+                // parallel 'control' value is present. Put the bound value
+                // in the expected location; retain the ordinary reference
+                // explicitly for gestures outside the two short actions.
+                let full = item.remove("ref")?;
+                item.insert("fullRef".into(), full);
+                item.insert("ref".into(), control.take()?);
             }
         }
         elements.push(Element {
@@ -172,6 +224,71 @@ fn text_browser_view(mut root: Value) -> Option<String> {
 }
 
 impl ObservedControls {
+    /// Limit a single model decision to the exact set of fresh, host-bound
+    /// controls. Keep the nonce in every ID, even with a schema enum. The
+    /// provider may ignore the enum, so resolve() remains mandatory.
+    pub(super) fn browser_click_surface(
+        &self,
+        tools: &[ToolDefinition],
+        selected: &str,
+    ) -> Option<Vec<ToolDefinition>> {
+        if !self.named_only
+            || self.field != "target_ref"
+            || !self.references.contains_key(selected)
+            || self.references.len() > 24
+        {
+            return None;
+        }
+        let mut tool = tools.iter().find(|d| d.name == TOOL_NAME)?.clone();
+        let fields = &tool.parameters["properties"];
+        if !fields["action"]["enum"]
+            .as_array()?
+            .iter()
+            .any(|v| v == "click")
+            || fields["target_ref"]["type"] != "string"
+            || !fields["observation_id"].is_object()
+        {
+            return None;
+        }
+        tool.parameters = json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "action":{"type":"string","enum":["click"]},
+                "target":{"type":"object","properties":{"kind":{"type":"string","enum":["browser"]}},
+                    "required":["kind"],"additionalProperties":false},
+                "target_ref":{"type":"string","enum":[selected]},
+                "observation_id":fields["observation_id"]
+            },
+            "required":["action","target","target_ref"]
+        });
+        tool.description=format!("The current tab has a unique visible button matching the requested name. Its one-use target_ref is {selected}. If the current view agrees, click once with target.kind=browser and that exact target_ref. Omit observation_id. The host will independently observe the result. If unsure, stop.");
+        Some(vec![tool])
+    }
+    pub(super) fn browser_aliases_supported(
+        tools: &[ToolDefinition],
+        capacity: Option<u32>,
+    ) -> bool {
+        let Some(tool) = tools.iter().find(|t| t.name == TOOL_NAME) else {
+            return false;
+        };
+        let p = &tool.parameters;
+        capacity.is_some_and(|n| n >= 16_384)
+            && p["properties"]["target_ref"]["type"] == "string"
+            && p["properties"]["target_ref"].as_object().is_some_and(|f| {
+                f.keys()
+                    .all(|k| matches!(k.as_str(), "type" | "description"))
+            })
+            && p["oneOf"].as_array().is_some_and(|variants| {
+                variants.iter().any(|v| {
+                    v["properties"]["target"]["properties"]["kind"]["const"] == "browser"
+                        && v["properties"]["action"]["enum"]
+                            .as_array()
+                            .is_some_and(|actions| actions.iter().any(|a| a == "click"))
+                        && v["properties"]["target"]["required"] == json!(["kind"])
+                        && v["required"] == json!(["action", "target"])
+                })
+            })
+    }
     pub(super) fn available(backend: &str, tools: &[ToolDefinition]) -> bool {
         let (kind, field) = match backend {
             "browser_session" => ("browser", "target_ref"),
@@ -248,7 +365,7 @@ impl ObservedControls {
         backend: &str,
         content: &mut String,
         receipt: &Value,
-        offer_short_ids: bool,
+        aliases: Option<ComputerUseMode>,
         text_only: bool,
     ) -> Option<Self> {
         let (source, list, key, field, prefix) = match backend {
@@ -315,7 +432,23 @@ impl ObservedControls {
         };
         // Distinct generations across tabs, conversations and restarts. The
         // short name is a reference, never an approval or an access token.
-        let nonce = offer_short_ids.then(|| uuid::Uuid::new_v4().simple().to_string());
+        let named_only = aliases == Some(ComputerUseMode::Standard);
+        let mut unique = std::collections::BTreeSet::new();
+        let mut labels = std::collections::BTreeSet::new();
+        let eligible = !named_only
+            || (field == "target_ref"
+                && view.get("controlUsage").is_none()
+                && view[list].as_array()?.iter().all(|row| {
+                    row.get("control").is_none()
+                        && row.get("fullRef").is_none()
+                        && identity(&row[key])
+                            .is_some_and(|id| id.starts_with("e_") && unique.insert(id.to_owned()))
+                        && identity(&row["name"])
+                            .is_none_or(|name| labels.insert(name.trim().to_lowercase()))
+                }));
+        let nonce = aliases
+            .filter(|_| eligible)
+            .map(|_| uuid::Uuid::new_v4().simple().to_string());
         let mut references = BTreeMap::new();
         let mut phone_points = BTreeMap::new();
         let phone_grid = (field == "node_id"
@@ -352,16 +485,21 @@ impl ObservedControls {
             if !valid {
                 continue;
             }
-            named |= ["name", "text", "contentDescription", "description", "label"]
+            let labeled = ["name", "text", "contentDescription", "description", "label"]
                 .iter()
                 .any(|key| item.get(*key).and_then(identity).is_some());
+            if named_only && identity(&item["name"]).is_none() {
+                continue;
+            }
+            named |= labeled;
             let Some(nonce) = nonce.as_ref() else {
                 if named {
                     break;
                 }
                 continue;
             };
-            let alias = format!("{prefix}{}-{}", &nonce[..8], i + 1);
+            let namespace = if named_only { BROWSER_ALIAS_PREFIX } else { "" };
+            let alias = format!("{namespace}{prefix}{}-{}", &nonce[..8], i + 1);
             if let Some((width, height)) = phone_grid {
                 // Never synthesize a point from display bounds, a guessed
                 // ancestor, an old frame or a provider-supplied coordinate.
@@ -385,7 +523,8 @@ impl ObservedControls {
         // message-revision checks as an element. Never infer a target.
         let mut image_control = nonce
             .filter(|_| {
-                field == "element_id"
+                !named_only
+                    && field == "element_id"
                     && !text_only
                     && view["semanticStatus"] == "disabled"
                     && view["imageSize"]["width"].as_u64().is_some_and(|n| n > 0)
@@ -397,13 +536,22 @@ impl ObservedControls {
         }
         if !references.is_empty() || image_control.is_some() {
             let end = start + json.byte_offset();
-            let projected = if text_only && field == "target_ref" && named {
-                text_browser_view(view)?
+            if named_only {
+                view["controlUsage"] = json!(
+                    r#"Plain click/type: target={"kind":"browser"},target_ref=ref (@nexa:). Else fullRef/ref + observation_id."#
+                );
+            }
+            let projected = if (text_only || named_only) && field == "target_ref" && named {
+                text_browser_view(view, named_only)?
             } else {
                 serde_json::to_string(&view).ok()?
             };
-            if content.len() - (end - start) + projected.len()
-                <= super::tool_scheduler::MAX_TOOL_RESULT_CONTEXT_CHARS
+            // A short output is not worth hundreds of new per-row handles
+            // in ordinary chat. Cap net input growth, keeping every original
+            // control and all image coordinates on fallback.
+            if (!named_only || projected.len() <= end - start)
+                && content.len() - (end - start) + projected.len()
+                    <= super::tool_scheduler::MAX_TOOL_RESULT_CONTEXT_CHARS
             {
                 content.replace_range(start..end, &projected);
             } else {
@@ -416,6 +564,7 @@ impl ObservedControls {
         Some(Self {
             revision: 0,
             named,
+            named_only,
             target,
             page_url,
             observation: observation.to_owned(),
@@ -444,6 +593,12 @@ impl ObservedControls {
             return None;
         }
         let original = tool.clone();
+        if self.named_only {
+            return Some(ControlOffer {
+                bindings: self,
+                original,
+            });
+        }
         if let Some(token) = &self.image_control {
             let (description, parameters) =
                 super::fast_window_action::declaration(token, &tool.parameters, self.units)?;
@@ -502,6 +657,41 @@ impl ObservedControls {
                 &self.observation,
                 self.units,
             )?;
+            return (args.len() <= crate::tools::MAX_TOOL_CALL_ARGUMENT_BYTES).then(|| {
+                BoundChoice {
+                    id: call.id.clone(),
+                    args,
+                }
+            });
+        }
+        if self.named_only {
+            let choice: BrowserChoice = serde_json::from_str(&call.arguments).ok()?;
+            if choice.target.kind != "browser"
+                || choice
+                    .target
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|id| self.target["session_id"] != id)
+                || choice
+                    .target
+                    .tab_id
+                    .as_deref()
+                    .is_some_and(|id| self.target["tab_id"] != id)
+                || choice
+                    .observation_id
+                    .as_deref()
+                    .is_some_and(|id| id != self.observation)
+                || !matches!(choice.action.as_str(), "click" | "type")
+                || (choice.action == "type") != choice.text.is_some()
+            {
+                return None;
+            }
+            let mut args = json!({"action":choice.action,"target":self.target,
+                "observation_id":self.observation,"target_ref":self.references.get(&choice.target_ref)?});
+            if let Some(text) = choice.text {
+                args["text"] = json!(text);
+            }
+            let args = args.to_string();
             return (args.len() <= crate::tools::MAX_TOOL_CALL_ARGUMENT_BYTES).then(|| {
                 BoundChoice {
                     id: call.id.clone(),
@@ -614,9 +804,14 @@ mod tests {
         let receipt = json!({"artifacts":{"kind":"browserObservation"},"data":{
             "sessionId":"s","tabId":"t","observationId":"obs","url":"https://example.test/page","semanticElementCount":4}});
         let mut content = format!("Untrusted page data\n{page}\nKeep this receipt.");
-        let mut bindings =
-            ObservedControls::inspect("browser_session", &mut content, &receipt, true, true)
-                .unwrap();
+        let mut bindings = ObservedControls::inspect(
+            "browser_session",
+            &mut content,
+            &receipt,
+            Some(ComputerUseMode::Fast),
+            true,
+        )
+        .unwrap();
         let observe = call(
             json!({"action":"observe","target":{"kind":"browser","session_id":"s","tab_id":"t"}}),
         );
@@ -647,7 +842,7 @@ mod tests {
                 "browser_session",
                 &mut unlabeled.to_string(),
                 &receipt,
-                false,
+                None,
                 true
             )
             .unwrap()
@@ -682,8 +877,14 @@ mod tests {
             .resolve(&[request.clone(), request.clone()])
             .is_none());
         let mut next = page.to_string();
-        let newer =
-            ObservedControls::inspect("browser_session", &mut next, &receipt, true, false).unwrap();
+        let newer = ObservedControls::inspect(
+            "browser_session",
+            &mut next,
+            &receipt,
+            Some(ComputerUseMode::Fast),
+            false,
+        )
+        .unwrap();
         assert!(next.contains("\"bounds\""));
         assert!(newer.resolve(&[request]).is_none());
         let mut conflicting = page.clone();
@@ -692,7 +893,7 @@ mod tests {
             "browser_session",
             &mut conflicting.to_string(),
             &receipt,
-            true,
+            Some(ComputerUseMode::Fast),
             false
         )
         .is_none());
@@ -738,6 +939,7 @@ mod tests {
         let controls = ObservedControls {
             revision: result.revision(),
             named: true,
+            named_only: false,
             target: json!({"kind":"browser","tab_id":"t","session_id":"s"}),
             field: "target_ref",
             page_url: None,
@@ -769,15 +971,203 @@ mod tests {
     }
 
     #[test]
+    fn standard_chat_short_control_payload() {
+        // Measure only the JSON changed by this projection. Use the real
+        // browser schema and the same ID lengths as the desktop tab host.
+        let backend = ToolDefinition {
+            name: "browser_session".into(),
+            description: String::new(),
+            parameters: crate::tools::browser_session_tool::browser_session_parameters_schema(),
+        };
+        let original =
+            crate::tools::unified_control::definition(&[backend], ComputerUseMode::Standard)
+                .unwrap();
+        let schema_before = serde_json::to_vec(&original).unwrap().len();
+        assert!(ObservedControls::browser_aliases_supported(
+            std::slice::from_ref(&original),
+            Some(64_000)
+        ));
+        assert!(!ObservedControls::browser_aliases_supported(
+            std::slice::from_ref(&original),
+            Some(8_000)
+        ));
+        let mut constrained = original.clone();
+        constrained.parameters["properties"]["target_ref"]["pattern"] = json!("^e_");
+        assert!(!ObservedControls::browser_aliases_supported(
+            &[constrained],
+            Some(64_000)
+        ));
+        let session = format!("browser_{}", "1".repeat(32));
+        let tab = format!("tab_{}", "2".repeat(32));
+        let observation = format!("obs_{}", "3".repeat(32));
+        let elements: Vec<_> = ["Home", "Calendar", "Notes", "Draft", "Help", "Settings"]
+            .iter().enumerate().map(|(i, name)| {
+                let role = if i == 3 { "textbox" } else { "button" };
+                let tag = if i == 3 { "input" } else { "button" };
+                json!({"ref":format!("e_{}",i+1), "name":name, "role":role, "tag":tag,
+                    "inputType":(i == 3).then_some("text"),"href":null,"enabled":true,"visible":true,
+                    "bounds":{"x":30,"y":30+i*60,"width":180,"height":40}})
+            }).collect();
+        let view = json!({"sessionId":session,"tabId":tab,"observationId":observation,"elements":elements});
+        let receipt = json!({"artifacts":{"kind":"browserObservation"},"data":{
+            "sessionId":session,"tabId":tab,"observationId":observation}});
+        for field in ["ref", "name"] {
+            let mut duplicate = view.clone();
+            duplicate["elements"][1][field] = elements[0][field].clone();
+            let mut raw = duplicate.to_string();
+            let observed = ObservedControls::inspect(
+                "browser_session",
+                &mut raw,
+                &receipt,
+                Some(ComputerUseMode::Standard),
+                true,
+            )
+            .unwrap();
+            assert!(observed.references.is_empty());
+            assert_eq!(raw, duplicate.to_string());
+        }
+        for text_only in [false, true] {
+            let mut before = view.to_string();
+            let no_alias = ObservedControls::inspect(
+                "browser_session",
+                &mut before,
+                &receipt,
+                None,
+                text_only,
+            )
+            .unwrap();
+            assert!(no_alias.references.is_empty());
+            let mut after = before.clone();
+            let aliases = ObservedControls::inspect(
+                "browser_session",
+                &mut after,
+                &receipt,
+                Some(ComputerUseMode::Standard),
+                text_only,
+            )
+            .unwrap();
+            let projected: Value = serde_json::from_str(&after).unwrap();
+            let scoped = aliases
+                .browser_click_surface(
+                    std::slice::from_ref(&original),
+                    projected["elements"][1]["ref"].as_str().unwrap(),
+                )
+                .unwrap();
+            assert!(aliases
+                .browser_click_surface(std::slice::from_ref(&original), "@nexa:stale")
+                .is_none());
+            assert_eq!(
+                scoped[0].parameters["properties"]["action"]["enum"],
+                json!(["click"])
+            );
+            let choices = scoped[0].parameters["properties"]["target_ref"]["enum"]
+                .as_array()
+                .unwrap();
+            assert_eq!(choices.len(), 1);
+            assert!(choices.contains(&projected["elements"][1]["ref"]));
+            let mut tools = [original.clone()];
+            let offer = aliases.offer(&mut tools).unwrap();
+            let schema_after = serde_json::to_vec(&tools[0]).unwrap().len();
+            let mut projected_tool = tools[0].clone();
+            projected_tool.parameters["properties"]["coordinate_space"] = json!({"type":"string"});
+            crate::agent::deepseek_grounding::describe(std::slice::from_mut(&mut projected_tool));
+            assert!(offer.matches(&projected_tool));
+            projected_tool.parameters["properties"]["action"]["enum"] = json!(["observe"]);
+            assert!(!offer.matches(&projected_tool));
+            assert_eq!(tools[0].parameters, original.parameters);
+            assert!(after.len() <= before.len());
+            assert_eq!(tools[0].description, original.description);
+            for (field, value) in original.parameters["properties"].as_object().unwrap() {
+                assert_eq!(&tools[0].parameters["properties"][field], value);
+            }
+            let bindings = offer.restore(&mut tools);
+            assert_eq!(tools[0].parameters, original.parameters);
+            for (index, action) in [(1usize, "click"), (3, "type")] {
+                let mut full = json!({"action":action,
+                    "target":{"kind":"browser","session_id":session,"tab_id":tab},
+                    "observation_id":observation,"target_ref":elements[index]["ref"]});
+                assert_eq!(
+                    projected["elements"][index]["fullRef"],
+                    elements[index]["ref"]
+                );
+                let mut compact = json!({"action":action,"target":{"kind":"browser"},"target_ref":projected["elements"][index]["ref"]});
+                if action == "type" {
+                    full["text"] = json!("周三 10:00");
+                    compact["text"] = full["text"].clone();
+                }
+                let short = call(compact);
+                let raw_ref = call(json!({"action":"click","target":{"kind":"browser"},
+                    "target_ref":projected["elements"][index]["fullRef"]}));
+                assert!(bindings.resolve(&[raw_ref]).is_none());
+                let mut mixed: Value = serde_json::from_str(&short.arguments).unwrap();
+                assert!(crate::tools::unified_control::route_call(TOOL_NAME, &mixed).is_err());
+                mixed["target"]["tab_id"] = json!("different");
+                assert!(bindings.resolve(&[call(mixed.clone())]).is_none());
+                mixed["target"] = full["target"].clone();
+                mixed["observation_id"] = full["observation_id"].clone();
+                assert!(bindings.resolve(&[call(mixed.clone())]).is_some());
+                mixed["observation_id"] = json!("stale");
+                assert!(bindings.resolve(&[call(mixed)]).is_none());
+                let choice = bindings.resolve(std::slice::from_ref(&short)).unwrap();
+                let expanded = serde_json::from_str::<Value>(&choice.args).unwrap();
+                assert_eq!(expanded, full);
+                let target = elements
+                    .iter()
+                    .find(|el| el["ref"] == expanded["target_ref"])
+                    .unwrap();
+                assert_eq!(target["bounds"], elements[index]["bounds"]);
+                assert_eq!(projected["elements"][index]["bounds"], target["bounds"]);
+                let base_bytes = full.to_string().len();
+                let short_bytes = short.arguments.len();
+                assert!(short_bytes < base_bytes);
+                println!("standard_chat text_only={text_only} action={action} args_bytes={base_bytes}->{short_bytes} schema_bytes={schema_before}->{schema_after} observation_bytes={}->{} input_delta={}",
+                    before.len(), after.len(), (schema_after + after.len()) as i64 - (schema_before + before.len()) as i64);
+            }
+        }
+    }
+
+    #[test]
+    fn standard_chat_aliases_only_named_controls_and_preserves_pixel_only_windows() {
+        let receipt = json!({"data":{"screenContentPersistence":"removed","windowId":47,"observationId":"fresh"}});
+        let mut view = json!({"observationId":"fresh","window":{"id":47},"singleUseForControl":true,
+            "imageSize":{"width":960,"height":540},"semanticStatus":"disabled","elements":[]});
+        let mut content = view.to_string();
+        let inspect = |content: &mut String| {
+            ObservedControls::inspect(
+                "computer_observe",
+                content,
+                &receipt,
+                Some(ComputerUseMode::Standard),
+                false,
+            )
+        };
+        let pixel_only = inspect(&mut content).unwrap();
+        assert!(pixel_only.image_control.is_none() && pixel_only.references.is_empty());
+        assert_eq!(content, view.to_string());
+
+        view["semanticStatus"] = json!("available");
+        view["elements"] = json!([{"id":"calendar","name":"Calendar"}]);
+        assert!(inspect(&mut view.to_string())
+            .unwrap()
+            .references
+            .is_empty());
+    }
+
+    #[test]
     fn fast_computer_use_image_alias_is_numeric_single_and_observation_scoped() {
         let mut content =
             json!({"observationId":"fresh","window":{"id":47},"singleUseForControl":true,
             "imageSize":{"width":960,"height":540},"semanticStatus":"disabled","elements":[]})
             .to_string();
         let receipt = json!({"data":{"screenContentPersistence":"removed","windowId":47,"observationId":"fresh"}});
-        let bindings =
-            ObservedControls::inspect("computer_observe", &mut content, &receipt, true, false)
-                .unwrap();
+        let bindings = ObservedControls::inspect(
+            "computer_observe",
+            &mut content,
+            &receipt,
+            Some(ComputerUseMode::Fast),
+            false,
+        )
+        .unwrap();
         let alias = serde_json::from_str::<Value>(&content).unwrap()["imageControl"].clone();
         let click = json!({"action":"click","control":alias,"x":773,"y":411});
         let choice = bindings.resolve(&[call(click.clone())]).unwrap();
@@ -832,7 +1222,13 @@ mod tests {
             "observationId":"fresh","deviceId":"local","packageName":"app.test",
             "frameId":"shot","image":{"width":320,"height":640}}});
         let inspect = |view: &Value, receipt: &Value| {
-            ObservedControls::inspect("phone_control", &mut view.to_string(), receipt, true, false)
+            ObservedControls::inspect(
+                "phone_control",
+                &mut view.to_string(),
+                receipt,
+                Some(ComputerUseMode::Fast),
+                false,
+            )
         };
         let controls = inspect(&view, &receipt).unwrap();
         let mut keys = controls.references.keys();
@@ -896,7 +1292,7 @@ mod tests {
             json!({"kind":"phoneObservation","result":{"observationId":"mobile","deviceId":"paired","packageName":"example.notes"}}),"set_text",
             json!({"kind":"phone","device_id":"paired","package_name":"example.notes"}),"node_id",json!(4)),
         ] {
-            let bindings=ObservedControls::inspect(backend,&mut content,&receipt,true,false).unwrap();
+            let bindings=ObservedControls::inspect(backend,&mut content,&receipt,Some(ComputerUseMode::Fast),false).unwrap();
             let alias=bindings.references.keys().next().unwrap();
             let choice=bindings.resolve(&[call(json!({"action":action,"control":alias,"text":"你好"}))]).unwrap();
             let args=serde_json::from_str::<Value>(&choice.args).unwrap();

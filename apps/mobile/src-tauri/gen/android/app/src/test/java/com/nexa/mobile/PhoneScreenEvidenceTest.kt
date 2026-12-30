@@ -4,15 +4,62 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhoneScreenEvidenceTest {
+    @Test fun multipleLaunchersRequireTheRequestedActivityAndANewWindow() {
+        val witness = LauncherWitness("phone.demo","phone.demo.Alarm",7,100)
+        fun reject(owner:String,activity:String,window:Int,time:Long) {
+            witness.windowChanged(owner,activity,window,time)
+            assertFalse(witness.confirms("phone.demo",7))
+            assertFalse(witness.confirms("phone.demo",8))
+        }
+        reject("phone.demo","phone.demo.Clock",8,101)
+        reject("phone.demo","phone.demo.Alarm",7,101)
+        reject("other.app","phone.demo.Alarm",8,101)
+        reject("phone.demo","phone.demo.Alarm",8,99)
+        witness.windowChanged("phone.demo","phone.demo.Alarm",8,102)
+        assertFalse(witness.confirms("other.app",8))
+        assertFalse(witness.confirms("phone.demo",7))
+        assertTrue(witness.confirms("phone.demo",8))
+    }
+
+    @Test fun exactLauncherDoesNotFallBackToAPrefixOrResolveRepeatedLabels() {
+        val inventory = listOf(
+            LauncherEntry("demo.chat", "微信", "Chat"),
+            LauncherEntry("demo.ime", "微信输入法", "Input"),
+            LauncherEntry("demo.cook", "下厨房", "Cook"),
+            LauncherEntry("demo.kitchen", "厨房", "Kitchen"),
+        )
+        assertEquals("demo.ime", inventory.exactLauncher("微信输入法")?.pkg)
+        assertEquals("demo.cook", inventory.exactLauncher("下厨房")?.pkg)
+        assertNull(inventory.exactLauncher("微信输入"))
+        val duplicated = inventory + LauncherEntry("another.ime","微信输入法","Second")
+        assertNull(duplicated.exactLauncher("微信输入法"))
+    }
     @Test fun launcherLabelsAndPackagesCannotShadowEachOtherAcrossPages() {
         val entries = mutableListOf(Triple("org.example.clock", "Clock", "Main"))
         repeat(81) { entries.add(Triple("other.$it", "Other $it", "Main")) }
         entries.add(Triple("org.example.alias", "ORG.EXAMPLE.CLOCK", "Main"))
         entries.add(Triple("org.example.alone", "org.example.alone", "Main"))
-        val unique = uniquePhoneLaunchers(entries)
-        assertFalse("org.example.clock" in unique)
-        assertFalse("org.example.alias" in unique)
-        assertTrue("org.example.alone" in unique)
+        val inventory = entries.map { (pkg,name,activity) -> LauncherEntry(pkg,name,activity) }
+        assertNull(inventory.exactLauncher("Clock"))
+        assertNull(inventory.exactLauncher("org.example.alias"))
+        assertNull(inventory.exactLauncher("org.example.clock"))
+        assertEquals("org.example.alone",inventory.exactLauncher("org.example.alone")?.pkg)
+    }
+
+    @Test fun explicitLabelSelectsOneActivityButPackageAndDuplicateTranslationsStayAmbiguous() {
+        val entries = listOf(
+            LauncherEntry("phone.demo", "Clock", "ClockActivity", "时钟"),
+            LauncherEntry("phone.demo", "Alarm", "AlarmActivity", "闹钟"),
+            LauncherEntry("phone.other", "Clock Pro", "OtherActivity"),
+        )
+        assertEquals("ClockActivity", entries.exactLauncher("Ｃｌｏｃｋ")?.activity)
+        assertEquals("AlarmActivity", entries.exactLauncher(" 闹钟 ")?.activity)
+        assertNull(entries.exactLauncher("phone.demo"))
+        assertNull(entries.exactLauncher("Clo"))
+        val another = entries + LauncherEntry("other.alarm", "Other", "Alarm", "闹钟")
+        assertNull(another.exactLauncher("闹钟"))
+        assertEquals("Clock", entries.reversed().searchLaunchers("clock").first().name)
+        assertEquals(2, entries.searchLaunchers("phone.demo").size)
     }
 
     @Test fun fastReadbackStillWaitsForTheOriginalTargetAndAQuietScreen() {

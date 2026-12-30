@@ -98,6 +98,11 @@ test.beforeEach(async ({ page }) => {
     configs.push({ ...configs[0], id: 'cfg-glm', name: 'GLM gateway', model: 'glm-4.7', isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-sonnet', name: 'Anthropic', provider: 'anthropic', model: 'claude-sonnet-5-5', contextWindow: 1000000, isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-toggle', name: 'Kimi toggle', provider: 'moonshot', model: 'kimi-k2.6', isDefault: false });
+    if (localStorage.getItem('e2e-restored-profile') === 'cfg-qwen-token-plan') {
+      configs.push({ ...configs[0], id: 'cfg-qwen-token-plan', name: 'Token Plan', provider: 'qwen',
+        model: 'qwen4-max', baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        isDefault: false, reasoningEnabled: true, reasoningEffort: 'high', thinkingBudget: 131072 });
+    }
     const restored = configs.find(config => config.id === localStorage.getItem('e2e-restored-profile'));
     if (restored) Object.assign(conversations['conv-model-switch'], {
       provider: restored.provider, agentConfigId: restored.id,
@@ -761,6 +766,34 @@ test('model selector and context usage follow the active chat model', async ({ p
   ).toBe('cfg-large');
 });
 
+test('Qwen Token Plan restores High and keeps a deliberate budget separate from effort', async ({ page }) => {
+  await page.goto('/chat/conv-model-switch');
+  await page.evaluate(() => localStorage.setItem('e2e-restored-profile', 'cfg-qwen-token-plan'));
+  await page.reload();
+  const trigger = page.getByTestId('agent-reasoning-picker-trigger');
+  await expect(trigger).toContainText('High');
+  await trigger.click();
+  const menu = page.getByTestId('agent-model-picker-menu');
+  await expect(menu.getByTestId('agent-model-reasoning-high').locator('svg')).toBeVisible();
+  await expect(menu.getByTestId('agent-model-reasoning-budget:131072')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Intensity slider', exact: true }).click();
+  const slider = page.getByRole('slider', { name: 'Reasoning Effort' });
+  await expect(slider).toHaveAttribute('aria-valuetext', 'High');
+  await expect(slider).toHaveAttribute('max', '2');
+  await menu.locator('details summary').click();
+  await expect(menu.getByRole('spinbutton')).toHaveValue('');
+  await menu.getByRole('spinbutton').fill('131072');
+  await menu.getByTestId('agent-model-apply').click();
+  const lastChoice = () => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1));
+  await expect.poll(lastChoice).toMatchObject({ model: 'qwen4-max', reasoningEffort: null, thinkingBudget: 131072 });
+  await trigger.click();
+  await expect(slider).toHaveAttribute('aria-valuetext', /131/);
+  await slider.press('Home');
+  await expect.poll(lastChoice).toMatchObject({ model: 'qwen4-max', reasoningEffort: 'low', thinkingBudget: null });
+  await expect(slider).toHaveAttribute('aria-valuetext', 'Low');
+  await expect(slider).toHaveAttribute('max', '2');
+});
+
 test('thinking stays enabled while the model selector exposes effort levels', async ({ page }) => {
   await page.goto('/chat/conv-model-switch');
   await openProviderModels(page, 'cfg-sonnet');
@@ -1093,13 +1126,15 @@ test('ACP actor can opt in to one pinned review without sending credentials or c
   await page.getByTestId('chat-architecture').click();
   const menu = page.getByTestId('architecture-menu');
   await expect(menu).toContainText('ACP runs the task');
+  await expect(menu.getByTestId('team-codeUltra')).toHaveCount(0);
+  await menu.getByTestId('architecture-advanced').click();
   await expect(menu.getByTestId('chat-quality-control')).toBeVisible();
   await expect(menu.getByTestId('chat-nexus-mode')).toBeVisible();
   await menu.getByTestId('architecture-role-reviewer').click();
   await selectControl(menu.getByTestId('architecture-connection'), 'cfg-tiny');
   await menu.locator('[data-model="tiny-context"]').click();
   await menu.getByTestId('architecture-apply').click();
-  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Custom');
+  await expect(page.getByTestId('architecture-active-preset')).toContainText('Custom');
   await page.getByTestId('chat-input-textarea').fill('Please inspect the current project');
   await page.getByTestId('chat-input-textarea').press('Enter');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __lastAgentChatArgs?: unknown }).__lastAgentChatArgs)).toMatchObject({

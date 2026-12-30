@@ -17,6 +17,7 @@ const WINDOW_LABEL: &str = "desktop-control-status";
 const EVENT_NAME: &str = "desktop-control:status";
 #[cfg(windows)]
 pub(crate) mod cursor;
+pub mod drawing;
 #[cfg(windows)]
 mod overlay;
 pub mod panel;
@@ -41,7 +42,7 @@ pub struct DesktopControlActivity {
 fn gesture(action: &str) -> Option<&'static str> {
     match action {
         "move_mouse" => Some("move"),
-        "highlight" => Some("highlight"),
+        "highlight" | "annotate" => Some("highlight"),
         "click" | "invoke" => Some("click"),
         "drag" => Some("drag"),
         "scroll" => Some("scroll"),
@@ -299,6 +300,7 @@ pub struct DesktopControlStatusState {
     visibility_epoch: AtomicU64,
     panel: panel::PanelState,
     replies: reply::Replies,
+    drawing: drawing::Drawing,
 }
 
 fn top_center(

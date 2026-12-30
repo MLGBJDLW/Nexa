@@ -2,10 +2,16 @@
 //! transcription only. It cannot supply words or authorize an action.
 use std::f32::consts::TAU;
 
+#[cfg(all(test, windows))]
+mod synthetic;
+
 // Both negotiated PCM rates divide exactly to 8 kHz. Inspect overlapping
 // 20 ms windows every 10 ms, independent of microphone packet boundaries.
 const HOP: usize = 80;
 const N: usize = HOP * 2;
+// PCM16 RMS, used only to select the fast onset path. Below this level
+// changing harmonic structure can establish speech at much lower volume.
+const STRONG: f32 = 1300.;
 
 #[derive(Default)]
 pub(super) struct Detector {
@@ -15,11 +21,15 @@ pub(super) struct Detector {
     noise: f32,
     score: u8,
     peak: f32,
+    strong_windows: u8,
+    reference: Option<[f32; HOP]>,
+    windows: u8,
+    changing: bool,
 }
 
 impl Detector {
-    /// None between frame boundaries. A clear vowel requires three windows
-    /// (40 ms including their overlap), weaker evidence up to six (70 ms).
+    /// None between frame boundaries. A clear vowel can pass in 40 ms.
+    /// Quiet or narrow-band speech must vary across at least four windows.
     pub(super) fn push(&mut self, sample: i16, rate: u32, open: bool) -> Option<bool> {
         self.sum += i32::from(sample);
         self.count += 1;
@@ -36,58 +46,118 @@ impl Detector {
         let mut x = [0.; N];
         let mut power = 0.;
         let mut tail = 0.;
+        let mut tail_sum = 0.;
         for (index, &v) in self.samples.iter().enumerate() {
             x[index] = v - mean;
             let sq = x[index] * x[index];
             power += sq;
             if index >= HOP {
                 tail += sq;
+                tail_sum += x[index];
             }
         }
         self.samples.copy_within(HOP.., 0);
         self.samples.truncate(HOP);
         let rms = (power / N as f32).sqrt();
-        let recent = (tail / HOP as f32).sqrt();
+        // The previous half can have a non-zero mean while the tail is
+        // completely silent. Measure the tail relative to its own mean.
+        let recent = (tail / HOP as f32 - (tail_sum / HOP as f32).powi(2))
+            .max(0.)
+            .sqrt();
         let threshold = (self.noise * 2.3).clamp(92., 680.) * if open { 0.72 } else { 1. };
         // A knock followed by ringing is loud but quickly decays. Never
         // bank that onset across silence or another, quieter sound.
-        let score =
-            if rms >= threshold && recent >= threshold && (open || recent >= self.peak * 0.55) {
-                speech_score(&x, open)
+        let mut profile = [0.; HOP];
+        let evidence =
+            if rms >= threshold && recent >= threshold && (open || recent >= self.peak * 0.40) {
+                speech_score(&x, open, &mut profile)
             } else {
-                0
+                None
             };
-        if score == 0 {
+        let Some((score, period)) = evidence else {
             if !open && rms < threshold {
                 self.noise += 0.09 * (rms - self.noise);
             }
-            self.peak = 0.;
-            self.score = 0;
+            self.reset_evidence();
             return Some(false);
-        }
-        if open {
+        };
+        // A loud motor can pass the pitch check. Reserve the short (40 ms)
+        // path for signals with some energy above the first four harmonics.
+        // Allow two bins for leakage around the estimated fourth harmonic.
+        // Narrower signals can still qualify by changing over time.
+        let upper = (4 * N).div_ceil(period) + 2;
+        let strong = recent >= STRONG && profile[upper..].iter().sum::<f32>() >= 0.003;
+        if open && strong {
+            self.reset_evidence();
             return Some(true);
         }
+        if strong && self.strong_windows == 0 && self.windows >= 2 {
+            // A steady motor must not preload a later single knock.
+            self.reset_evidence();
+        }
+        // A single mixed window (for example when the phase of a motor
+        // changes) cannot prime the fast onset for a steady tone.
+        self.strong_windows = if strong {
+            self.strong_windows.saturating_add(1)
+        } else {
+            0
+        };
         self.peak = self.peak.max(recent);
-        self.score += score;
-        if self.score < 6 {
+        self.windows = self.windows.saturating_add(1);
+        self.score = self.score.saturating_add(score);
+        // Low fan or motor harmonics can pass both a pitch and a multiple-
+        // peak check indefinitely. Compare the relative spectrum against
+        // the second window, both at onset and in the tail. Otherwise a
+        // fan starts counting as speech as soon as the user speaks once
+        // and can prevent the transcriber ever receiving a phrase end.
+        if self.windows == 2 {
+            self.reference = Some(profile);
+        }
+        if self.strong_windows < 2 {
+            // The bins below 500 Hz fluctuate with the frame's position
+            // in the motor's cycle. Require changes in its upper harmonics
+            // twice, so the trailing edge of a steady sound cannot trigger.
+            let change = self.reference.as_ref().is_some_and(|first| {
+                first
+                    .iter()
+                    .zip(profile)
+                    .skip(10)
+                    .map(|(a, b)| (a - b).abs())
+                    .sum::<f32>()
+                    >= 0.028
+            });
+            let repeated = std::mem::replace(&mut self.changing, change) && change;
+            if self.windows < 4 || !repeated {
+                return Some(false);
+            }
+        }
+        if self.score < 5 {
             return Some(false);
         }
+        self.reset_evidence();
+        Some(true)
+    }
+
+    fn reset_evidence(&mut self) {
+        self.strong_windows = 0;
         self.peak = 0.;
         self.score = 0;
-        Some(true)
+        self.windows = 0;
+        self.reference = None;
+        self.changing = false;
     }
 }
 
 // Require a repeating low-frequency excitation and multiple frequency
 // components. Autocorrelation alone accepts bells at a multiple of their
 // period. Level alone also accepts fan noise, clicks and constant DC.
-fn speech_score(x: &[f32; N], open: bool) -> u8 {
+fn speech_score(x: &[f32; N], open: bool, profile: &mut [f32; HOP]) -> Option<(u8, usize)> {
     // Low-frequency rumble can create a spurious pitch. At onset require
     // the same period in a pre-emphasized copy, without filtering ASR audio.
     let difference: [f32; N - 1] = std::array::from_fn(|i| x[i + 1] - 0.86 * x[i]);
     let minimum = if open { 0.30 } else { 0.42 };
     let mut periodicity = 0.0_f32;
+    let mut period = 0;
     for lag in 18..=104 {
         let correlation = |samples: &[f32]| {
             let (mut cross, mut energy) = (0., 0.);
@@ -100,13 +170,14 @@ fn speech_score(x: &[f32; N], open: bool) -> u8 {
         let score = correlation(x);
         if score >= minimum && score > periodicity && (open || correlation(&difference) >= 0.39) {
             periodicity = score;
+            period = lag;
             if open || score >= 0.60 {
                 break;
             }
         }
     }
     if periodicity < minimum {
-        return 0;
+        return None;
     }
     // Hann-windowed Goertzel powers at 50 Hz spacing. A single tone falls
     // mostly in three neighboring bins even between bin centers.
@@ -146,13 +217,19 @@ fn speech_score(x: &[f32; N], open: bool) -> u8 {
         || low < total * 0.015
         || mid < total * 0.045
     {
-        return 0;
+        return None;
     }
-    if periodicity >= 0.60 && low >= total * 0.05 {
+    if total > 0. {
+        for (out, energy) in profile.iter_mut().zip(bins) {
+            *out = energy / total;
+        }
+    }
+    let weight = if periodicity >= 0.60 && low >= total * 0.05 {
         2
     } else {
         1
-    }
+    };
+    Some((weight, period))
 }
 
 #[cfg(test)]
@@ -161,6 +238,14 @@ pub(super) fn voice(rate: u32, ms: usize) -> Vec<u8> {
     pcm(rate, ms, |t| {
         let p = TAU * (176. * t + 0.35 * (TAU * 2. * t).sin());
         1700. * (p.sin() + 0.57 * (2. * p).sin() + 0.65 * (4. * p).sin() + 0.20 * (9. * p).sin())
+    })
+}
+
+#[cfg(test)]
+pub(super) fn motor(rate: u32, ms: usize, frequency: f32) -> Vec<u8> {
+    pcm(rate, ms, |t| {
+        let p = TAU * frequency * t;
+        180. * (p.sin() + 0.53 * (2. * p).sin() + 0.54 * (3. * p).sin() + 0.23 * (4. * p).sin())
     })
 }
 
@@ -210,6 +295,84 @@ mod tests {
                 rumble
             });
             assert!(!contains_speech(&low_noise, rate));
+        }
+    }
+
+    #[test]
+    fn speech_gate_rejects_low_level_motor_harmonics_without_masking_a_short_word() {
+        for rate in [16_000, 24_000] {
+            for hz in [110., 125., 165., 180., 200., 220., 330., 400.] {
+                let mut stream = motor(rate, 325, hz);
+                stream.extend(vec![0; rate as usize / 4]);
+                assert!(!contains_speech(&stream, rate), "motor {rate}/{hz}");
+                stream.extend(voice(rate, 50));
+                assert!(contains_speech(&stream, rate), "short stop {rate}/{hz}");
+            }
+            let mut soft = voice(rate, 90);
+            for pair in soft.chunks_exact_mut(2) {
+                pair.copy_from_slice(&(i16::from_le_bytes([pair[0], pair[1]]) / 7).to_le_bytes());
+            }
+            assert!(contains_speech(&soft, rate));
+        }
+    }
+
+    #[test]
+    fn speech_gate_steady_harmonics_neither_open_nor_prolong_a_phrase() {
+        for rate in [16_000, 24_000] {
+            for hz in [110., 125., 165., 200., 330., 400., 425.] {
+                for level in [180., 600., 1000., 1200., 1600., 4500.] {
+                    let mut seed = 9u32;
+                    let hum = pcm(rate, 920, |t| {
+                        let p = TAU * hz * t;
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        level
+                            * (p.sin()
+                                + 0.53 * (2. * p).sin()
+                                + 0.54 * (3. * p).sin()
+                                + 0.23 * (4. * p).sin()
+                                + 0.04 * (seed as i32 as f32 / i32::MAX as f32))
+                    });
+                    for open in [false, true] {
+                        let mut gate = Detector::default();
+                        assert!(
+                            !hum.as_chunks::<2>().0.iter().any(|w| gate.push(
+                                i16::from_le_bytes(*w),
+                                rate,
+                                open
+                            ) == Some(true)),
+                            "rate={rate}, hz={hz}, level={level}, open={open}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn speech_gate_a_single_motor_phase_jump_cannot_reopen_the_microphone() {
+        for rate in [16_000, 24_000] {
+            for hz in [110., 165., 220., 400.] {
+                let mut gate = Detector::default();
+                let block = pcm(rate, 540, |t| {
+                    let p = TAU * hz * t;
+                    4500.
+                        * (p.sin()
+                            + 0.53 * (2. * p).sin()
+                            + 0.54 * (3. * p).sin()
+                            + 0.23 * (4. * p).sin())
+                });
+                for part in [&block, &block] {
+                    // The second block restarts at phase zero. Only one
+                    // analysis window overlaps the discontinuity.
+                    for word in part.as_chunks::<2>().0 {
+                        assert_ne!(
+                            gate.push(i16::from_le_bytes(*word), rate, false),
+                            Some(true),
+                            "{rate} / {hz}"
+                        );
+                    }
+                }
+            }
         }
     }
 

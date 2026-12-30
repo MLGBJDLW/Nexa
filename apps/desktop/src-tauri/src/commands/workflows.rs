@@ -434,6 +434,7 @@ async fn launch_task_orchestrator_execution_ticket_inner(
         collaboration_mode: Some(collaboration_mode),
         moa_preset: Some("fastReview".to_string()),
         moa_roles: None,
+        worker_routes: None,
         orchestration_profile: Some(orchestration_profile),
         custom_orchestration: None,
         vision_turn_override: None,
@@ -1491,6 +1492,7 @@ mod pause_tests {
                 event_outbox: Arc::clone(&outbox),
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
+                api_answer_paint_recorded: None,
             })
             .await;
 

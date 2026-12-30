@@ -81,11 +81,51 @@ pub(super) struct Lease {
     // pause/resume pair or become the first view of another turn.
     generation: AtomicU64,
     resumed: tokio::sync::Notify,
+    recheck: tokio::sync::Notify,
+    pending_read: Mutex<Option<PendingRead>>,
+    sampled: tokio::sync::Notify,
     latest: Mutex<Option<Candidate>>,
 }
 
+struct PendingRead {
+    source: u64,
+    generation: u64,
+    epoch: InputEpoch,
+    deadline: Instant,
+}
+
 impl Lease {
-    async fn next_sample(&self, mut delay: Duration) -> Option<u64> {
+    fn take_read(&self, turn: &str) -> Option<PendingRead> {
+        if self.turn != turn {
+            return None;
+        }
+        self.pending_read
+            .lock()
+            .ok()?
+            .take()
+            .filter(|read| self.valid(read.generation) && read.deadline > Instant::now())
+    }
+
+    async fn wait_for_readback(
+        &self,
+        generation: u64,
+        remaining: Duration,
+        ready: impl Fn() -> bool,
+    ) {
+        let deadline = tokio::time::Instant::now() + remaining;
+        while self.valid(generation) && !ready() {
+            tokio::select! {
+                biased;
+                _ = self.done.cancelled() => break,
+                _ = self.cancel.cancelled() => break,
+                _ = self.session_stop.cancelled() => break,
+                _ = tokio::time::sleep_until(deadline) => break,
+                _ = self.sampled.notified() => {}
+            }
+        }
+    }
+
+    async fn next_sample(&self, mut delay: Duration) -> Option<(u64, bool)> {
         loop {
             let generation = self.generation.load(AtomicOrdering::Acquire);
             tokio::select! {
@@ -94,9 +134,14 @@ impl Lease {
                 _ = self.cancel.cancelled() => return None,
                 _ = self.session_stop.cancelled() => return None,
                 _ = self.resumed.notified() => delay = PERIOD,
+                _ = self.recheck.notified(), if generation % 2 == 0 => {
+                    if self.valid(generation) {
+                        return Some((generation, true));
+                    }
+                }
                 _ = tokio::time::sleep(delay), if generation % 2 == 0 => {
                     if self.valid(generation) {
-                        return Some(generation);
+                        return Some((generation, false));
                     }
                 }
             }
@@ -112,6 +157,7 @@ impl Lease {
     }
 
     fn clear(&self) {
+        self.pending_read.lock().unwrap().take();
         self.latest.lock().unwrap().take();
     }
 
@@ -143,6 +189,31 @@ impl Drop for TextWatch {
 }
 
 impl TextWatch {
+    /// Start sampling while the controller prepares its next observation.
+    /// Only that turn's authorized read can consume the one-shot deadline.
+    pub(crate) fn schedule_recheck(&self, source: u64, budget: Duration) {
+        let generation = self.lease.generation.load(AtomicOrdering::Acquire);
+        let Some(base) = self.desktop.watch_source().filter(|f| f.number == source) else {
+            return;
+        };
+        let remaining = budget.saturating_sub(base.started.elapsed());
+        if remaining <= Duration::from_millis(base.capture_ms)
+            || !self.lease.valid(generation)
+            || self.changed_since(source)
+        {
+            return;
+        }
+        // The window might already have painted during encoding. Wake the
+        // existing sampler now, without adding a second capture producer.
+        *self.lease.pending_read.lock().unwrap() = Some(PendingRead {
+            source,
+            generation,
+            epoch: base.epoch,
+            deadline: base.started + budget,
+        });
+        self.lease.recheck.notify_one();
+    }
+
     pub(crate) fn retire_if_changed(&self, source: u64, args: &Value) {
         if args["frame"].as_u64() != Some(source) {
             return;
@@ -181,6 +252,7 @@ impl TextWatch {
     pub(crate) fn pause(&self) {
         self.lease.generation.fetch_or(1, AtomicOrdering::AcqRel);
         self.lease.clear();
+        self.lease.sampled.notify_one();
     }
 
     pub(crate) fn resume(&self) {
@@ -204,18 +276,7 @@ impl TextWatch {
     }
 
     pub(crate) fn changed_since(&self, frame: u64) -> bool {
-        self.lease.latest.lock().ok().is_some_and(|slot| {
-            slot.as_ref().is_some_and(|candidate| {
-                candidate.source == frame
-                    && self.lease.valid(candidate.generation)
-                    && candidate.fresh_at(Instant::now())
-                    && self.desktop.next.load(AtomicOrdering::Acquire) == candidate.frame.number
-                    && platform::foreground_matches(&candidate.frame.windows)
-                    && self.desktop.watch_source().is_some_and(|base| {
-                        base.number == frame && compatible_view(&base, &candidate.frame)
-                    })
-            })
-        })
+        self.desktop.ready_candidate(&self.lease, frame)
     }
 
     /// Only the controller may promote a candidate at a model boundary.
@@ -241,6 +302,44 @@ impl TextWatch {
 }
 
 impl Desktop {
+    fn ready_candidate(&self, lease: &Lease, frame: u64) -> bool {
+        lease.latest.lock().ok().is_some_and(|slot| {
+            slot.as_ref().is_some_and(|candidate| {
+                candidate.source == frame
+                    && lease.valid(candidate.generation)
+                    && candidate.fresh_at(Instant::now())
+                    && self.next.load(AtomicOrdering::Acquire) == candidate.frame.number
+                    && platform::foreground_matches(&candidate.frame.windows)
+                    && self.watch_source().is_some_and(|base| {
+                        base.number == frame && compatible_view(&base, &candidate.frame)
+                    })
+            })
+        })
+    }
+
+    /// Called before acquiring the camera gate, so a late candidate can
+    /// still arrive. Keep the same absolute deadline, never start a new one.
+    pub(in crate::tools) async fn await_scheduled_read(&self, turn: &str) {
+        let Some(lease) = self.text_watch.lock().ok().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        let Some(read) = lease.take_read(turn) else {
+            return;
+        };
+        if self
+            .watch_source()
+            .is_none_or(|f| f.number != read.source || f.epoch != read.epoch)
+        {
+            return;
+        }
+        let remaining = read.deadline.saturating_duration_since(Instant::now());
+        lease
+            .wait_for_readback(read.generation, remaining, || {
+                read.epoch != physical_epoch() || self.ready_candidate(&lease, read.source)
+            })
+            .await;
+    }
+
     pub(crate) fn watch_text(
         self: &Arc<Self>,
         turn_id: &str,
@@ -256,6 +355,9 @@ impl Desktop {
             done: CancellationToken::new(),
             generation: AtomicU64::new(0),
             resumed: tokio::sync::Notify::new(),
+            recheck: tokio::sync::Notify::new(),
+            pending_read: Mutex::default(),
+            sampled: tokio::sync::Notify::new(),
             latest: Mutex::default(),
         });
         if let Some(old) = std::mem::replace(
@@ -277,7 +379,7 @@ impl Desktop {
         let actor = self.clone();
         tokio::spawn(async move {
             let mut delay = initial_delay(read_only, capture_ms);
-            while let Some(generation) = lease.next_sample(delay).await {
+            while let Some((generation, recheck)) = lease.next_sample(delay).await {
                 let worker = actor.clone();
                 let bound = lease.clone();
                 let began = Instant::now();
@@ -297,8 +399,10 @@ impl Desktop {
                             || old.generation != c.generation
                     })
                 });
-                delay = next_delay(delay, began.elapsed(), changed);
+                delay = next_delay(delay, began.elapsed(), changed || recheck);
                 *slot = result.filter(|c| lease.valid(c.generation));
+                drop(slot);
+                lease.sampled.notify_one();
             }
             lease.clear();
             lease.done.cancel();
@@ -369,8 +473,9 @@ impl Desktop {
         {
             return None;
         }
+        let shell = super::shell_scene::Layer::detect(&windows);
         let label = if base.view == base.mapping {
-            "FULL"
+            shell.map_or("FULL", super::shell_scene::Layer::header)
         } else {
             "ACTIVE"
         };
@@ -389,6 +494,7 @@ impl Desktop {
                     && old.frame.fingerprint == fingerprint
                     && old.frame.view == base.view
                     && old.frame.redacted == masks.any
+                    && old.frame.shell == shell
                     && !stack_changed(&old.frame, &windows)
             })
             .map(|old| old.frame.jpeg.clone());
@@ -416,6 +522,7 @@ impl Desktop {
             reused_encoding,
             redacted: masks.any,
             foreground_recovered: masks.foreground_recovered,
+            shell,
             comparison: None,
             foreground_verified: false,
             // Never inherit focus/selection from the old receiver.
@@ -882,19 +989,135 @@ mod tests {
         assert!(done.is_cancelled());
     }
 
+    fn test_lease() -> Lease {
+        Lease {
+            turn: "synthetic".into(),
+            cancel: CancellationToken::new(),
+            session_stop: CancellationToken::new(),
+            done: CancellationToken::new(),
+            generation: AtomicU64::new(0),
+            resumed: tokio::sync::Notify::new(),
+            recheck: tokio::sync::Notify::new(),
+            pending_read: Mutex::default(),
+            sampled: tokio::sync::Notify::new(),
+            latest: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn fast_continuous_recheck_deadline_is_turn_local_single_use_and_generation_bound() {
+        let lease = test_lease();
+        let ticket = || PendingRead {
+            source: 42,
+            generation: 0,
+            epoch: InputEpoch::default(),
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        *lease.pending_read.lock().unwrap() = Some(ticket());
+        assert!(lease.take_read("other-turn").is_none());
+        assert_eq!(lease.take_read("synthetic").unwrap().source, 42);
+        assert!(lease.take_read("synthetic").is_none());
+        *lease.pending_read.lock().unwrap() = Some(PendingRead {
+            deadline: Instant::now(),
+            ..ticket()
+        });
+        assert!(lease.take_read("synthetic").is_none());
+        *lease.pending_read.lock().unwrap() = Some(ticket());
+        lease.generation.store(2, AtomicOrdering::Release);
+        assert!(lease.take_read("synthetic").is_none());
+        *lease.pending_read.lock().unwrap() = Some(PendingRead {
+            generation: 2,
+            ..ticket()
+        });
+        lease.stop();
+        assert!(lease.take_read("synthetic").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fast_continuous_recheck_overlaps_dispatch_without_extending_the_deadline() {
+        for (ready_after, expected) in [(20, 65), (90, 90), (300, 180)] {
+            let lease = test_lease();
+            let ms = Duration::from_millis;
+            let start = tokio::time::Instant::now();
+            let ready = std::cell::Cell::new(false);
+            let publish = async {
+                tokio::time::sleep(ms(ready_after)).await;
+                ready.set(true);
+                lease.sampled.notify_one();
+            };
+            let read = async {
+                tokio::time::sleep(ms(65)).await;
+                lease
+                    .wait_for_readback(0, ms(180).saturating_sub(start.elapsed()), || ready.get())
+                    .await;
+                let elapsed = start.elapsed().as_millis();
+                assert!((expected..=expected + 2).contains(&elapsed));
+            };
+            tokio::join!(publish, read);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fast_continuous_recheck_ends_on_candidate_stop_or_absolute_deadline() {
+        let lease = test_lease();
+        let mut sample = Box::pin(lease.next_sample(PERIOD));
+        assert!(futures::poll!(&mut sample).is_pending());
+        lease.recheck.notify_one();
+        assert_eq!(sample.await, Some((0, true)));
+        let limit = Duration::from_millis(280);
+        let ready = std::cell::Cell::new(true);
+        let mut current = Box::pin(lease.wait_for_readback(0, limit, || ready.get()));
+        assert!(futures::poll!(&mut current).is_ready());
+        ready.set(false);
+        let mut changed = Box::pin(lease.wait_for_readback(0, limit, || ready.get()));
+        assert!(futures::poll!(&mut changed).is_pending());
+        tokio::time::advance(Duration::from_millis(70)).await;
+        ready.set(true);
+        lease.sampled.notify_one();
+        assert!(futures::poll!(&mut changed).is_ready());
+        let mut quiet = Box::pin(lease.wait_for_readback(0, limit, || false));
+        assert!(futures::poll!(&mut quiet).is_pending());
+        tokio::time::advance(Duration::from_millis(210)).await;
+        lease.sampled.notify_one();
+        assert!(futures::poll!(&mut quiet).is_pending());
+        tokio::time::advance(Duration::from_millis(71)).await;
+        assert!(futures::poll!(&mut quiet).is_ready());
+        let mut stopped = Box::pin(lease.wait_for_readback(0, limit, || false));
+        assert!(futures::poll!(&mut stopped).is_pending());
+        lease.session_stop.cancel();
+        assert!(futures::poll!(&mut stopped).is_ready());
+    }
+
+    #[tokio::test]
+    #[ignore = "offline wall-time comparison using synthetic sampler events; no desktop or model"]
+    async fn fast_continuous_recheck_wall_times() {
+        for (delay, limit) in [(0, 240), (80, 240), (180, 240), (300, 360), (500, 240)] {
+            let lease = test_lease();
+            let ready = std::cell::Cell::new(delay == 0);
+            let start = Instant::now();
+            let immediate = ready.get();
+            let publish = async {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                ready.set(true);
+                lease.sampled.notify_one();
+            };
+            let read = async {
+                lease
+                    .wait_for_readback(0, Duration::from_millis(limit), || ready.get())
+                    .await;
+                (ready.get(), start.elapsed())
+            };
+            let (_, (adaptive, elapsed)) = tokio::join!(publish, read);
+            println!("candidate_ms={delay} cap_ms={limit} immediate_hit={immediate} adaptive_hit={adaptive} wait_ms={:.2}",
+                elapsed.as_secs_f64() * 1000.);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn fast_continuous_sleeps_through_review_and_resets_idle_delay_after_input() {
         let watch = TextWatch {
             desktop: Arc::new(Desktop::default()),
-            lease: Arc::new(Lease {
-                turn: "test".into(),
-                cancel: CancellationToken::new(),
-                session_stop: CancellationToken::new(),
-                done: CancellationToken::new(),
-                generation: AtomicU64::new(0),
-                resumed: tokio::sync::Notify::new(),
-                latest: Mutex::default(),
-            }),
+            lease: Arc::new(test_lease()),
         };
         let mut next = Box::pin(watch.lease.next_sample(Duration::from_millis(900)));
         assert!(futures::poll!(&mut next).is_pending());
@@ -904,7 +1127,7 @@ mod tests {
         watch.resume();
         assert!(futures::poll!(&mut next).is_pending());
         tokio::time::advance(PERIOD).await;
-        assert_eq!(next.await, Some(2));
+        assert_eq!(next.await, Some((2, false)));
         watch.pause();
         watch.lease.session_stop.cancel();
         assert_eq!(watch.lease.next_sample(PERIOD).await, None);

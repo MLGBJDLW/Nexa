@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test('desktop overlays have a transparent first paint while the application renderer is delayed', async ({page}) => {
   await page.route('**/src/main.tsx*', route=>route.fulfill({contentType:'text/javascript',body:''}));
-  for (const path of ['/desktop-control-status', '/fast-pointer-reply']) {
+  for (const path of ['/desktop-control-status', '/fast-pointer-reply','/fast-drawing?session=paint']) {
     await page.goto(path);
     const splash=page.getByTestId('startup-splash');
     await expect(splash).toHaveCount(1);
@@ -13,6 +13,186 @@ test('desktop overlays have a transparent first paint while the application rend
   }
   await page.goto('/');
   await expect(page.getByTestId('startup-splash')).toBeVisible();
+});
+
+test('local pen is available before the first request and never starts a chat or a screen capture', async ({page})=>{
+  await page.setViewportSize({width:324,height:140});
+  await page.addInitScript(()=>{
+    localStorage.setItem('nexa-locale','en');
+    const host=window as any;
+    host.calls=[];
+    host.__TAURI_INTERNALS__={
+      metadata:{currentWindow:{label:'desktop-control-status'},currentWebview:{label:'desktop-control-status'}},
+      transformCallback(){return 1;},unregisterCallback(){},
+      async invoke(command:string,args:any){
+        if(command==='plugin:event|listen')return 1;
+        if(command==='desktop_control_status_cmd')return [];
+        if(command==='read_computer_use_panel_cmd')return {owner:'pen-test',revision:1,collapsed:false,
+          data:{epoch:'one',annotationAvailable:true,canSend:true,pet:true,notice:'',busy:false,workspaceId:null}};
+        if(command==='fast_drawing_cmd'){
+          host.calls.push([command,args.owner,args.epoch]);
+          args.updates.onmessage(true);
+        }
+        if(command==='computer_use_panel_action_cmd')host.calls.push([command,args.action.kind]);
+        if(/agent_chat|capture_desktop|create_fast_workspace/.test(command))host.calls.push(command);
+        return null;
+      },
+    };
+  });
+  await page.goto('/desktop-control-status');
+  const pen=page.getByTestId('fast-draw');
+  await pen.click();
+  await expect(pen).toHaveAttribute('aria-pressed','true');
+  await page.locator('.cu-button:has(.lucide-eraser)').click();
+  expect(await page.evaluate(()=>(window as any).calls)).toEqual([
+    ['fast_drawing_cmd','pen-test','one'],['computer_use_panel_action_cmd','clear'],
+  ]);
+});
+
+for (const pet of [true, false]) {
+  test('Nexa Mode keeps task grants off the input bar with ' + (pet ? 'the pet' : 'the logo'), async ({page}, info) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 293, height: 390 });
+    await page.addInitScript(enabled => {
+      localStorage.setItem('nexa-locale', 'zh-CN');
+      const host = window as any;
+      host.actions = [];
+      host.__TAURI_INTERNALS__ = {
+        metadata: {currentWindow:{label:'desktop-control-status'}, currentWebview:{label:'desktop-control-status'}},
+        transformCallback(){return 1;}, unregisterCallback(){},
+        async invoke(command:string, args:any) {
+          if (command === 'plugin:event|listen') return 1;
+          if (command === 'desktop_control_status_cmd') return [];
+          if (command === 'computer_use_panel_action_cmd') host.actions.push(args.action);
+          if (command === 'read_computer_use_panel_cmd') return {
+            owner:'fixture',revision:1,collapsed:false,
+            data:{epoch:'one',workflowAvailable:true,annotationAvailable:true,canRecall:true,
+              canSend:true,pet:enabled,notice:'',busy:false,workspaceId:null},
+          };
+          return null;
+        },
+      };
+    }, pet);
+    await page.goto('/desktop-control-status');
+    const bar = page.getByTestId('computer-use-panel');
+    const field = bar.getByRole('textbox');
+    const grip = bar.locator('.cu-avatar');
+    const tools = bar.getByTestId('fast-task-controls');
+    const capture = async (state:string) => {
+      expect(await bar.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await expect(field).toBeInViewport({ ratio: 1 });
+      await expect(bar.getByTestId('fast-draw')).toBeInViewport({ ratio: 1 });
+      await expect(bar.locator('.cu-bar .lucide-workflow,[title],[role=tooltip]')).toHaveCount(0);
+      await page.mouse.move(1, 380);
+      await bar.screenshot({ path:info.outputPath((pet ? 'pet-' : 'logo-') + state + '.png'),
+        animations:'disabled', omitBackground:true });
+    };
+    await expect(field).toBeFocused();
+    await expect(bar.getByRole('button',{name:'继续上次任务'})).toBeInViewport({ratio:1});
+    await expect(grip).toHaveAttribute('aria-keyshortcuts','Shift+F10');
+    await expect(grip).toHaveAttribute('aria-description',/任务与屏幕标注/);
+    await capture('narrow-idle');
+    await field.fill('先点历史记录再点五月再向下滚动');
+    await expect(tools).toHaveCount(0);
+    await expect(bar.getByTestId('fast-task-tools')).toHaveCount(0);
+    await capture('narrow-draft');
+    await grip.press('Shift+F10');
+    if (pet) {
+      const extra = bar.getByRole('button', { name:'任务与屏幕标注' });
+      await expect(extra).toBeInViewport({ ratio: 1 });
+      await extra.press('Enter');
+    }
+    await expect(tools).toBeFocused();
+    await expect(bar.getByTestId('fast-task-direct')).toBeInViewport({ ratio: 1 });
+    await capture('secondary');
+    await page.keyboard.press('Escape');
+    await expect(grip).toBeFocused();
+    await expect(tools).toHaveCount(0);
+    await expect(field).toHaveValue('先点历史记录再点五月再向下滚动');
+    await field.fill('');
+    await grip.click({button:'right'});
+    if (pet) await bar.getByTestId('fast-task-tools').click();
+    await bar.getByTestId('fast-task-opt-in').check();
+    await tools.getByRole('button', {name:'关闭', exact:true}).click();
+    await expect(field).toBeFocused();
+    await page.setViewportSize({ width: 530, height: 390 });
+    const query = '我已经在浏览器输入百炼了，帮我到官网查一下 Token Plan 还剩多少额度';
+    await field.fill(query);
+    await expect(tools).toHaveCount(0);
+    await capture('wide-draft');
+    await field.press('Enter');
+    await expect.poll(()=>page.evaluate(()=>(window as any).actions)).toEqual([
+      {kind:'submit',epoch:'one',text:query,id:expect.any(String)},
+    ]);
+    await expect(tools).toHaveCount(0);
+  });
+}
+
+test.describe('desktop drawing at fractional scaling',()=>{
+  test.use({deviceScaleFactor:1.5,viewport:{width:980,height:640}});
+  test('draw, undo, clear, pin, resume and exit without sharing pointer data',async({page},info)=>{
+    await page.addInitScript(()=>{
+      localStorage.setItem('nexa-locale','en');
+      const host=window as any;
+      host.drawing=[];
+      host.__TAURI_INTERNALS__={
+        metadata:{currentWindow:{label:'fast-drawing'},currentWebview:{label:'fast-drawing'}},
+        transformCallback(){return 1;},unregisterCallback(){},
+        async invoke(command:string,args:any){
+          if(command==='plugin:event|listen')return 1;
+          if(command==='fast_drawing_surface_cmd'){
+            if(args.updates)host.resume=args.updates.onmessage;
+            if(args.action!=='keepAlive')host.drawing.push([args.action,args.token,Object.keys(args).sort()]);
+          }
+          return null;
+        },
+      };
+    });
+    await page.goto('/fast-drawing?session=paint');
+    await page.waitForFunction(()=>!!(window as any).resume);
+    const layer=page.getByTestId('desktop-ink');
+    const toolbar=page.getByRole('toolbar');
+    const drag=async(x:number,y:number,u:number,v:number)=>{
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(u,v,{steps:8});
+      await page.mouse.up();
+    };
+    await drag(170,380,340,250);
+    await expect(layer.locator('path')).toHaveAttribute('d',/^M170 380 L340 250 /);
+    await toolbar.getByRole('button',{name:/Highlighter/}).click();
+    await page.keyboard.down('Shift');
+    await drag(370,232,547,245);
+    await page.keyboard.up('Shift');
+    await expect(layer.locator('polyline')).toHaveAttribute('points','370,232 547,232');
+    await expect(layer.locator('polyline')).toHaveAttribute('opacity','0.43');
+    await toolbar.getByRole('button',{name:'Rectangle'}).click();
+    await toolbar.getByRole('button',{name:'#21e6c1'}).click();
+    await drag(595,300,362,178);
+    await expect(layer.locator('rect')).toHaveAttribute('x','362');
+    await expect(layer.locator('rect')).toHaveAttribute('width','233');
+    await expect(layer.locator('rect')).toHaveAttribute('fill','#21e6c1');
+    await page.keyboard.press('Control+z');
+    await expect(layer.locator('rect')).toHaveCount(0);
+    await page.keyboard.press('Control+y');
+    await expect(layer.locator('rect')).toHaveCount(1);
+    await page.addStyleTag({content:'body::before{content:"Export selection";position:fixed;inset:0;z-index:-1;background:#edf1f7;color:#172741;padding:219px 0 0 382px;font:21px system-ui}'});
+    await page.screenshot({path:info.outputPath('desktop-ink.png')});
+    await toolbar.getByRole('button',{name:'Done'}).click();
+    await expect(toolbar).toHaveCount(0);
+    await expect(layer.locator('rect')).toHaveCount(1);
+    await expect(layer).toHaveCSS('pointer-events','none');
+    await page.evaluate(()=>(window as any).resume(true));
+    await toolbar.getByRole('button',{name:'Clear All'}).click();
+    await expect(layer.locator(':scope > *')).toHaveCount(0);
+    await toolbar.getByRole('button',{name:'Undo'}).click();
+    await expect(layer.locator('rect')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(toolbar).toHaveCount(0);
+    expect(await page.evaluate(()=>(window as any).drawing)).toEqual([
+      ['ready','paint',['action','token','updates']],['pin','paint',['action','token']],['close','paint',['action','token']],
+    ]);
+  });
 });
 
 test.describe('Pet over the native editor', () => {

@@ -26,20 +26,21 @@ pub(super) struct MessageMetrics {
     pub(super) hash: u64,
     pub(super) fingerprint: prompt_cache::PromptCacheMessageFingerprint,
     pub(super) serialized: String,
-    pub(super) text_hash: u64,
 }
 
 impl MessageMetrics {
     fn analyze(model: &str, message: &Message) -> Self {
         let mut segments = BTreeMap::new();
         context::add_message_context_tokens(&mut segments, model, message);
-        // Tool results already include every part and tool call. Reuse that
-        // exact estimate instead of tokenizing their often very large text a
-        // second time for cache diagnostics.
-        let base_tokens = if message.role == Role::Tool {
-            segments.values().copied().sum()
-        } else {
-            estimate_message_tokens_for_model(model, message)
+        // Body segments already include document and image overhead. Assistant
+        // reasoning is accounted separately below. System sections have their
+        // own per-heading overhead and cannot stand in for the whole message.
+        let base_tokens = match message.role {
+            Role::User if message.tool_calls.is_none() => segments["conversation"],
+            Role::Assistant => segments["conversation"]
+                .saturating_add(segments.get("toolCalls").copied().unwrap_or_default()),
+            Role::Tool => segments["toolResults"],
+            _ => estimate_message_tokens_for_model(model, message),
         };
         let cache_tokens =
             base_tokens.saturating_add(message.reasoning_content.as_deref().map_or(0, |text| {
@@ -58,7 +59,6 @@ impl MessageMetrics {
             hash: prompt_cache::hash_text(&serialized),
             fingerprint: prompt_cache::message_fingerprint(message),
             serialized,
-            text_hash: prompt_cache::hash_text(&message.text_content()),
         }
     }
 }
@@ -131,7 +131,7 @@ impl ContextMetricsSnapshot {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct PrefixState {
     revisions: Vec<u64>,
     hasher: DefaultHasher,
@@ -198,6 +198,8 @@ pub(super) struct ContextMetrics {
     analyzed_tool_surfaces: usize,
     #[cfg(test)]
     analyzed_tool_messages: usize,
+    #[cfg(test)]
+    reused_tool_messages: usize,
 }
 
 impl ContextMetrics {
@@ -208,6 +210,58 @@ impl ContextMetrics {
         }
     }
 
+    fn bind_model(&mut self, key: &PromptCacheProfileKey, model: &str) {
+        if self.key.as_ref() != Some(key) || self.model != model {
+            self.messages.clear();
+            self.tools = None;
+            self.prefixes = Default::default();
+            self.observation = None;
+            self.key = Some(key.clone());
+            self.model = model.to_string();
+        }
+    }
+
+    // The physical request is counted before canonical compaction and cache
+    // diagnostics. Borrow only immutable analyses for the same model and exact
+    // revisions still present in the canonical input. Never transplant
+    // provider occupancy, projected messages, or an eviction decision.
+    fn reuse_projection(
+        &mut self,
+        projected: &Self,
+        key: &PromptCacheProfileKey,
+        model: &str,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) {
+        if projected.key.as_ref() != Some(key) || projected.model != model {
+            return;
+        }
+        self.bind_model(key, model);
+        if self.messages.is_empty() {
+            // PrefixState::hash rechecks the complete cached revision prefix.
+            self.prefixes = projected.prefixes.clone();
+        }
+        for message in messages {
+            let revision = message.revision();
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.messages.entry(revision) {
+                if let Some(entry) = projected.messages.get(&revision) {
+                    slot.insert(Arc::clone(entry));
+                    #[cfg(test)]
+                    {
+                        self.reused_tool_messages += usize::from(message.role == Role::Tool);
+                    }
+                }
+            }
+        }
+        if let Some(surface) = projected
+            .tools
+            .as_ref()
+            .filter(|surface| surface.matches(tools))
+        {
+            self.tools = Some(Arc::clone(surface));
+        }
+    }
+
     pub(super) fn snapshot(
         &mut self,
         key: PromptCacheProfileKey,
@@ -215,14 +269,7 @@ impl ContextMetrics {
         messages: &[Message],
         tools: &[ToolDefinition],
     ) -> ContextMetricsSnapshot {
-        if self.key.as_ref() != Some(&key) || self.model != model {
-            self.messages.clear();
-            self.tools = None;
-            self.prefixes = Default::default();
-            self.observation = None;
-            self.key = Some(key);
-            self.model = model.to_string();
-        }
+        self.bind_model(&key, model);
         let reachable = messages
             .iter()
             .map(Message::revision)
@@ -264,15 +311,29 @@ impl ContextMetrics {
     }
 
     fn input_tokens(&self, snapshot: &ContextMetricsSnapshot) -> u32 {
-        self.input_measurement(snapshot).0
+        self.calibrated_input(snapshot).map_or_else(
+            || snapshot.breakdown(None).total_tokens,
+            |(tokens, _)| tokens,
+        )
     }
 
-    fn input_measurement(
+    fn measured_breakdown(
         &self,
         snapshot: &ContextMetricsSnapshot,
-    ) -> (u32, context::ContextMeasurement) {
-        let estimated = snapshot.breakdown(None).total_tokens;
-        let Some(observed) = self.observation.as_ref().filter(|observed| {
+    ) -> context::ContextUsageBreakdown {
+        let Some((tokens, measurement)) = self.calibrated_input(snapshot) else {
+            return snapshot.breakdown(None);
+        };
+        let mut breakdown = snapshot.breakdown(Some(tokens));
+        breakdown.measurement = Some(measurement);
+        breakdown
+    }
+
+    fn calibrated_input(
+        &self,
+        snapshot: &ContextMetricsSnapshot,
+    ) -> Option<(u32, context::ContextMeasurement)> {
+        let observed = self.observation.as_ref().filter(|observed| {
             observed.tool_hash == snapshot.tools.hash
                 && observed.message_hashes.len() <= snapshot.messages.len()
                 && observed
@@ -280,9 +341,7 @@ impl ContextMetrics {
                     .iter()
                     .zip(&snapshot.messages)
                     .all(|(old, new)| *old == new.hash)
-        }) else {
-            return (estimated, context::ContextMeasurement::Estimated);
-        };
+        })?;
         let tail = snapshot.messages[observed.message_hashes.len()..]
             .iter()
             .flat_map(|message| message.segments.values())
@@ -291,14 +350,14 @@ impl ContextMetrics {
         // The provider measured this exact prefix and tool surface. Applying
         // the full local estimate again defeats calibration when it overcounts
         // opaque replay, images or a different provider tokenizer.
-        (
+        Some((
             observed.actual_tokens.saturating_add(tail),
             if tail == 0 {
                 context::ContextMeasurement::Provider
             } else {
                 context::ContextMeasurement::ProviderPlusEstimate
             },
-        )
+        ))
     }
 
     fn observe(&mut self, snapshot: &ContextMetricsSnapshot, actual_tokens: Option<u32>) {
@@ -317,7 +376,8 @@ impl ContextMetrics {
 
     #[cfg(test)]
     pub(super) fn analyzed_tool_message_count(&self) -> usize {
-        self.analyzed_tool_messages
+        // Count tool analyses whether performed here or during wire preflight.
+        self.analyzed_tool_messages + self.reused_tool_messages
     }
 }
 
@@ -363,9 +423,7 @@ impl AgentExecutor {
             &messages,
             tools,
         );
-        let (tokens, measurement) = metrics.input_measurement(&snapshot);
-        let mut breakdown = snapshot.breakdown(Some(tokens));
-        breakdown.measurement = Some(measurement);
+        let mut breakdown = metrics.measured_breakdown(&snapshot);
         breakdown.budget = window.budget_snapshot();
         breakdown.runtime_provider = if projection.is_none() || selected_route.is_some() {
             Some(resolved_route.provider_family.clone())
@@ -429,9 +487,7 @@ impl AgentExecutor {
             messages,
             tools,
         );
-        let (tokens, measurement) = metrics.input_measurement(&snapshot);
-        let mut breakdown = snapshot.breakdown(Some(tokens));
-        breakdown.measurement = Some(measurement);
+        let mut breakdown = metrics.measured_breakdown(&snapshot);
         breakdown.budget = window.budget_snapshot();
         breakdown.runtime_provider = self
             .config
@@ -447,15 +503,17 @@ impl AgentExecutor {
         messages: &[Message],
         tools: &[ToolDefinition],
     ) -> ContextMetricsSnapshot {
-        self.context_metrics
+        let key = self.provider.prompt_cache_profile(model).key;
+        let mut metrics = self
+            .context_metrics
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .snapshot(
-                self.provider.prompt_cache_profile(model).key,
-                model,
-                messages,
-                tools,
-            )
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Opportunistic only. Do not wait for or retain the projection lock
+        // during tokenization of omitted or edited canonical messages.
+        if let Ok(projected) = self.projected_context_metrics.try_lock() {
+            metrics.reuse_projection(&projected, &key, model, messages, tools);
+        }
+        metrics.snapshot(key, model, messages, tools)
     }
 
     pub(super) fn context_usage_breakdown(
@@ -537,6 +595,105 @@ mod tests {
             description: "Read a file".into(),
             parameters: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}}),
         }
+    }
+
+    #[test]
+    fn reused_counts_match_full_estimates_across_roles_parts_and_tool_calls() {
+        use crate::llm::{document, ContentPart, ToolCallRequest};
+        let office = document::tests::office_request(document::DOCX);
+        let doc = &office.messages[0].parts[1];
+        for model in ["gpt-4.1", "gpt-4"] {
+            for role in [Role::User, Role::Assistant, Role::Tool, Role::System] {
+                for flags in 0..16 {
+                    for body in [
+                        "",
+                        "中文 + English 👀",
+                        "rules\n## Runtime context\n🔍\n## Active task plan\ncheck",
+                    ] {
+                        let mut message = Message::text(role.clone(), body);
+                        if flags & 1 != 0 {
+                            message.parts.push(ContentPart::Image {
+                                media_type: "image/png".into(),
+                                data: "AAAA".repeat(512),
+                            });
+                        }
+                        if flags & 2 != 0 {
+                            message.parts.push(doc.clone());
+                        }
+                        if flags & 4 != 0 {
+                            message.reasoning_content = Some("思考 test".into());
+                        }
+                        if flags & 8 != 0 {
+                            message.tool_calls = Some(vec![ToolCallRequest {
+                                id: "call-1".into(),
+                                name: "observe".into(),
+                                arguments: r#"{"target":"本地模拟"}"#.into(),
+                                thought_signature: None,
+                            }]);
+                        }
+                        let counted = MessageMetrics::analyze(model, &message);
+                        let full = estimate_message_tokens_for_model(model, &message);
+                        let reasoning = message
+                            .reasoning_content
+                            .as_deref()
+                            .map_or(0, |text| estimate_tokens_for_model(model, text));
+                        assert_eq!(counted.base_tokens, full, "{model} {role:?} {flags}");
+                        assert_eq!(
+                            counted.cache_tokens,
+                            full + reasoning,
+                            "{model} {role:?} {flags}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn projection_reuses_only_matching_local_analyses_and_never_provider_occupancy() {
+        let model = "gpt-4o";
+        let mut projected = ContextMetrics::default();
+        let mut canonical = ContextMetrics::default();
+        let mut messages = vec![
+            Message::text(Role::System, "policy"),
+            Message::text(Role::User, "question"),
+            Message::text_with_name(Role::Tool, "stable".repeat(1000), "call-1"),
+        ];
+        let mut tools = vec![tool()];
+        let wire = projected.snapshot(key(model), model, &messages, &tools);
+        projected.observe(&wire, Some(77_777));
+        canonical.reuse_projection(&projected, &key(model), model, &messages, &tools);
+        let local = canonical.snapshot(key(model), model, &messages, &tools);
+        assert_eq!(canonical.analyzed_messages, 0);
+        assert_eq!(canonical.analyzed_tool_surfaces, 0);
+        assert!(Arc::ptr_eq(&wire.messages[2], &local.messages[2]));
+        assert!(Arc::ptr_eq(&wire.tools, &local.tools));
+        assert_eq!(local.prefix_hashes, wire.prefix_hashes);
+        assert_eq!(canonical.measured_breakdown(&local), wire.breakdown(None));
+        assert_eq!(projected.measured_breakdown(&wire).total_tokens, 77_777);
+
+        // Only the matching tool result survives in the next canonical input.
+        messages.remove(0);
+        messages[0] = Message::text(Role::User, "updated question");
+        tools[0].description.push_str(" with changed parameters");
+        let mut edited = ContextMetrics::default();
+        edited.reuse_projection(&projected, &key(model), model, &messages, &tools);
+        let next = edited.snapshot(key(model), model, &messages, &tools);
+        let cold = ContextMetrics::default().snapshot(key(model), model, &messages, &tools);
+        assert_eq!(next.prefix_hashes, cold.prefix_hashes);
+        assert_eq!(next.breakdown(None), cold.breakdown(None));
+        assert_eq!(edited.analyzed_messages, 1);
+        assert_eq!(edited.messages.len(), 2);
+        assert!(Arc::ptr_eq(&next.messages[1], &wire.messages[2]));
+        assert!(!Arc::ptr_eq(&next.tools, &wire.tools));
+
+        let mut alternate_key = key(model);
+        alternate_key.endpoint_id.push_str("-other");
+        let mut alternate = ContextMetrics::default();
+        alternate.reuse_projection(&projected, &alternate_key, model, &messages, &tools);
+        alternate.reuse_projection(&projected, &key(model), "gpt-4", &messages, &tools);
+        assert!(alternate.messages.is_empty());
+        assert!(alternate.tools.is_none());
     }
 
     #[test]
