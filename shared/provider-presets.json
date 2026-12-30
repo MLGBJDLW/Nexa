@@ -35084,13 +35084,15 @@
       {
         "id": "Pro/moonshotai/Kimi-K2.6",
         "name": "Pro/moonshotai/Kimi-K2.6",
-        "status": "active",
+        "status": "deprecated",
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-30",
         "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "contextTokens": 262144,
         "supportsTools": true,
-        "supportsStructuredOutput": true
+        "supportsStructuredOutput": true,
+        "deprecationDate": "2027-01-08",
+        "recommended": false
       },
       {
         "id": "Pro/zai-org/GLM-5.1",
@@ -35138,9 +35140,12 @@
         "contextTokens": 163840,
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-30",
         "source": "official",
-        "documentationRef": "https://www.siliconflow.cn/models/Pro%2Fdeepseek-ai%2FDeepSeek-V3.2"
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
+        "status": "deprecated",
+        "deprecationDate": "2027-01-08",
+        "recommended": false
       },
       {
         "id": "Qwen/Qwen3.5-397B-A17B",
@@ -36475,11 +36480,11 @@
         "id": "Pro/Qwen/Qwen2.5-7B-Instruct",
         "name": "Qwen2.5-7B-Instruct (Pro)",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "documentationRef": "https://www.siliconflow.cn/models",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "inputModalities": [
           "text"
         ],
@@ -36493,7 +36498,8 @@
         "contextTokens": 32768,
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "lastVerifiedAt": "2026-11-14"
+        "lastVerifiedAt": "2026-12-30",
+        "deprecationDate": "2027-01-08"
       }
     ]
   },

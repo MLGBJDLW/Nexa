@@ -9,5 +9,6 @@
   "(?:^|/)(?:embeddinggemma(?:-2|-biomed)?|nemotron-3[.]5-decision|clef-2)(?::|$)",
   "(?:^|/)(?:gemini-(?:[0-9][a-z0-9.-]*-live|live-(?:duplex-)?[0-9]+)(?:-|$)|qwen-audio-[0-9.]+-(?:realtime|live|understanding)(?:-|$)|qwen[0-9.]+-(?:omni|livetranslate)-[a-z0-9.-]+-realtime(?:-|$))",
   "^scaledown/toolcall(?:-fast)?(?::free)?$",
+  "(?:^|/)(?:muse-realtime-voice-1[.]0|glm-realtime(?:-flash|-air)?|amazon[.]nova-2(?:-5)?-sonic(?:-v1:0)?|decision-models/baseten-(?:bison|groundhog|elephant-9b|mammoth-27b|joey-2b)-latest)$",
   ":batch$"
 ]

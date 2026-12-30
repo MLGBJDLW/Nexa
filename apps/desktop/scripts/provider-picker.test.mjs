@@ -600,3 +600,20 @@ test('OpenRouter TEE and free routes keep separate saved and active identities',
     assert.equal(alias.supportsStructuredOutput, current.supportsStructuredOutput);
   }
 });
+
+test('Baidu Qwen3 fixed dimensions are enforced at the picker boundary', () => {
+  const preset = findEmbeddingProviderPreset('https://qianfan.baidubce.com/v2');
+  assert.ok(preset);
+  for (const [id, dimensions] of [
+    ['qwen3-embedding-0.6b', 1024],
+    ['qwen3-embedding-4b', 2560],
+    ['qwen3-embedding-8b', 4096],
+  ]) {
+    const model = preset.models.find(row => row.id === id);
+    assert.ok(model, id);
+    assert.equal(model.descriptor.access, 'account_enablement');
+    assert.equal(embeddingDimensionsValid(model, dimensions), true);
+    assert.equal(embeddingDimensionsValid(model, dimensions - 1), false);
+    assert.equal(model.recommended, false);
+  }
+});

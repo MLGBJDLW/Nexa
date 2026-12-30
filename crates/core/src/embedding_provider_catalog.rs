@@ -140,6 +140,28 @@ mod tests {
     }
 
     #[test]
+    fn qianfan_qwen3_models_keep_fixed_dimensions_and_existing_default() {
+        let base = "https://qianfan.baidubce.com/v2";
+        let preset = find_embedding_provider(base).expect("qianfan preset");
+        assert_eq!(preset.api_style, EmbeddingApiStyle::Openai);
+        for (id, dimensions) in [
+            ("qwen3-embedding-0.6b", 1024),
+            ("qwen3-embedding-4b", 2560),
+            ("qwen3-embedding-8b", 4096),
+        ] {
+            let model = find_embedding_model(base, id).expect("qianfan model");
+            assert_eq!(model.dimensions, dimensions);
+            assert!(!model.supports_dimension_override);
+            assert!(!model.recommended);
+            assert_eq!(model.max_batch_size, Some(16));
+            assert_eq!(model.effective_input_tokens, Some(8192));
+            assert!(find_embedding_model("https://api.openai.com/v1", id).is_none());
+        }
+        assert_eq!(preset.models.iter().filter(|m| m.recommended).count(), 1);
+        assert!(preset.find_model("embedding-v1").unwrap().recommended);
+    }
+
+    #[test]
     fn exact_provider_and_model_controls_dimension_override() {
         let openai = find_embedding_model("https://api.openai.com/v1/", "text-embedding-3-small")
             .expect("openai model");

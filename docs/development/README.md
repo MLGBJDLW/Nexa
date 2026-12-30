@@ -13,6 +13,7 @@
 | [Image, video and embedding models, December 29](R7_MEDIA_MODELS.md) | Regional routes, image inputs, video pricing, embedding limits and published API evidence |
 | [Speech recognition and synthesis, December 29](R7_SPEECH_MODELS.md) | File and streaming adapters, provider model lists, languages and voice selection |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
+| [Model catalog follow-up, December 30](MODEL_CATALOG_EVIDENCE_2026_12_30.md) | Full endpoint matrix, R7 duplex coverage, Baidu, Pro route lifecycle and ACP pins |
 | [Model catalog check, December 29](MODEL_CATALOG_EVIDENCE_2026_12_29.md) | Five expired routes, dated Ling warning and three ACP pins |
 | [Model catalog check, December 28](MODEL_CATALOG_EVIDENCE_2026_12_28.md) | Scoped expiration review, public inventory coverage and three ACP pins |
 | [Model catalog check, December 27](MODEL_CATALOG_EVIDENCE_2026_12_27.md) | Seven TEE routes, six regional retirement advisories and three ACP pins |

@@ -689,7 +689,7 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
     ['qwen-code', '0.34.0', 'qwen', '@qwen-code/qwen-code'],
     ['qoder', '1.2.7', 'npx', '@qoder-ai/qodercli'],
-    ['minimax-code', '0.9.3', 'npx', '@minimax-ai/code-acp'],
+    ['minimax-code', '0.9.4', 'npx', '@minimax-ai/code-acp'],
   ]) {
     const row = agents.find(item => item.registryId === id);
     const pin = pack + '@' + version;
@@ -707,7 +707,7 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
   const compatibility = agents.find(entry => entry.id === 'acp-opencode-v2');
   assert.equal(canonical.registryId, 'opencode');
   assert.equal(compatibility.registryId, 'opencode-v2');
-  assert.deepEqual([canonical.registryVersion, compatibility.registryVersion], ['2.6.7', '2.6.7']);
+  assert.deepEqual([canonical.registryVersion, compatibility.registryVersion], ['2.7.0', '2.7.0']);
   assert.deepEqual(canonical.distribution.binary, compatibility.distribution.binary);
   assert.equal(Object.keys(canonical.distribution.binary).length, 8);
   for (const artifact of Object.values(canonical.distribution.binary)) {
@@ -820,3 +820,15 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
 }
 
 process.stdout.write('model catalog audit fixtures passed\n');
+
+// December 30: scope-specific non-chat IDs and verified distribution pins.
+for (const id of ['muse-realtime-voice-1.0','glm-realtime','glm-realtime-flash','glm-realtime-air','amazon.nova-2-5-sonic','amazon.nova-2-sonic-v1:0','decision-models/baseten-bison-latest']) {
+  assert.equal(isChatModelId(id), false, id);
+}
+for (const id of ['muse-ember-1.1','glm-5.4','amazon.nova-2-pro-v1:0','stepaudio-3-chat','gpt-audio']) assert.equal(isChatModelId(id), true, id);
+for(const [id,version] of [['kimchi','1.71.0'],['nova','1.1.72']]) {
+  const row=agents.find(a=>a.registryId===id);
+  assert.equal(row.registryVersion,version);
+  if(id==='nova') assert.deepEqual(row.args,['--yes','@compass-ai/nova@1.1.72','acp']);
+  else assert.equal(Object.values(row.distribution.binary).length,5);
+}
