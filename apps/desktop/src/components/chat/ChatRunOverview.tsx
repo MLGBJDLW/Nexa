@@ -403,10 +403,12 @@ export function ChatRunOverview({
           window.clearTimeout(suppressHoverTimerRef.current);
           suppressHoverTimerRef.current = null;
         }
-        // Sending the first message moves the composer from the center to the
-        // bottom. Do not let its indicator passing under the stationary pointer
-        // open a large tooltip that captures clicks on the new response.
-        if (hoverOpenTimerRef.current !== null) window.clearTimeout(hoverOpenTimerRef.current);
+      }}
+      onMouseMove={() => {
+        // Sending moves the composer under the stationary pointer. That
+        // generates an enter event, but only mouse movement should start
+        // hover intent. Keep click and keyboard focus independent.
+        if (detailsOpen || suppressHoverRef.current || hoverOpenTimerRef.current !== null) return;
         hoverOpenTimerRef.current = window.setTimeout(() => {
           hoverOpenTimerRef.current = null;
           if (pointerInsideRef.current && !suppressHoverRef.current && overviewRef.current?.matches(':hover')) {

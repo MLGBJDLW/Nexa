@@ -555,6 +555,11 @@ test('wraps an unbroken live thinking token inside the chat boundary', async ({ 
   ).__EMIT_STREAM_STEP__());
 
   const liveThinking = page.getByTestId('thinking-stream-content').last();
+  // The composer can finish its slide under the old Send position.
+  // Let the real hover delay elapse without moving the mouse.
+  await expect(page.getByTestId('chat-composer-layout')).toHaveCSS('transform', 'none');
+  await page.waitForTimeout(350);
+  await expect(page.getByTestId('chat-context-details')).toBeHidden();
   await page.locator('[data-testid="thinking-trace-toggle"][data-trace-state="active"]').click();
   await expect(liveThinking).toBeVisible();
   const geometry = await liveThinking.evaluate((node) => ({
