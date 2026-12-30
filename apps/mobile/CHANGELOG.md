@@ -2,11 +2,17 @@
 
 ## [0.6.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.28...nexa-mobile-v0.6.29) (2026-12-30)
 
+### Highlights
+
+- Open an installed app by name, including supported English and Simplified Chinese launcher labels. If the right app is already in front, Nexa keeps your current page.
+- Continue from opening an app to finding a named control. Nexa checks the screen again and can scroll a single identifiable list before asking for help.
+- The mobile control panel displays and reads a reply only when it belongs to the completed task. It discards unfinished replies after interruption and respects late input receipts.
+- Continuous voice input handles consecutive noise captions and recognizes more stop and takeover commands.
+- Select compatible OpenRouter Realtime models for duplex calls. Voice tools require a separate choice for each call.
 
 ### Features
 
-* **nexa-mode:** improve task continuity, voice, chat and worker controls ([#726](https://github.com/MLGBJDLW/Nexa/issues/726)) ([2c7440b](https://github.com/MLGBJDLW/Nexa/commit/2c7440b2c773bbc0eadd765b19fa04bcfcd7ed1c))
-* **nexa-mode:** verify long tasks, stream replies sooner and improve voice and worker controls ([285599c](https://github.com/MLGBJDLW/Nexa/commit/285599c4bbe3e919e99671bd86a368e97a2edce9))
+* **nexa-mode:** improve task continuity, voice, chat and worker controls ([#726](https://github.com/MLGBJDLW/Nexa/pull/726)) ([2c7440b](https://github.com/MLGBJDLW/Nexa/commit/2c7440b2c773bbc0eadd765b19fa04bcfcd7ed1c))
 
 ## [0.6.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.27...nexa-mobile-v0.6.28) (2026-12-29)
 
