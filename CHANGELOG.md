@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.22.32](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.31...nexa-monorepo-v0.22.32) (2026-12-30)
+
+
+### Features
+
+* **nexa-mode:** improve task continuity, voice, chat and worker controls ([#726](https://github.com/MLGBJDLW/Nexa/issues/726)) ([2c7440b](https://github.com/MLGBJDLW/Nexa/commit/2c7440b2c773bbc0eadd765b19fa04bcfcd7ed1c))
+* **nexa-mode:** verify long tasks, stream replies sooner and improve voice and worker controls ([285599c](https://github.com/MLGBJDLW/Nexa/commit/285599c4bbe3e919e99671bd86a368e97a2edce9))
+
+
+### Bug Fixes
+
+* **chat:** keep the context popover closed when the composer moves under a stationary pointer ([efb9a57](https://github.com/MLGBJDLW/Nexa/commit/efb9a57bf20e56db978ce2654c7d76ccf4477ce6))
+* **mobile:** load all pages of long control replies before display and speech ([c053436](https://github.com/MLGBJDLW/Nexa/commit/c05343625191b7860d19b5ee481165844750faf6))
+* **runtime:** pin nested execution futures before entering worker and model scopes ([34e52a0](https://github.com/MLGBJDLW/Nexa/commit/34e52a0d367a93c5f941b7bec5ab2172b95279b3))
+* **workers:** reserve stack space for isolated model retries on Windows ([57f3198](https://github.com/MLGBJDLW/Nexa/commit/57f31989e53ff2f29506ddf8ee5b669ca0c58a0d))
+
 ## [0.22.31](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.30...nexa-monorepo-v0.22.31) (2026-12-29)
 
 ### Highlights
