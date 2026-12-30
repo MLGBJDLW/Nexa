@@ -55,7 +55,7 @@ fn strip<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
     })
 }
 
-fn parts(text: &str) -> (&str, &str) {
+pub(super) fn parts(text: &str) -> (&str, &str) {
     let lower = text.to_ascii_lowercase();
     [
         "，然后",
@@ -230,6 +230,39 @@ fn project_workspace(db: &Database, id: &str) -> Result<Workspace, CoreError> {
     Workspace::validate(&roots)
 }
 
+/// Applies to the original typed instruction and to microphone handoffs.
+/// Restrict access before selecting a tool surface or suggesting a URL.
+pub fn forbids_screen(words: &str) -> bool {
+    has(
+        &task(words).to_lowercase(),
+        &[
+            "不要看屏幕",
+            "不要截图",
+            "不要截屏",
+            "别截图",
+            "别截屏",
+            "不共享屏幕",
+            "不看屏幕",
+            "不要读屏",
+            "不要用屏幕",
+            "只用工具",
+            "不用桌面",
+            "不要截圖",
+            "不要擷取",
+            "不看螢幕",
+            "without looking at my screen",
+            "no screenshots",
+            "no screen access",
+            "do not capture",
+            "don't capture",
+            "don't look at my screen",
+            "do not look at my screen",
+            "without screenshots",
+            "tools only",
+        ],
+    )
+}
+
 pub fn screen_only(words: &str) -> bool {
     has(
         &task(words).to_lowercase(),
@@ -254,6 +287,142 @@ pub fn screen_only(words: &str) -> bool {
     )
 }
 
+/// Keep natural "how much can I still use" requests aligned across source
+/// selection, completion checks, and the local label finder.
+pub(crate) fn asks_plan_amount(lower: &str) -> bool {
+    has(
+        lower,
+        &[
+            "套餐",
+            "额度",
+            "配额",
+            "token plan",
+            "tokenplan",
+            "token-plan",
+            "credits",
+        ],
+    ) && has(
+        lower,
+        &[
+            "还有多少",
+            "剩下多少",
+            "剩了多少",
+            "还能用多少",
+            "还可以用多少",
+            "还可用多少",
+        ],
+    )
+}
+
+// Never use an anonymous web reader as a substitute for a signed-in
+// dashboard. A tools-only request still cannot fall back to the screen.
+fn account_lookup(lower: &str) -> bool {
+    if asks_plan_amount(lower) {
+        return true;
+    }
+    has(
+        lower,
+        &[
+            "余额",
+            "餘額",
+            "余量",
+            "餘量",
+            "额度",
+            "配额",
+            "还剩",
+            "剩余",
+            "用量",
+            "balance",
+            "remaining",
+            "credits",
+            "quota",
+            "usage",
+        ],
+    ) && has(
+        lower,
+        &[
+            "我的",
+            "我们",
+            "账户",
+            "账号",
+            "帐号",
+            "账单",
+            "控制台",
+            "个人版",
+            "团队",
+            "余额",
+            "餘額",
+            "my ",
+            "our ",
+            "account",
+            "dashboard",
+            "billing",
+            "workspace",
+            "balance",
+            "剩余额度",
+            "剩余配额",
+            "还剩",
+            "余量",
+            "剩余量",
+            "remaining credits",
+            "remaining quota",
+            "credits left",
+        ],
+    )
+}
+
+/// A public navigation hint for the actor, never a launch or an account
+/// identifier. Keep explicit addresses, selected regions and tabs intact.
+/// Official routes: https://help.aliyun.com/zh/model-studio/token-plan-usage-quota
+pub fn account_navigation_hint(words: &str) -> Option<&'static str> {
+    let words = task(words);
+    let s = words.to_lowercase();
+    if !has(&s, &["token plan", "tokenplan", "token-plan"])
+        || forbids_screen(words)
+        || super::screen_goal::current_surface(words)
+        || !super::screen_goal(words)
+        || !(account_lookup(&s) || has(&s, &["用量", "额度", "配额", "usage", "quota", "credits"]))
+        || !has(
+            &s,
+            &["阿里云", "阿里巴巴", "百炼", "百煉", "aliyun", "alibaba"],
+        )
+        || has(
+            &s,
+            &[
+                "://",
+                "www.",
+                ".com",
+                ".cn",
+                "新加坡",
+                "国际",
+                "海外",
+                "singapore",
+                "international",
+                "global",
+                "ap-southeast",
+                "当前页",
+                "当前窗口",
+                "这个页面",
+                "this tab",
+                "current page",
+                "当前标签",
+            ],
+        )
+    {
+        return None;
+    }
+    Some(
+        if has(
+            &s,
+            &["团队", "組織", "组织", "團隊", "team", "organization"],
+        ) {
+            "For the mainland Alibaba Cloud Token Plan team console, prefer the visible team usage analysis or the official https://bailian.console.aliyun.com/cn-beijing/subscription/uac-admin/organization/usage in a verified browser address bar. Confirm the correct organization, seat and period. Stop if ambiguous or access is missing."
+        } else {
+            "For a mainland Alibaba Cloud personal Token Plan, prefer the signed-in usage detail page or the official https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal/usage-detail in a verified browser address bar. Check the account, region, plan and period on screen. This is not the cash balance or a public price. Never guess a login or change a subscription."
+        },
+    )
+}
+
 impl Plan {
     /// Only the local control bar calls this entry point. The default for a
     /// paired device, a live socket or a previously saved turn is unchanged.
@@ -266,20 +435,7 @@ impl Plan {
         let words = task(words);
         let s = words.to_lowercase();
         let limited = super::restrict_gestures(words);
-        let no_screen = preference == "tools"
-            || has(
-                &s,
-                &[
-                    "不要看屏幕",
-                    "不要截图",
-                    "不看屏幕",
-                    "只用工具",
-                    "不用桌面",
-                    "without looking at my screen",
-                    "no screenshots",
-                    "tools only",
-                ],
-            );
+        let no_screen = preference == "tools" || forbids_screen(words);
         let screen_only = !no_screen && (preference == "screen" || screen_only(words));
         let (head, tail) = parts(words);
         let lower_head = head.to_lowercase();
@@ -304,8 +460,12 @@ impl Plan {
                         "in my workspace",
                     ],
                 ));
+        // "Search this tab" refers to the foreground surface. Its terms
+        // must not become a public web query, even in tools-only mode.
+        let private_lookup = account_lookup(&s) || super::screen_goal::current_surface(head);
         let web = direct
             && !files
+            && !private_lookup
             && !has(
                 &s,
                 &[
@@ -394,7 +554,14 @@ impl Plan {
         if !files && !web || files && project.is_none() {
             first = None
         }
-        let desktop = !no_screen && (!(files || web) || (mixed && first.is_some()));
+        // A blocked public search is not itself permission to take a frame.
+        // Use the screen only for an independent interactive request.
+        let withheld_search = private_lookup
+            && strip(head, SEARCH).is_some()
+            && !screen_only
+            && !super::screen_goal(words);
+        let desktop =
+            !no_screen && !withheld_search && (!(files || web) || (mixed && first.is_some()));
         // A normal panel invocation remains a single control surface. A
         // local multi-step task may also use its own protected pages. A
         // literal resume only advertises availability. Authorization still
@@ -579,6 +746,91 @@ impl Boundary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_goal_account_lookup_preserves_scope_and_explicit_destinations() {
+        let db = Database::open_memory().unwrap();
+        let request = "帮我查看阿里云 Token Plan 还剩多少，框出余额";
+        for mode in ["auto", "screen", "tools"] {
+            let plan = Plan::resolve(&db, request, mode, None).unwrap();
+            assert_eq!(plan.desktop, mode != "tools");
+            assert!(!plan.web && !plan.files && plan.first.is_none());
+        }
+        let plan = Plan::resolve(
+            &db,
+            "Search for my account and check the remaining credits",
+            "auto",
+            None,
+        )
+        .unwrap();
+        assert!(plan.desktop && !plan.web && plan.first.is_none());
+        for request in [
+            "搜索一下我的阿里云 Token Plan 剩余额度",
+            "搜一下阿里云 Token Plan 还有多少",
+            "搜一下我的套餐还能用多少",
+            "搜一下我的账户余额，不要截图",
+            "search for my remaining credits, no screen access",
+            "搜索一下我的团队账号余额怎么查",
+        ] {
+            let plan = Plan::resolve(&db, request, "auto", None).unwrap();
+            assert!(!plan.web && plan.first.is_none(), "{request}");
+            if request.contains("不要截图")
+                || request.contains("no screen")
+                || request.contains("怎么查")
+            {
+                assert!(!plan.desktop, "{request}");
+            }
+        }
+        for words in [
+            "只用工具帮我查阿里云 Token Plan 余额",
+            "No screenshots, check my Alibaba Token Plan balance",
+        ] {
+            assert!(forbids_screen(words));
+            assert!(account_navigation_hint(words).is_none());
+            assert!(!super::super::screen_goal(words));
+            let plan = Plan::resolve(&db, words, "auto", None).unwrap();
+            assert!(!plan.desktop && !plan.web && plan.first.is_none());
+        }
+        let public =
+            Plan::resolve(&db, "搜索一下阿里云 Token Plan 公开价格", "auto", None).unwrap();
+        assert!(public.web && !public.desktop);
+        for words in [
+            "搜索一下当前标签页中的物流进度",
+            "Search for the renewal date on this page",
+        ] {
+            let plan = Plan::resolve(&db, words, "auto", None).unwrap();
+            assert!(plan.desktop && !plan.web && plan.first.is_none(), "{words}");
+            let plan = Plan::resolve(&db, words, "tools", None).unwrap();
+            assert!(
+                !plan.desktop && !plan.web && plan.first.is_none(),
+                "{words}"
+            );
+        }
+        let public = Plan::resolve(
+            &db,
+            "Search for public cloud plan usage guidelines",
+            "auto",
+            None,
+        )
+        .unwrap();
+        assert!(public.web && !public.desktop);
+        assert!(account_navigation_hint(request)
+            .unwrap()
+            .contains("/personal/usage-detail"));
+        assert!(account_navigation_hint("打开百炼团队 Token Plan 查看用量")
+            .unwrap()
+            .contains("/organization/usage"));
+        for words in [
+            "打开 https://example.org 查看百炼 Token Plan 剩余额度",
+            "我已经打开网页了，查一下阿里云 Token Plan 的余额",
+            "帮我查一下阿里云国际版 Token Plan 的余额",
+            "什么是阿里云 Token Plan？",
+            "请查看我的套餐余额",
+            "查看我的余额\n\nComputer Use preferences from the user\n阿里云 token plan",
+        ] {
+            assert!(account_navigation_hint(words).is_none(), "{words}");
+        }
+    }
 
     #[test]
     #[cfg(windows)]

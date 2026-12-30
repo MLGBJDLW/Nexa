@@ -81,6 +81,7 @@ pub(crate) struct AgentRuntimeTurnRequest {
 #[derive(Clone)]
 pub(crate) struct ExternalAgentBinding {
     pub profile_id: String,
+    pub worker_revision: Option<String>,
     pub launch: nexa_core::external_agent::ExternalAgentLaunch,
     /// Per-turn opaque ACP option ID, independent of API reasoning enums.
     pub reasoning_effort: Option<String>,

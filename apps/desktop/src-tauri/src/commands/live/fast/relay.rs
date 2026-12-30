@@ -10,6 +10,12 @@ use serde_json::json;
 struct Gate {
     turn: u64,
     hearing: bool,
+    // A local VAD edge starts recognition only. The first meaningful
+    // hypothesis can suspend the pending decision, never issue an action.
+    confirmed: bool,
+    // A subsequent tentative edge can arrive while the original frame is
+    // being checked. Only an actual interruption retires this resolution.
+    resolving: Option<u64>,
     began: Option<Instant>,
     sealed: Option<Instant>,
     ready: Option<Instant>,
@@ -22,6 +28,7 @@ struct Gate {
 }
 
 struct Offer {
+    utterance: u64,
     ticket: String,
     text: String,
     read_only: bool,
@@ -32,6 +39,13 @@ struct Running {
     turn: String,
     cancel: CancellationToken,
     correction: VoiceCorrection,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Interruption {
+    None,
+    Paused,
+    Revoked,
 }
 
 // A closed set of phrases can only redirect an existing decision. An
@@ -250,6 +264,7 @@ impl Gate {
     fn revoke(&mut self, conversation: &str) {
         self.offered = None;
         self.paused = None;
+        self.resolving = None;
         if let Some(active) = self.running.take() {
             // Stop the Win32 worker even if the renderer or HTTP stream
             // is busy. A partially delivered action is never replayed.
@@ -258,9 +273,41 @@ impl Gate {
         }
     }
 
-    fn begin(&mut self, conversation: &str, turn: u64) -> bool {
+    fn owns_work(&self) -> bool {
+        self.running.is_some()
+            || self.offered.is_some()
+            || self.paused.is_some()
+            || self.resolving.is_some()
+    }
+
+    fn preparing(&self) -> bool {
+        self.hearing && !self.closed && !self.owns_work()
+    }
+
+    fn current(&self, turn: u64) -> bool {
+        !self.closed && self.hearing && self.turn == turn
+    }
+
+    fn begin(&mut self, turn: u64) -> bool {
         if self.closed || turn <= self.turn {
             return false;
+        }
+        self.revoke_ms = 0;
+        self.began = Some(Instant::now());
+        self.sealed = None;
+        self.turn = turn;
+        self.hearing = true;
+        self.confirmed = false;
+        true
+    }
+
+    fn confirm(&mut self, conversation: &str, turn: u64) -> Interruption {
+        if !self.current(turn) || self.confirmed {
+            return Interruption::None;
+        }
+        self.confirmed = true;
+        if !self.owns_work() {
+            return Interruption::None;
         }
         let now = Instant::now();
         // Only a model wait with a usable decision frame can be suspended.
@@ -271,14 +318,40 @@ impl Gate {
             .as_ref()
             .filter(|r| !r.cancel.is_cancelled())
             .and_then(|r| r.correction.pause());
-        if self.paused.is_none() {
+        let result = if self.paused.is_none() {
             self.revoke(conversation);
-        }
+            Interruption::Revoked
+        } else {
+            Interruption::Paused
+        };
         self.revoke_ms = now.elapsed().as_millis() as u64;
-        self.began = Some(now);
-        self.sealed = None;
-        self.turn = turn;
-        self.hearing = true;
+        result
+    }
+
+    fn take_resolution(&mut self, turn: u64) -> Option<(PausedSample, String)> {
+        let id = self.running.as_ref()?.turn.clone();
+        let pause = self.paused.take()?;
+        self.resolving = Some(turn);
+        self.hearing = false;
+        Some((pause, id))
+    }
+
+    fn finish_resolution(&mut self, turn: u64, id: &str) -> bool {
+        if self.closed
+            || self.resolving != Some(turn)
+            || !self.running.as_ref().is_some_and(|r| r.turn == id)
+        {
+            return false;
+        }
+        self.resolving = None;
+        true
+    }
+
+    fn quiet_background(&mut self, turn: u64) -> bool {
+        if !self.current(turn) || self.confirmed || !self.owns_work() {
+            return false;
+        }
+        self.hearing = false;
         true
     }
 
@@ -302,6 +375,7 @@ impl Gate {
         }
         self.hearing = false;
         self.offered = Some(Offer {
+            utterance: self.turn,
             ticket,
             text,
             read_only,
@@ -488,7 +562,7 @@ impl Listener {
                 buffer.expire();
                 let turn = {
                     let gate = self.gate.lock().unwrap();
-                    (gate.hearing && !gate.closed).then_some(gate.turn)
+                    gate.preparing().then_some(gate.turn)
                 };
                 if let Some(turn) = turn.filter(|_| {
                     last_sample.is_none_or(|t| t.elapsed() >= Duration::from_millis(360))
@@ -504,8 +578,11 @@ impl Listener {
                             if !listener.mic.lock().unwrap().current() || !listener.permitted() {
                                 return false;
                             }
-                            if !listener.gate.lock().unwrap().hearing {
-                                return true;
+                            {
+                                let gate = listener.gate.lock().unwrap();
+                                if !gate.preparing() || gate.turn != turn {
+                                    return true;
+                                }
                             }
                             let sampled = buffer.prepare(turn);
                             if !listener.visible() || !listener.mic.lock().unwrap().current() {
@@ -585,11 +662,7 @@ impl Listener {
             .await
             .is_ok_and(|r| r.unwrap_or(false));
             let mut gate = listener.gate.lock().unwrap();
-            if gate.closed
-                || gate.turn != turn
-                || gate.hearing
-                || !gate.running.as_ref().is_some_and(|r| r.turn == running_id)
-            {
+            if !gate.finish_resolution(turn, &running_id) {
                 return;
             }
             let current = valid
@@ -609,6 +682,7 @@ impl Listener {
             } else {
                 // A relative correction has no safe meaning on a new target.
                 gate.revoke(&listener.conversation);
+                let _ = listener.updates.send(json!({"kind":"interrupt"}));
                 json!({"kind":"discarded"})
             };
             if listener.updates.send(update).is_err() {
@@ -638,6 +712,7 @@ impl Listener {
             {
                 if let Some(pause) = gate.paused.take().or_else(|| correction.pause()) {
                     gate.hearing = false;
+                    gate.resolving = Some(cutoff);
                     if let Some(buffer) = &self.preparation {
                         buffer.clear();
                     }
@@ -656,6 +731,35 @@ impl Listener {
         let update = gate.offer(text.into(), false);
         self.updates.send(update).map_err(|_| ENDED.to_string())
     }
+
+    /// A partial transcript can withdraw old authority. Only a final,
+    /// matched utterance can supply the replacement command or correction.
+    fn preview(&self, turn: u64, hint: &voice_input::Preview, meaningful: bool) {
+        let mut gate = self.gate.lock().unwrap();
+        if !gate.current(turn) {
+            return;
+        }
+        if meaningful {
+            let update = match gate.confirm(&self.conversation, turn) {
+                Interruption::None => None,
+                Interruption::Paused => Some(json!({"kind":"recognizing","connecting":false})),
+                Interruption::Revoked => {
+                    #[cfg(windows)]
+                    if let Some(buffer) = &self.preparation {
+                        buffer.begin(turn);
+                    }
+                    Some(json!({"kind":"interrupt"}))
+                }
+            };
+            if update.is_some_and(|event| self.updates.send(event).is_err()) {
+                gate.revoke(&self.conversation);
+                return;
+            }
+        }
+        if gate.confirmed || !gate.owns_work() {
+            let _ = self.updates.send(json!({"kind":"preview","hint":hint}));
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -671,18 +775,27 @@ impl LiveToolBridge for Listener {
     }
     fn voice_committed(&self, turn: u64) {
         let mut gate = self.gate.lock().unwrap();
-        if !gate.closed && gate.hearing && gate.turn == turn && gate.sealed.is_none() {
+        if gate.current(turn) && gate.sealed.is_none() {
             gate.sealed = Some(Instant::now());
+            if !gate.confirmed && gate.owns_work() {
+                return;
+            }
             let _ = self
                 .updates
                 .send(json!({"kind":"recognizing","connecting":gate.ready.is_none()}));
         }
     }
     fn voice_preview(&self, turn: u64, preview: &nexa_core::live_analysis::voice_input::Preview) {
-        let gate = self.gate.lock().unwrap();
-        if !gate.closed && gate.hearing && gate.turn == turn {
-            let _ = self.updates.send(json!({"kind":"preview","hint":preview}));
-        }
+        self.preview(
+            turn,
+            preview,
+            !matches!(preview, voice_input::Preview::Cleared),
+        );
+    }
+    fn voice_speech_confirmed(&self, turn: u64) {
+        // A local interruption cue carries no transcript or replacement
+        // action. The final correlated recognizer still owns corrections.
+        self.preview(turn, &voice_input::Preview::Cleared, true);
     }
     fn voice_local_answer(&self, turn: u64, answer: &str) -> bool {
         let mut gate = self.gate.lock().unwrap();
@@ -690,8 +803,7 @@ impl LiveToolBridge for Listener {
             || !gate.hearing
             || gate.turn != turn
             || gate.sealed.is_none()
-            || gate.running.is_some()
-            || gate.paused.is_some()
+            || gate.owns_work()
             || !self.mic.lock().unwrap().current()
             || !self.visible()
         {
@@ -709,7 +821,9 @@ impl LiveToolBridge for Listener {
     }
     fn voice_input(&self, event: Event) {
         if let Event::Partial { turn, text } = &event {
-            self.voice_preview(*turn, &nexa_core::live_analysis::voice_input::preview(text));
+            // The correlated recognizer withholds noise and filler-only
+            // fragments. A genuine correction may have no display hint.
+            self.preview(*turn, &voice_input::preview(text), !text.trim().is_empty());
             return;
         }
         let mut gate = self.gate.lock().unwrap();
@@ -717,10 +831,22 @@ impl LiveToolBridge for Listener {
             return;
         }
         let update = match event {
-            Event::Begin { turn } if gate.begin(&self.conversation, turn) => {
+            Event::Begin { turn } if turn > gate.turn => {
+                // A previously confirmed interruption without a transcript
+                // cannot be resumed by a noise caption from a later turn.
+                let superseded = gate.hearing && gate.confirmed && gate.paused.is_some();
+                if superseded {
+                    gate.revoke(&self.conversation);
+                }
+                if !gate.begin(turn) {
+                    return;
+                }
                 #[cfg(windows)]
-                if let Some(buffer) = &self.preparation {
+                if let Some(buffer) = self.preparation.as_ref().filter(|_| gate.preparing()) {
                     buffer.begin(turn);
+                }
+                if !superseded {
+                    return;
                 }
                 json!({"kind":"interrupt"})
             }
@@ -735,12 +861,9 @@ impl LiveToolBridge for Listener {
                 }
                 #[cfg(windows)]
                 if !read_only && is_correction(&text) {
-                    if let Some((pause, id)) = gate
-                        .paused
-                        .take()
-                        .zip(gate.running.as_ref().map(|r| r.turn.clone()))
-                    {
-                        gate.hearing = false;
+                    // Some backends send a final item without a partial.
+                    gate.confirm(&self.conversation, turn);
+                    if let Some((pause, id)) = gate.take_resolution(turn) {
                         if let Some(buffer) = &self.preparation {
                             buffer.clear();
                         }
@@ -763,23 +886,28 @@ impl LiveToolBridge for Listener {
             Event::Discarded { turn } | Event::BackgroundSound { turn }
                 if gate.turn == turn && gate.hearing =>
             {
+                let background = matches!(event, Event::BackgroundSound { .. });
+                if background && gate.quiet_background(turn) {
+                    // The existing handoff and its execution never stopped.
+                    return;
+                }
                 #[cfg(windows)]
                 if let Some(buffer) = &self.preparation {
                     buffer.clear();
                 }
                 gate.hearing = false;
                 #[cfg(windows)]
-                if matches!(event, Event::BackgroundSound { .. }) {
-                    if let Some((pause, id)) = gate
-                        .paused
-                        .take()
-                        .zip(gate.running.as_ref().map(|r| r.turn.clone()))
-                    {
+                if background {
+                    if let Some((pause, id)) = gate.take_resolution(turn) {
                         self.resolve_pause(turn, id, pause, None);
                         return;
                     }
                 }
+                let interrupted = gate.owns_work();
                 gate.revoke(&self.conversation);
+                if interrupted {
+                    let _ = self.updates.send(json!({"kind":"interrupt"}));
+                }
                 json!({"kind":"discarded"})
             }
             _ => return,
@@ -845,7 +973,9 @@ impl Claim {
         {
             #[cfg(windows)]
             if let Some(buffer) = &self.listener.preparation {
-                buffer.bind(gate.turn, turn);
+                if let Some(offer) = gate.offered.as_ref() {
+                    buffer.bind(offer.utterance, turn);
+                }
             }
             gate.running = Some(Running {
                 turn: turn.into(),
@@ -868,6 +998,8 @@ impl Drop for Claim {
         {
             gate.running = None;
             gate.offered = None;
+            gate.paused = None;
+            gate.resolving = None;
         }
     }
 }
@@ -1011,7 +1143,7 @@ mod tests {
     fn fast_voice_connection_overlaps_only_the_first_spoken_request() {
         let mut gate = Gate::default();
         let now = Instant::now();
-        assert!(gate.begin("fixture", 1));
+        assert!(gate.begin(1));
         gate.began = Some(now - Duration::from_millis(1200));
         gate.sealed = Some(now - Duration::from_millis(400));
         assert!(gate.connected(
@@ -1022,7 +1154,7 @@ mod tests {
         assert_eq!(first["timing"]["voiceConnectMs"], 1400);
         assert_eq!(first["timing"]["connectionOverlapMs"], 300);
         assert!(!gate.connected(now, now));
-        assert!(gate.begin("fixture", 2));
+        assert!(gate.begin(2));
         gate.sealed = Some(Instant::now());
         let hot = gate.offer("next".into(), true);
         assert!(hot["timing"].get("voiceConnectMs").is_none());
@@ -1032,7 +1164,7 @@ mod tests {
     #[test]
     fn handoff_is_bound_to_exact_words_once_and_cannot_outlive_a_correction() {
         let mut gate = Gate::default();
-        assert!(gate.begin("bar", 1));
+        assert!(gate.begin(1));
         let a = gate.offer("read this".into(), true);
         let id = a["ticket"].as_str().unwrap();
         assert_eq!(gate.claim(id, "click this"), None);
@@ -1044,9 +1176,11 @@ mod tests {
             cancel: token.clone(),
             correction: VoiceCorrection::default(),
         });
-        assert!(!gate.begin("bar", 1));
+        assert!(!gate.begin(1));
         assert!(!token.is_cancelled());
-        assert!(gate.begin("bar", 2));
+        assert!(gate.begin(2));
+        assert!(!token.is_cancelled());
+        assert_eq!(gate.confirm("bar", 2), Interruption::Revoked);
         assert!(token.is_cancelled());
         assert!(
             nexa_core::tools::computer_use_tool::desktop_session_stop_token(
@@ -1058,6 +1192,117 @@ mod tests {
         nexa_core::tools::computer_use_tool::release_desktop_session("bar", "first");
         assert!(gate.offered.is_none());
         gate.closed = true;
-        assert!(!gate.begin("bar", 3));
+        assert!(!gate.begin(3));
+    }
+
+    #[test]
+    fn fast_voice_noise_preserves_an_unclaimed_and_an_in_flight_ticket() {
+        let mut gate = Gate::default();
+        assert!(gate.begin(1));
+        let offered = gate.offer("open my calendar".into(), false);
+        let ticket = offered["ticket"].as_str().unwrap();
+        assert!(gate.begin(2));
+        assert!(!gate.preparing());
+        assert!(gate.quiet_background(2));
+        assert_eq!(gate.claim(ticket, "open my calendar"), Some(false));
+        assert!(gate.begin(3));
+        assert_eq!(gate.offered.as_ref().unwrap().utterance, 1);
+        assert!(gate.quiet_background(3));
+        assert!(gate.offered.as_ref().is_some_and(|o| o.ticket == ticket));
+        // A real correction before the native agent binds still wins.
+        assert!(gate.begin(4));
+        assert_eq!(gate.confirm("fast-voice-ticket", 4), Interruption::Revoked);
+        assert!(gate.offered.is_none());
+        assert_eq!(gate.confirm("fast-voice-ticket", 4), Interruption::None);
+        assert_eq!(gate.claim(ticket, "open my calendar"), None);
+    }
+
+    fn working(turn: &str) -> (Gate, CancellationToken) {
+        let mut gate = Gate::default();
+        let cancel = CancellationToken::new();
+        gate.running = Some(Running {
+            turn: turn.into(),
+            cancel: cancel.clone(),
+            correction: VoiceCorrection::default(),
+        });
+        (gate, cancel)
+    }
+
+    #[test]
+    fn fast_voice_false_onsets_keep_the_same_control_owner_until_real_speech() {
+        use std::f32::consts::TAU;
+        for rate in [16_000u32, 24_000] {
+            // An isolated desk tap and low-level fan should not even open
+            // transcription. A voiced filler can, without changing the task.
+            let pcm = |sound: &dyn Fn(f32) -> f32| {
+                (0..rate / 5)
+                    .flat_map(|i| (sound(i as f32 / rate as f32) as i16).to_le_bytes())
+                    .collect::<Vec<_>>()
+            };
+            let tap = pcm(&|t| {
+                if t < 0.002 {
+                    12000.
+                } else {
+                    40. * (TAU * 120. * t).sin()
+                }
+            });
+            let syllable = pcm(&|t| {
+                let phase = TAU * (176. * t + 0.35 * (TAU * 2. * t).sin());
+                1700.
+                    * (phase.sin()
+                        + 0.57 * (2. * phase).sin()
+                        + 0.65 * (4. * phase).sin()
+                        + 0.20 * (9. * phase).sin())
+            });
+            assert!(!voice_input::contains_speech(&tap, rate));
+            assert!(voice_input::contains_speech(&syllable, rate));
+            let session = format!("voice-onset-{rate}");
+            let (mut gate, cancel) = working("running");
+            let native = nexa_core::tools::computer_use_tool::desktop_session_stop_token(
+                Some(&session),
+                Some("running"),
+            );
+            for turn in 1..=5 {
+                assert!(gate.begin(turn));
+                assert!(!gate.preparing());
+                gate.sealed = Some(Instant::now());
+                assert!(gate.quiet_background(turn));
+                assert!(!cancel.is_cancelled() && !native.is_cancelled());
+                assert_eq!(gate.confirm(&session, turn), Interruption::None);
+            }
+            assert!(gate.begin(6));
+            assert_eq!(gate.confirm(&session, 5), Interruption::None);
+            assert!(!cancel.is_cancelled());
+            // No awaitable model sample: the first confirmed hypothesis
+            // must stop both OS input and the actor before a final arrives.
+            assert_eq!(gate.confirm(&session, 6), Interruption::Revoked);
+            assert!(cancel.is_cancelled() && native.is_cancelled());
+            assert!(!gate.quiet_background(6));
+            assert_eq!(gate.confirm(&session, 6), Interruption::None);
+            assert!(gate.running.is_none());
+            nexa_core::tools::computer_use_tool::release_desktop_session(&session, "running");
+        }
+    }
+
+    #[test]
+    fn fast_voice_noise_does_not_supersede_frame_validation_but_stop_does() {
+        let (mut gate, cancel) = working("active");
+        gate.turn = 2;
+        gate.resolving = Some(2);
+        assert!(gate.begin(3));
+        assert!(!gate.finish_resolution(2, "another turn"));
+        assert!(gate.quiet_background(3));
+        assert!(gate.finish_resolution(2, "active"));
+        assert!(!gate.finish_resolution(2, "active"));
+        assert!(!cancel.is_cancelled());
+        gate.resolving = Some(4);
+        assert!(gate.begin(5));
+        gate.revoke("fast-voice-actual-stop");
+        assert!(cancel.is_cancelled());
+        assert!(!gate.finish_resolution(4, "active"));
+        nexa_core::tools::computer_use_tool::release_desktop_session(
+            "fast-voice-actual-stop",
+            "active",
+        );
     }
 }

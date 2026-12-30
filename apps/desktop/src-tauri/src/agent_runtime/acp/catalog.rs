@@ -22,7 +22,7 @@ fn model_catalog(mut models: Vec<Model>, current: Option<&str>, advertised: bool
     // Hermes can identify the current model while withholding every account-
     // gated choice. An explicit empty catalog must stay empty in that case.
     // Agents with no selector or model identity still own an implicit default.
-    if models.is_empty() && (!advertised || current.is_none_or(str::is_empty)) {
+    if models.is_empty() && (!advertised || current.is_none()) {
         models.push(Model {
             id: DEFAULT_MODEL.into(),
             name: "Agent default".into(),
@@ -38,10 +38,45 @@ fn model_catalog(mut models: Vec<Model>, current: Option<&str>, advertised: bool
 #[derive(Clone)]
 pub(super) struct Initialization {
     pub auth_methods: Vec<super::auth::AuthMethod>,
+    pub session_options: bool,
     images: bool,
     mcp_capabilities: Value,
     steering: bool,
     append_host_guidance: bool,
+}
+
+/// Only preferences already selected for this profile and turn. No screen,
+/// terminal, file, authentication or MCP capabilities are inferred here.
+#[derive(Clone, Copy)]
+pub(super) struct Setup<'a> {
+    pub launch: &'a nexa_core::external_agent::ExternalAgentLaunch,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+}
+
+impl Initialization {
+    pub(super) async fn options(
+        &self,
+        wire: &mut Wire,
+        cwd: &str,
+    ) -> Result<Option<Vec<config::ConfigOption>>> {
+        if !self.session_options
+            || !(std::path::Path::new(cwd).is_absolute() || cwd.starts_with('/'))
+        {
+            return Err(error("ACP session/options requires a negotiated capability and an absolute workspace path"));
+        }
+        let response = wire
+            .request_response("session/options", json!({"cwd":cwd}))
+            .await?;
+        if response["error"]["code"] == -32000 {
+            return Ok(None);
+        }
+        let snapshot = wire.rpc_result(response, "session/options")?;
+        if !snapshot.is_object() || !snapshot["sessionId"].is_null() {
+            return Err(error("Invalid ACP session options response"));
+        }
+        Ok(Some(config::parse(&snapshot)?))
+    }
 }
 
 pub(super) struct Session {
@@ -135,11 +170,22 @@ impl Session {
         Self::connect_with_mcp(wire, cwd, &[], None).await
     }
 
+    #[cfg(test)]
     pub(super) async fn connect_with_mcp(
         wire: &mut Wire,
         cwd: &str,
         servers: &[nexa_core::mcp::McpServer],
         authentication_method: Option<&str>,
+    ) -> Result<Self> {
+        Self::connect_for_turn(wire, cwd, servers, authentication_method, None).await
+    }
+
+    pub(super) async fn connect_for_turn(
+        wire: &mut Wire,
+        cwd: &str,
+        servers: &[nexa_core::mcp::McpServer],
+        authentication_method: Option<&str>,
+        setup: Option<Setup<'_>>,
     ) -> Result<Self> {
         let initialized = Self::initialize_with_services(
             wire,
@@ -147,7 +193,7 @@ impl Session {
             ConfigurationUse::Inference,
         )
         .await?;
-        Self::create_authenticated(wire, cwd, servers, initialized, authentication_method).await?
+        Self::create_authenticated(wire, cwd, servers, initialized, authentication_method, setup).await?
             .ok_or_else(|| error("The external agent requires authentication. Open its Settings profile and choose a sign-in method."))
     }
 
@@ -177,6 +223,9 @@ impl Session {
             .unwrap_or(false);
         Ok(Initialization {
             auth_methods: super::auth::methods(&initialized)?,
+            session_options: initialized
+                .pointer("/agentCapabilities/sessionCapabilities/options")
+                .is_some_and(Value::is_object),
             images,
             append_host_guidance: usage == ConfigurationUse::Inference
                 && initialized
@@ -196,8 +245,9 @@ impl Session {
         servers: &[nexa_core::mcp::McpServer],
         initialized: Initialization,
         authentication_method: Option<&str>,
+        setup: Option<Setup<'_>>,
     ) -> Result<Option<Self>> {
-        let session = Self::create(wire, cwd, servers, initialized.clone()).await?;
+        let session = Self::create(wire, cwd, servers, initialized.clone(), setup).await?;
         if session.is_some() {
             return Ok(session);
         }
@@ -222,21 +272,38 @@ impl Session {
             // and reports its own failure; no other method is tried here.
             Err(_) => return Ok(None),
         }
-        Self::create(wire, cwd, servers, initialized).await
+        Self::create(wire, cwd, servers, initialized, setup).await
     }
 
-    pub(super) async fn create(
+    async fn create(
         wire: &mut Wire,
         cwd: &str,
         servers: &[nexa_core::mcp::McpServer],
         initialized: Initialization,
+        setup: Option<Setup<'_>>,
     ) -> Result<Option<Self>> {
+        let initial = if let Some(setup) = setup.filter(|setup| {
+            initialized.session_options
+                && (setup.model.is_some_and(|model| model != DEFAULT_MODEL)
+                    || setup.effort.is_some()
+                    || !setup.launch.config_options.is_empty())
+        }) {
+            let Some(options) = initialized.options(wire, cwd).await? else {
+                return Ok(None);
+            };
+            config::initial_values(&options, setup)
+        } else {
+            Vec::new()
+        };
         let servers = if wire.allows_host_services() {
             super::mcp::project(servers, &initialized.mcp_capabilities)?
         } else {
             super::mcp::project_worker(servers, &initialized.mcp_capabilities)?
         };
         let mut params = json!({"cwd":cwd,"mcpServers":servers});
+        if !initial.is_empty() {
+            params["configOptions"] = Value::Array(initial.clone());
+        }
         if initialized.append_host_guidance {
             params["systemPrompt"] = json!({
                 "mode":"append",
@@ -253,6 +320,15 @@ impl Session {
         session.host_guidance_applied = initialized.append_host_guidance;
         session.cwd = cwd.to_string();
         session.sync(wire)?;
+        // The protocol permits ignoring stale or unsupported values. Never
+        // start a prompt under a different selection, or retry session/new.
+        for requested in &initial {
+            if !session.config_options.iter().any(|option| {
+                requested["configId"] == option.id && requested["value"] == option.current_value
+            }) {
+                return Err(error("The external agent did not confirm the initial configuration. Refresh the profile and review the selected model and options."));
+            }
+        }
         Ok(Some(session))
     }
 
@@ -280,6 +356,13 @@ impl Session {
     fn set_current_model(&mut self, model: &str) {
         if self.current_model.as_deref() != Some(model) {
             self.current_model = Some(model.to_owned());
+            // A legacy model-only update carries no replacement selectors.
+            // Keep dependent choices unavailable until the agent supplies them.
+            self.config_options
+                .retain(|option| !config::model_scoped(option));
+            if let Some(option) = self.config_options.iter_mut().find(|o| config::is_model(o)) {
+                option.current_value = model.into();
+            }
             if let Some(index) = self.models.iter().position(|item| item.id == model) {
                 self.models[..=index].rotate_right(1);
             }
@@ -511,6 +594,11 @@ fn an_empty_explicit_account_catalog_does_not_expose_an_implicit_model() {
         false,
     )
     .unwrap();
+    assert!(session.models.is_empty());
+    session
+        .replace_options(&json!({"configOptions":[{"id":"model","type":"select",
+        "currentValue":"","options":[]}]}))
+        .unwrap();
     assert!(session.models.is_empty());
     session
         .replace_options(&json!({"configOptions":[{"id":"model","type":"select",

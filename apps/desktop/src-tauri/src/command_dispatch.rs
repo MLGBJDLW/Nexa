@@ -126,6 +126,8 @@ impl DispatchCapacity {
                 | "computer_use_panel_action_cmd"
                 | "desktop_control_status_cmd"
                 | "dismiss_computer_use_guides_cmd"
+                | "fast_drawing_cmd"
+                | "fast_drawing_surface_cmd"
         ) {
             &self.panel
         } else if matches!(

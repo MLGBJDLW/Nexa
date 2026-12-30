@@ -23,6 +23,7 @@ export interface ReasoningCapability {
   effortLevels?: string[];
   defaultEffort?: string;
   defaultEnabled?: boolean;
+  effortBudgetExclusive?: boolean;
   thinkingBudget?: ThinkingBudgetCapability;
 }
 

@@ -58,6 +58,19 @@ export function defaultThinkingBudget(
   return budget?.enabled ? budget.defaultTokens ?? null : null;
 }
 
+/** A saved numeric draft must not override a named level on exclusive routes.
+ * A budget-only choice is explicit, even if it matches the editor suggestion. */
+export function selectedThinkingBudget(
+  capability: Pick<ReasoningCapability, 'effortBudgetExclusive' | 'effortLevels'> | null | undefined,
+  effort: string | null | undefined,
+  budget: number | null | undefined,
+): number | null {
+  if (effort && capability?.effortBudgetExclusive && capability.effortLevels?.includes(effort)) {
+    return null;
+  }
+  return budget ?? null;
+}
+
 export function normalizeThinkingBudget(
   value: number | null,
   capability: ReasoningCapability | null,

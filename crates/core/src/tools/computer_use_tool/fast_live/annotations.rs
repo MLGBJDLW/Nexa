@@ -9,7 +9,7 @@ use std::sync::mpsc;
 const EXPIRES: Duration = Duration::from_secs(600);
 const UNAVAILABLE: &str =
     "Annotations need a current shared desktop frame on the selected display.";
-pub(crate) fn annotations_enabled() -> bool {
+pub fn annotations_enabled() -> bool {
     !std::env::var("NEXA_DESKTOP_ANNOTATIONS").is_ok_and(|s| {
         matches!(
             s.trim().to_ascii_lowercase().as_str(),
@@ -28,8 +28,28 @@ struct Plane {
 }
 impl Plane {
     fn from_frame(frame: &Evidence, requested: Option<usize>) -> Result<Self, &'static str> {
+        let m = frame.view;
         let index = match frame.framing {
             Framing::Display(peek) if requested.is_none_or(|i| i == peek.index) => peek.index,
+            Framing::Detail(..) | Framing::Aim(..) | Framing::Pointer(..) => {
+                // A number is often legible only after zooming in. Project
+                // directly from that numbered crop, never from the prior
+                // full desktop. Reject ambiguous and cross-display crops.
+                let contains = |start: i32, span: i32, origin: i32, size: i32| {
+                    start >= origin
+                        && i64::from(start) + i64::from(span) <= i64::from(origin) + i64::from(size)
+                };
+                let mut matches = frame.displays.iter().enumerate().filter(|(i, bounds)| {
+                    requested.is_none_or(|r| r == *i)
+                        && contains(m.x, m.width, bounds[0], bounds[2])
+                        && contains(m.y, m.height, bounds[1], bounds[3])
+                });
+                let (index, _) = matches.next().ok_or(UNAVAILABLE)?;
+                if matches.next().is_some() {
+                    return Err(UNAVAILABLE);
+                }
+                index
+            }
             Framing::Full if frame.displays.len() == 1 => requested.unwrap_or(0),
             Framing::Full => requested
                 .ok_or("Choose display_index from this frame or look at a single display first.")?,
@@ -37,7 +57,6 @@ impl Plane {
         };
         let bounds = *frame.displays.get(index).ok_or(UNAVAILABLE)?;
         let [x, y, w, h] = bounds;
-        let m = frame.view;
         if w <= 0
             || h <= 0
             || m.width <= 1
@@ -364,6 +383,36 @@ mod tests {
         frame.framing = Framing::Display(peek::Selection::new(&frame, 1).unwrap());
         assert_eq!(Plane::from_frame(&frame, None).unwrap().index, 1);
         assert!(Plane::from_frame(&frame, Some(0)).is_err());
+    }
+
+    #[test]
+    fn desktop_annotation_boxes_a_number_in_the_latest_zoomed_frame() {
+        let mut frame = desktop_frame();
+        frame.view.x = -700;
+        frame.view.y = 100;
+        frame.view.width = 400;
+        frame.view.height = 200;
+        frame.view.image_width = 400;
+        frame.view.image_height = 200;
+        frame.pixels = Arc::new(RgbaImage::from_pixel(400, 200, image::Rgba([255; 4])));
+        frame.framing = Framing::Detail(-500, 200);
+        assert!(Plane::from_frame(&frame, Some(1)).is_err());
+        let crop = Plane::from_frame(&frame, None).unwrap();
+        assert_eq!(crop.index, 0);
+        assert!(!crop.allows([-701, 100]));
+        assert_eq!(crop.project(&frame, [500, 0]), None);
+        let mut scene = Canvas::default();
+        scene
+            .apply(
+                &json!([{"op":"put","id":"amount","kind":"rect",
+            "points":[[300,500],[700,640]],"fill":true}]),
+                |p| crop.project(&frame, p),
+            )
+            .unwrap();
+        // Frame has 38 header rows and negative monitor origin.
+        assert_eq!(scene.shapes()[0].points, vec![[-580, 181], [-421, 214]]);
+        frame.view.x = -100;
+        assert!(Plane::from_frame(&frame, None).is_err());
     }
 
     #[test]

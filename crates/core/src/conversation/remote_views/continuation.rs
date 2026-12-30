@@ -381,6 +381,18 @@ impl Database {
                 return Ok(None);
             }
         }
+        // Preserve the user's explicit assignments on a paired continuation.
+        // The desktop rechecks both the provider identity and the live binding.
+        if let Some(value) = user.get("workerRoutes") {
+            let Ok(routes) = serde_json::from_value::<crate::runtime::WorkerRoutes>(value.clone())
+            else {
+                return Ok(None);
+            };
+            if !routes.valid() {
+                return Ok(None);
+            }
+            request.worker_routes = Some(routes);
+        }
         // A retry before runtime initialization has only the launch record.
         // An explicit runtime value (including null) always takes precedence.
         if request.orchestration_profile == OrchestrationProfile::Custom

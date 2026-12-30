@@ -1,0 +1,12 @@
+{"index": 0, "arm": "before", "body_bytes": 448590, "first_ms": 856, "total_ms": 946, "ok": true, "tokens": 859}
+{"index": 0, "arm": "delta", "body_bytes": 299853, "first_ms": 568, "total_ms": 619, "ok": true, "tokens": 709}
+{"index": 11, "arm": "delta", "body_bytes": 299883, "first_ms": 715, "total_ms": 844, "ok": false, "tokens": 709}
+{"index": 11, "arm": "before", "body_bytes": 448618, "first_ms": 652, "total_ms": 669, "ok": false, "tokens": 859}
+{"index": 5, "arm": "before", "body_bytes": 448518, "first_ms": 619, "total_ms": 678, "ok": true, "tokens": 859}
+{"index": 5, "arm": "delta", "body_bytes": 299843, "first_ms": 609, "total_ms": 709, "ok": true, "tokens": 709}
+{"index": 7, "arm": "delta", "body_bytes": 299779, "first_ms": 1029, "total_ms": 1087, "ok": true, "tokens": 709}
+{"index": 7, "arm": "before", "body_bytes": 448522, "first_ms": 487, "total_ms": 549, "ok": true, "tokens": 859}
+{"index": 2, "arm": "before", "body_bytes": 448550, "first_ms": 768, "total_ms": 826, "ok": true, "tokens": 859}
+{"index": 2, "arm": "delta", "body_bytes": 299802, "first_ms": 668, "total_ms": 737, "ok": true, "tokens": 709}
+{"index": 8, "arm": "delta", "body_bytes": 299862, "first_ms": 836, "total_ms": 893, "ok": true, "tokens": 709}
+{"index": 8, "arm": "before", "body_bytes": 448554, "first_ms": 671, "total_ms": 863, "ok": true, "tokens": 859}

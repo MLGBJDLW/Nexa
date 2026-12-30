@@ -4,15 +4,20 @@ use super::fast_frame::adapt;
 #[cfg(test)]
 use super::fast_frame::encode_marked;
 mod annotations;
-pub use annotations::annotation_panel;
-pub(crate) use annotations::annotations_enabled;
+pub use annotations::{annotation_panel, annotations_enabled};
 mod app_context;
 mod continuous;
 mod effects;
 mod label;
+mod locator;
+#[cfg(test)]
+pub(crate) use locator::test_desktop_hints;
 mod masking;
+mod native_image;
 mod peek;
 mod probe;
+mod search_document;
+mod shell_scene;
 mod speech_view;
 use super::*;
 use crate::agent::fast_window_action::{bind, PointUnits};
@@ -21,11 +26,23 @@ pub(crate) use continuous::TextWatch;
 use image::RgbaImage;
 use platform::input_state as readback;
 pub use probe::FrameHints;
+pub(in crate::tools) use probe::PendingHints;
+pub(in crate::tools) use search_document::SearchDocument;
 use serde_json::{json, Value};
 pub use speech_view::SpeechView;
 
 const MAX_AGE: Duration = Duration::from_secs(6);
 const TEXT_MAX_AGE: Duration = Duration::from_secs(24);
+// A fresh masked sample may reuse its identical JPEG and frame number for
+// live streaming. Text reads can request a two-second foreground probe, so
+// leave enough time to finish it instead of reusing an ineligible frame.
+fn can_reuse_sample(text: bool, age: Duration) -> bool {
+    age < if text {
+        Duration::from_millis(1500)
+    } else {
+        MAX_AGE / 2
+    }
+}
 const MENU_VISIBILITY: Duration = Duration::from_millis(900);
 type DisplayRects = Arc<Vec<[i32; 4]>>;
 type ResolvedTarget<'a> = (&'a WindowSnapshot, Vec<(i32, i32)>);
@@ -69,6 +86,13 @@ impl From<TextViewError> for String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureKind {
+    Live,
+    Text,
+    ChangedInput,
+}
+
 #[derive(Clone)]
 struct Evidence {
     published: bool,
@@ -83,6 +107,7 @@ struct Evidence {
     epoch: InputEpoch,
     redacted: bool,
     foreground_recovered: bool,
+    shell: Option<shell_scene::Layer>,
     framing: Framing,
     displays: DisplayRects,
     pointer_display: Option<usize>,
@@ -112,6 +137,11 @@ struct Evidence {
 #[derive(Clone, Copy)]
 struct Baseline {
     number: u64,
+    started: Instant,
+    epoch: InputEpoch,
+    // Taken only after the final native operation acknowledged delivery.
+    // Preparing input or a plain observation cannot start this clock.
+    delivered_at: Option<Instant>,
     fingerprint: blake3::Hash,
     view: ScreenMapping,
     topology: u64,
@@ -127,6 +157,8 @@ struct Baseline {
 #[derive(Clone, Copy)]
 struct Comparison {
     baseline: u64,
+    input_to_frame_ms: Option<u64>,
+    observation_gap_ms: Option<u64>,
     icon_verified: bool,
     same_view: bool,
     same_receiver: Option<bool>,
@@ -142,6 +174,9 @@ impl Baseline {
     fn from_frame(f: &Evidence) -> Self {
         Self {
             number: f.number,
+            started: f.started,
+            epoch: f.epoch,
+            delivered_at: None,
             fingerprint: f.fingerprint,
             view: f.view,
             topology: f.topology,
@@ -160,6 +195,26 @@ impl Baseline {
             point: None,
             dispatch_epoch: None,
         }
+    }
+
+    /// Early exit only. This does not consume the baseline or attest to
+    /// delivery. A changed sample still passes compare() at publication.
+    fn changed_after_delivery(
+        &self,
+        number: u64,
+        started: Instant,
+        epoch: InputEpoch,
+        view: ScreenMapping,
+        topology: u64,
+        fingerprint: blake3::Hash,
+    ) -> Result<bool, TextViewError> {
+        if self.dispatch_epoch != Some(epoch)
+            || self.delivered_at.is_none_or(|at| started < at)
+            || number <= self.number
+        {
+            return Err(TextViewError::Superseded);
+        }
+        Ok(self.view == view && self.topology == topology && self.fingerprint != fingerprint)
     }
 
     fn compare(
@@ -194,6 +249,22 @@ impl Baseline {
         }
         frame.comparison = Some(Comparison {
             baseline: self.number,
+            input_to_frame_ms: self
+                .delivered_at
+                .filter(|_| self.dispatch_epoch.is_some_and(|e| e.is_monitored()))
+                .and_then(|at| frame.started.checked_duration_since(at))
+                .map(|d| d.as_millis() as u64),
+            // An observation may extend a turn-local clock, never establish
+            // delivery or carry the clock across a change of receiver.
+            observation_gap_ms: (self.dispatch_epoch.is_none()
+                && same_view
+                && same_receiver == Some(true)
+                && effects.foreground_changed == Some(false)
+                && self.epoch.is_monitored()
+                && self.epoch == frame.epoch)
+                .then(|| frame.started.checked_duration_since(self.started))
+                .flatten()
+                .map(|d| d.as_millis() as u64),
             icon_verified: false,
             same_view,
             same_receiver,
@@ -484,6 +555,12 @@ impl Evidence {
             // physical input epoch even if the old view was never captured.
             "inputEpochMatched":if self.foreground_verified {Some(true)} else {comparison.and_then(|c|c.input_epoch_matched)}
         });
+        if let Some(ms) = comparison.and_then(|c| c.input_to_frame_ms) {
+            meta["inputToFrameMs"] = json!(ms);
+        }
+        if let Some(ms) = comparison.and_then(|c| c.observation_gap_ms) {
+            meta["observationGapMs"] = json!(ms);
+        }
         if self.displays.len() > 1 {
             meta["displayCount"] = json!(self.displays.len());
             meta["pointerDisplay"] = json!(self.pointer_display);
@@ -499,6 +576,7 @@ impl Evidence {
             meta["activationPath"] = json!("visible_icon");
             meta["appForegroundVerified"] = json!(true);
         }
+        self.describe_shell(&mut meta);
         meta
     }
     fn browser_receiver(&self, class: &str, path_hash: &str) -> Option<&WindowSnapshot> {
@@ -863,7 +941,8 @@ impl Desktop {
             .sampling
             .try_lock()
             .map_err(|_| "Desktop sampler is busy")?;
-        self.sample_locked(None, false, None)
+        self.sample_locked(None, CaptureKind::Live, None, None)
+            .and_then(|sample| sample.ok_or(TextViewError::Superseded))
             .inspect_err(|_| {
                 let _frames = self.frames.lock().unwrap();
                 self.discard_previous();
@@ -877,22 +956,36 @@ impl Desktop {
         &self,
         turn: Option<&str>,
     ) -> Result<crate::live_analysis::control_session::View, TextViewError> {
-        self.sample_text_view_inner(turn, None)
+        self.sample_text_view_inner(turn, None, CaptureKind::Text, None)?
+            .ok_or(TextViewError::Superseded)
     }
 
     pub(in crate::tools) fn sample_text_view_guarded(
         &self,
         turn: Option<&str>,
         can_read: impl Fn() -> bool,
+        hints: Option<&mut PendingHints>,
     ) -> Result<crate::live_analysis::control_session::View, TextViewError> {
-        self.sample_text_view_inner(turn, Some(&can_read))
+        self.sample_text_view_inner(turn, Some(&can_read), CaptureKind::Text, hints)?
+            .ok_or(TextViewError::Superseded)
+    }
+
+    /// Keep the original delivery baseline while polling. An unchanged
+    /// sample is private and never receives a JPEG or an input grant.
+    pub(in crate::tools) fn poll_input_change(
+        &self,
+        can_read: impl Fn() -> bool,
+    ) -> Result<Option<crate::live_analysis::control_session::View>, TextViewError> {
+        self.sample_text_view_inner(None, Some(&can_read), CaptureKind::ChangedInput, None)
     }
 
     fn sample_text_view_inner(
         &self,
         turn: Option<&str>,
         can_read: Option<&dyn Fn() -> bool>,
-    ) -> Result<crate::live_analysis::control_session::View, TextViewError> {
+        kind: CaptureKind,
+        hints: Option<&mut PendingHints>,
+    ) -> Result<Option<crate::live_analysis::control_session::View>, TextViewError> {
         let _single = self.sampling.try_lock().map_err(|_| TextViewError::Busy)?;
         if can_read.is_some_and(|active| !active()) {
             self.retire_text_sample();
@@ -903,20 +996,26 @@ impl Desktop {
                 self.retire_text_sample();
                 return Err(TextViewError::Superseded);
             }
-            return Ok(view);
+            return Ok(Some(view));
         }
-        self.sample_locked(turn, true, can_read)
-            .and_then(|(jpeg, _)| {
+        self.sample_locked(turn, kind, can_read, hints)
+            .and_then(|sample| {
                 if can_read.is_some_and(|active| !active()) {
                     return Err(TextViewError::Superseded);
                 }
+                let Some((jpeg, _)) = sample else {
+                    return Ok(None);
+                };
                 let (number, changed) =
                     self.publish_text_view().ok_or(TextViewError::Superseded)?;
-                Ok(crate::live_analysis::control_session::View {
+                if kind == CaptureKind::ChangedInput && changed != Some(true) {
+                    return Err(TextViewError::Superseded);
+                }
+                Ok(Some(crate::live_analysis::control_session::View {
                     number,
                     jpeg,
                     changed: changed.unwrap_or(false),
-                })
+                }))
             })
             .inspect_err(|_| self.retire_text_sample())
     }
@@ -1264,9 +1363,11 @@ impl Desktop {
     fn sample_locked(
         &self,
         turn: Option<&str>,
-        text: bool,
+        kind: CaptureKind,
         can_read: Option<&dyn Fn() -> bool>,
-    ) -> Result<(String, bool), TextViewError> {
+        hints: Option<&mut PendingHints>,
+    ) -> Result<Option<(String, bool)>, TextViewError> {
+        let text = kind != CaptureKind::Live;
         // Reserve before reading any window state. A transition can invalidate
         // this frame while the compositor or encoder is still working.
         let number = self.next.fetch_add(1, AtomicOrdering::Relaxed);
@@ -1325,8 +1426,23 @@ impl Desktop {
             }
             result => result?,
         };
+        let shell = shell_scene::Layer::detect(&windows);
         let (mode, cross, menu, readback) = {
-            let c = self.camera.lock().unwrap();
+            let frames = self.frames.lock().unwrap();
+            let mut c = self.camera.lock().unwrap();
+            if shell_scene::reset_zoom(
+                c.mode,
+                frames.iter().rev().find(|f| f.published),
+                shell,
+                foreground,
+            ) {
+                // Never carry a close-up from the previous owner into
+                // Start/Search, or keep it after returning to the app.
+                c.mode = Framing::Full;
+                c.cross = None;
+                self.invalid_through
+                    .fetch_max(number.saturating_sub(1), AtomicOrdering::AcqRel);
+            }
             (
                 c.mode,
                 c.cross,
@@ -1433,13 +1549,33 @@ impl Desktop {
             self.discard_previous();
             return Err(handoff);
         }
+        let fingerprint = blake3::hash(pixels.as_raw());
+        if kind == CaptureKind::ChangedInput {
+            let baseline = (*self.before_input.lock().unwrap()).ok_or(TextViewError::Superseded)?;
+            if physical_epoch() != epoch
+                || number <= self.invalid_through.load(AtomicOrdering::Acquire)
+            {
+                return Err(TextViewError::Superseded);
+            }
+            // Compare masked pixels, not the frame number or cursor marker.
+            // Only finish an early capture that can also pass Baseline::compare.
+            if !baseline.changed_after_delivery(
+                number,
+                started,
+                epoch,
+                view,
+                capture.topology,
+                fingerprint,
+            )? {
+                return Ok(None);
+            }
+        }
         let input_state = readback::State::observe(
             queue,
             Evidence::foreground_in_view(&windows, view),
             &windows,
             |w| effects::visible(&windows, view, &pixels, w),
         );
-        let fingerprint = blake3::hash(pixels.as_raw());
         let displays = self.displays(capture.topology);
         let pointer_display = peek::pointer_display(&displays);
         let marker = match mode {
@@ -1465,9 +1601,10 @@ impl Desktop {
                     && last.pointer_display == pointer_display
                     && !pending
                     && last.epoch == epoch
-                    && last.started.elapsed() < MAX_AGE / 2
+                    && can_reuse_sample(text, last.started.elapsed())
                     && !last.reviewing
                     && last.layered == layered
+                    && last.shell == shell
                     && last.foreground_recovered == protection.foreground_recovered
                     && last.redacted == protection.any
                     && last.view == view
@@ -1477,14 +1614,14 @@ impl Desktop {
                     && last.number > self.invalid_through.load(AtomicOrdering::Acquire)
             }) {
                 self.sampled.send_replace(());
-                return Ok((last.jpeg.as_ref().clone(), false));
+                return Ok(Some((last.jpeg.as_ref().clone(), false)));
             }
         }
         let label = match mode {
             Framing::Aim(..) => "AIM 2X",
             Framing::Pointer(..) => "TIP 2X",
             Framing::Detail(..) => "2X",
-            _ if view == mapping => "FULL",
+            _ if view == mapping => shell.map_or("FULL", shell_scene::Layer::header),
             _ => "ACTIVE",
         };
         let mut frame = Evidence {
@@ -1499,6 +1636,7 @@ impl Desktop {
             reused_encoding: false,
             redacted: protection.any,
             foreground_recovered: protection.foreground_recovered,
+            shell,
             framing: mode,
             displays,
             pointer_display,
@@ -1512,15 +1650,21 @@ impl Desktop {
             guide_ink: None,
             layered,
             mapping,
-            taskbar_hits: platform::taskbar::capture(&windows, view, &pixels, epoch),
+            taskbar_hits: None,
             switch_target: None,
             pixels: Arc::new(pixels),
             windows,
             jpeg: Arc::default(),
             view,
         };
+        // The foreground and masks are established, but this frame is not
+        // yet published. Only local, read-only hints may run alongside JPEG.
+        if let Some(pending) = hints.filter(|_| valid()) {
+            pending.start(&frame);
+        }
+        frame.taskbar_hits = platform::taskbar::capture(&frame.windows, view, &frame.pixels, epoch);
         let warmed = turn
-            .filter(|_| mode == Framing::Full && frame.displays.len() <= 1)
+            .filter(|_| mode == Framing::Full && frame.shell.is_none() && frame.displays.len() <= 1)
             .and_then(|turn| {
                 let stage = self.speech_view.lock().ok()?.upgrade()?;
                 stage.take(turn, &frame)
@@ -1563,7 +1707,7 @@ impl Desktop {
             frames.remove(i);
         }
         self.sampled.send_replace(());
-        Ok((data, true))
+        Ok(Some((data, true)))
     }
 
     pub fn publish_latest(&self) -> Option<u64> {
@@ -1788,6 +1932,7 @@ impl Desktop {
         background: Option<&'static str>,
         icon: Option<(String, bool)>,
     ) -> bool {
+        let delivered_at = Instant::now();
         let point = if background.is_none() && matches!(gesture, "click" | "drag" | "move") {
             platform::PhysicalPixels::enter()
                 .ok()
@@ -1800,6 +1945,7 @@ impl Desktop {
         let mut shell_click = false;
         cam.pending_icon = None;
         if let Some(before) = self.before_input.lock().unwrap().as_mut() {
+            before.delivered_at = Some(delivered_at);
             if let Some(action) = before.action.as_mut() {
                 // UI Automation never sent a pointer. Keep the original
                 // receiver and approved point and omit the cursor marker.
@@ -2502,6 +2648,47 @@ fn shell_chord(args: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
+impl Desktop {
+    /// Same age bound as a text-bar request, but without the shared camera,
+    /// capture worker or live window. The voice stress case keeps Default.
+    pub(crate) fn isolated_text_test_camera() -> Self {
+        Self {
+            max_age: TEXT_MAX_AGE,
+            ..Self::default()
+        }
+    }
+
+    /// A separate single-window surface for the headless test driver.
+    /// No native window, desktop sampling or foreground activation.
+    pub(crate) fn publish_single_window_test_frame(&self, number: u64) {
+        let mut frame = tests::desktop_frame();
+        frame.number = number;
+        frame.epoch = physical_epoch();
+        frame.windows.truncate(1);
+        frame.windows[0].y = -100_000;
+        frame.mapping.y = -100_000;
+        frame.mapping.width = 1000;
+        frame.mapping.image_height = 500;
+        frame.view = frame.mapping;
+        self.frames.lock().unwrap().push_back(frame);
+    }
+
+    /// Isolated frame for executor tests. Keep coordinates outside the
+    /// actual desktop so a native button probe cannot inspect user data.
+    pub(crate) fn publish_test_frame(&self, number: u64) {
+        let mut frame = tests::desktop_frame();
+        frame.number = number;
+        frame.epoch = physical_epoch();
+        frame.mapping.y = -100_000;
+        frame.view.y = frame.mapping.y;
+        for window in &mut frame.windows {
+            window.y = frame.mapping.y;
+        }
+        self.frames.lock().unwrap().push_back(frame);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::fast_frame::{browser_y, encode, BAND};
     use super::*;
@@ -2538,6 +2725,7 @@ mod tests {
             epoch: InputEpoch::default(),
             redacted: false,
             foreground_recovered: false,
+            shell: None,
             framing: Framing::Full,
             displays: Arc::new(vec![[-1000, -50, 1000, 500], [0, -50, 1000, 500]]),
             pointer_display: Some(0),
@@ -2740,6 +2928,36 @@ mod tests {
         desktop.invalid_through.store(400, AtomicOrdering::Release);
         assert!(desktop.frame_metadata(400).is_none());
         assert!(desktop.publish_latest().is_none());
+    }
+
+    #[test]
+    fn fast_desktop_change_poll_requires_a_real_post_delivery_frame() {
+        let f = desktop_frame();
+        let mut baseline = Baseline::from_frame(&f);
+        let capture = f.started + Duration::from_millis(100);
+        let changed = blake3::hash(b"new pixels");
+        let poll = |b: &Baseline, hash| {
+            b.changed_after_delivery(f.number + 1, capture, f.epoch, f.view, f.topology, hash)
+        };
+        assert_eq!(poll(&baseline, changed), Err(TextViewError::Superseded));
+        baseline.dispatch_epoch = Some(f.epoch);
+        assert_eq!(poll(&baseline, changed), Err(TextViewError::Superseded));
+        baseline.delivered_at = Some(capture + Duration::from_millis(1));
+        assert_eq!(poll(&baseline, changed), Err(TextViewError::Superseded));
+        baseline.delivered_at = Some(f.started);
+        assert_eq!(poll(&baseline, f.fingerprint), Ok(false));
+        assert_eq!(poll(&baseline, changed), Ok(true));
+        assert_eq!(
+            baseline
+                .changed_after_delivery(f.number, capture, f.epoch, f.view, f.topology, changed),
+            Err(TextViewError::Superseded)
+        );
+        let mut other = baseline;
+        other.view.width /= 2;
+        assert_eq!(poll(&other, changed), Ok(false));
+        other = baseline;
+        other.topology += 1;
+        assert_eq!(poll(&other, changed), Ok(false));
     }
 
     #[test]
@@ -3078,7 +3296,7 @@ mod tests {
         *desktop.before_input.lock().unwrap() = Some(Baseline::from_frame(&frame));
         desktop.frames.lock().unwrap().push_back(frame);
         assert!(matches!(
-            desktop.sample_text_view_guarded(None, || false),
+            desktop.sample_text_view_guarded(None, || false, None),
             Err(TextViewError::Superseded)
         ));
         assert_eq!(desktop.next.load(AtomicOrdering::Acquire), 401);

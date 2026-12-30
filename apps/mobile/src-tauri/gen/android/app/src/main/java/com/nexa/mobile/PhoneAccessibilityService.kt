@@ -28,7 +28,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     companion object { @Volatile var instance: PhoneAccessibilityService? = null }
     private data class Target(
         val node: AccessibilityNodeInfo, val signature: String, val focused: Boolean,
-        val visible: TouchBox?, val clickOwner: Int?, val scrollOwner: Int?
+        val visible: TouchBox?, val clickOwner: Int?, val scrollOwner: Int?,
+        val forwardOwner: Int? = null, val backwardOwner: Int? = null
     )
     private val nodes = mutableMapOf<Int, Target>()
     private var observation = ""
@@ -49,9 +50,12 @@ class PhoneAccessibilityService : AccessibilityService() {
     private data class ActionWitness(
         val receiver: AccessibilityNodeInfo, val requested: Int, val scroll: Boolean,
         val focused: Boolean, val selected: Boolean, val checked: Boolean,
+        val navigationTitle: String?,
         var matchedEvent: Boolean = false,
+        var forwardMoved: Boolean = false,
     )
     private var actionWitness: ActionWitness? = null
+    private var launchWitness: LauncherWitness? = null
     private var observedPackage = ""
     private var observedAt = 0L
     private var observedWindow = -1
@@ -96,6 +100,10 @@ class PhoneAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null) lastUiEventAt = android.os.SystemClock.elapsedRealtime()
         if (event != null) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                launchWitness?.windowChanged(event.packageName?.toString(), event.className?.toString(),
+                    event.windowId, event.eventTime)
+            }
             val windowChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
             if (windowChanged || event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) lastWindowEventAt = lastUiEventAt
             val contentChanged = event.eventType in listOf(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
@@ -112,7 +120,10 @@ class PhoneAccessibilityService : AccessibilityService() {
                 val source=event.source
                 @Suppress("DEPRECATION")
                 try {
-                    if (source != null && source == witness.receiver) witness.matchedEvent=true
+                    if (source != null && source == witness.receiver) {
+                        witness.matchedEvent = true
+                        if (witness.scroll && event.scrollDeltaY > 0) witness.forwardMoved = true
+                    }
                 } finally {source?.recycle()}
             }
             if (targetChanged && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
@@ -251,7 +262,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     private fun signature(node: AccessibilityNodeInfo, displayed: String? = displayedText(node)): String {
         val bounds = Rect(); node.getBoundsInScreen(bounds)
         val protected = android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive
-        return "${node.windowId}|${node.packageName}|${node.viewIdResourceName}|${node.className}|$displayed|${node.contentDescription}|${bounds.flattenToString()}|${node.isEnabled}|${node.isPassword}|$protected|${node.isClickable}|${node.isScrollable}|${node.isChecked}|${node.isSelected}"
+        val scroll = if (node.isScrollable) "${node.semanticAction(true, true)}:${node.semanticAction(true, false)}" else ""
+        return "${node.windowId}|${node.packageName}|${node.viewIdResourceName}|${node.className}|$displayed|${node.contentDescription}|${bounds.flattenToString()}|${node.isEnabled}|${node.isPassword}|$protected|${node.isClickable}|${node.isScrollable}|${node.isChecked}|${node.isSelected}|$scroll"
     }
     private fun AccessibilityNodeInfo.supports(id: Int) = actionList.any { it.id == id }
     private fun AccessibilityNodeInfo.canScroll() = isScrollable ||
@@ -313,12 +325,27 @@ class PhoneAccessibilityService : AccessibilityService() {
                     if (node.isClickable || node.supports(AccessibilityNodeInfo.ACTION_CLICK)) click = id
                     if (node.canScroll()) scroll = id
                 }
+                // Android Settings exposes BACKWARD on the inner RecyclerView
+                // and FORWARD on the wrapping ScrollView. Follow only a
+                // verified ancestor in the same viewport, never a sibling.
+                fun nativeOwner(forward: Boolean): Int? {
+                    val owner = scroll ?: return null
+                    if (owner == id && node.semanticAction(true, forward) != null) return id
+                    val parent = nodes[scrollParent ?: return null] ?: return null
+                    if (owner == id && parent.visible != visible) return null
+                    return if (forward) parent.forwardOwner else parent.backwardOwner
+                }
+                val forward = nativeOwner(true)
+                val backward = nativeOwner(false)
                 val displayed = displayedText(node)
-                nodes[id] = Target(copy, signature(node,displayed), node.isFocused, visible, click, scroll)
+                nodes[id] = Target(copy, signature(node,displayed), node.isFocused, visible, click, scroll, forward, backward)
                 result.put(JSONObject().put("nodeId",id).put("text",displayed?.take(2000) ?: "")
                     .put("description",node.contentDescription?.toString()?.take(1000) ?: "").put("class",node.className)
                     .put("clickable",node.isClickable).put("editable",node.isEditable).put("focused",node.isFocused).put("scrollable",node.isScrollable)
                     .put("enabled",node.isEnabled)
+                    .put("canScrollForward", if (scroll == id && node.isScrollable) node.semanticAction(true, true) != null else null)
+                    .put("scrollForwardNodeId", forward?.takeIf { it != scroll })
+                    .put("scrollBackwardNodeId", backward?.takeIf { it != scroll })
                     .put("fieldLabel", formLabel(node))
                     .put("editorHint", if (node.isEditable) node.hintText?.toString()?.take(120) else null)
                     .put("showingHint", node.isShowingHintText)
@@ -359,6 +386,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         @Suppress("DEPRECATION")
         actionWitness?.receiver?.recycle()
         actionWitness = null
+        launchWitness = null
         val step = stepWitness
         stepWitness = null
         if (step != null) {
@@ -485,7 +513,8 @@ class PhoneAccessibilityService : AccessibilityService() {
                     val query = args.optString("query").trim()
                     val offset = args.optInt("offset", 0)
                     val local = activeRemoteHost == null && args.optBoolean("nexaLocalInventory")
-                    packageOperation(invoke, { packageManager.phoneApps(query, offset, local) }) { reply(invoke, it) }
+                    val requested = args.optString("nexaLauncherName").takeIf { local && it.isNotBlank() }
+                    packageOperation(invoke, { phoneApps(query, offset, local, requested) }) { reply(invoke, it) }
                 }
                 "observe" -> reply(invoke, observe())
                 "open_app" -> {
@@ -498,11 +527,35 @@ class PhoneAccessibilityService : AccessibilityService() {
                         "Select a named app from list_apps or inspect the launcher."
                     }
                     packageOperation(invoke, {
-                        if (localLaunch) packageManager.checkedLauncherIntent(name, activity, requested)
-                        else packageManager.getLaunchIntentForPackage(name) ?: error("This app cannot be opened.")
-                    }) { intent ->
+                        if (localLaunch) checkedLauncherIntent(name, activity, requested)
+                        else CheckedLaunch(packageManager.getLaunchIntentForPackage(name) ?: error("This app cannot be opened."), false)
+                    }) { target ->
+                        if (localLaunch) {
+                            if (android.os.Build.VERSION.SDK_INT >= 33) clearCache()
+                            val root = activeRoot()
+                            val alreadyOpen = root?.packageName?.toString() == name
+                            val previousWindow = root?.windowId?.takeIf { alreadyOpen }
+                            @Suppress("DEPRECATION") root?.recycle()
+                            if (!target.singleEntry) {
+                                launchWitness = LauncherWitness(name, activity, previousWindow, android.os.SystemClock.uptimeMillis())
+                            } else if (alreadyOpen) {
+                                val current = observe()
+                                if (current.optString("packageName") != name) {
+                                    invalidate()
+                                    throw PhoneStale("The active app changed. Observe again before continuing.")
+                                }
+                                current.put("inputMethod", "already_foreground")
+                                current.put("verified", true)
+                                current.put("actionAccepted", false)
+                                current.put("actionPerformed", false)
+                                current.put("actionOutcomeUnknown", false)
+                                current.put("screenChanged", false)
+                                reply(invoke, current)
+                                return@packageOperation
+                            }
+                        }
                         if (!attemptInput(invoke,"package_intent") {
-                            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            startActivity(target.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             true
                         }) return@packageOperation
                         completeAction(invoke, true, launchedPackage = name, extra = JSObject().apply {
@@ -538,8 +591,17 @@ class PhoneAccessibilityService : AccessibilityService() {
     private fun performNodeAction(invoke: Invoke, target: Target, action: Int, method: String, pixels: Boolean,
                                   requested: Int? = null) {
         if (requested != null && fastFeedback && activeRemoteHost == null && stepWitness == null) {
+            // Some Android preference rows destroy their receiver before
+            // TYPE_VIEW_CLICKED can be resolved. Keep only the exact visible
+            // row title, in memory, until this one readback.
+            val title = nodes[requested]?.takeIf { item ->
+                action == AccessibilityNodeInfo.ACTION_CLICK && !sensitive && !incompleteTree &&
+                    item.visible != null && !item.node.isEditable && !item.node.isPassword &&
+                    item.node.viewIdResourceName == "android:id/title" &&
+                    item.clickOwner?.let { nodes[it]?.node } == target.node
+            }?.node?.text?.toString()?.trim()?.takeIf { it.length in 2..80 }
             actionWitness = ActionWitness(AccessibilityNodeInfo.obtain(target.node),requested,
-                action != AccessibilityNodeInfo.ACTION_CLICK,target.node.isFocused,target.node.isSelected,target.node.isChecked)
+                action != AccessibilityNodeInfo.ACTION_CLICK,target.node.isFocused,target.node.isSelected,target.node.isChecked,title)
         }
         if (attemptInput(invoke, method) { target.node.performAction(action) }) {
             completeAction(invoke, true, pixels = pixels, extra = JSObject().apply { put("inputMethod", method) })
@@ -769,12 +831,26 @@ class PhoneAccessibilityService : AccessibilityService() {
                     live?.isEditable == true && !witness.focused && live.isFocused -> "editor_focused"
                     live != null && (live.isSelected != witness.selected || live.isChecked != witness.checked) -> "selection_changed"
                     witness.matchedEvent -> "target_clicked"
+                    witness.navigationTitle != null && originalWindow != observedWindow &&
+                        foregroundMatchesObservation() && nodes.values.count { item ->
+                            val node = item.node
+                            item.visible != null && node.windowId == observedWindow && !node.isEditable &&
+                                node.packageName?.toString() == originalPackage &&
+                                (node.isHeading || node.viewIdResourceName?.substringAfterLast('/') in
+                                    setOf("collapsing_toolbar","action_bar_title","toolbar")) &&
+                                (node.text?.toString()?.trim() == witness.navigationTitle ||
+                                    node.contentDescription?.toString()?.trim() == witness.navigationTitle)
+                        } == 1 -> {
+                            state.put("effectProof", "destination_title")
+                            "target_clicked"
+                        }
                     else -> null
                 }
             }
             if (effect != null) {
                 state.put("nativeEffect",effect)
                 state.put("effectNodeId",actionWitness?.requested)
+                if (effect == "target_scrolled") state.put("scrollForwardMoved", actionWitness?.forwardMoved == true)
             }
             state.put("verified", effect != null || extra.optBoolean("textMatched", false) ||
                 (fresh && launchedPackage != null && state.optString("packageName") == launchedPackage))
@@ -800,7 +876,13 @@ class PhoneAccessibilityService : AccessibilityService() {
             if (activeRequest !== invoke) { witness?.recycle(); return }
             val now = android.os.SystemClock.elapsedRealtime()
             val evidence = accepted && (lastTargetUpdateAt > started || extra.optBoolean("textMatched", false))
-            if (waitForPhoneReadback(fastFeedback, evidence, now - started, now - lastUiEventAt, now - lastWindowEventAt)) {
+            // A layout event can beat the debounced TYPE_VIEW_SCROLLED.
+            // Wait briefly for the exact receiver without sending another
+            // gesture. Missing acknowledgements still stop the chain.
+            val waitingForScroll = accepted && actionWitness?.let { it.scroll && !it.matchedEvent } == true &&
+                now - started < 720L
+            val waitingForNavigation = accepted && actionWitness?.navigationTitle != null && now - started < 550L
+            if (waitingForScroll || waitingForNavigation || waitForPhoneReadback(fastFeedback, evidence, now - started, now - lastUiEventAt, now - lastWindowEventAt)) {
                 main.postDelayed({ settled() }, 60)
                 return
             }
@@ -818,14 +900,21 @@ class PhoneAccessibilityService : AccessibilityService() {
                 // startActivity() returning is not proof Android brought the
                 // requested app forward. Never return the previous app's tree.
                 val root = activeRoot()
-                val ready = root?.packageName?.toString() == launchedPackage
+                val ready = root != null && root.packageName?.toString() == launchedPackage &&
+                    launchWitness?.confirms(launchedPackage, root.windowId) != false
                 root?.recycle()
-                if (!ready && now - started < 2500 && controlAllowed() && PhoneAccess.screenRecovery(this) == null) {
-                    main.postDelayed({ settled() }, 100)
+                val observed = if (ready && controlAllowed()) runCatching { observe() }.getOrNull() else null
+                // A splash can expose the right package before its UI.
+                // Poll observations only. Never replay the launcher intent.
+                val target = observed?.takeIf { it.optString("packageName") == launchedPackage &&
+                    launchWitness?.confirms(observedPackage, observedWindow) != false }
+                if (now - started < 4000 && (target == null ||
+                        (now - started < 1300 && target.optJSONArray("nodes")?.length() == 0)) &&
+                    controlAllowed() && PhoneAccess.screenRecovery(this) == null) {
+                    main.postDelayed({ settled() }, 110)
                     return
                 }
-                val observed = if (ready && controlAllowed()) runCatching { observe() }.getOrNull() else null
-                if (observed?.optString("packageName") == launchedPackage) finish(observed)
+                if (target != null) finish(target)
                 else {
                     invalidate()
                     finish(JSObject().apply { put("observationPending", true) })

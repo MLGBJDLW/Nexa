@@ -65,15 +65,19 @@ export function compactControlReply(raw: string) {
   const sentences = text.split(/(?<=[。！？])|(?<=[.!?])(?=\s)/u).map(s=>s.trim()).filter(Boolean);
   if (sentences.length <= 2 && Array.from(text).length <= limit) return text;
   // Keep the final delivery outcome ahead of an earlier follow-up question.
-  const blocker = /无法|無法|不能|失败|失敗|未能|未确认|未確認|没有权限|沒有權限|需要登录|需要登入|(?:未|没(?:有)?|沒(?:有)?)(?:发送|發送|提交|送出|傳送)|\b(?:can['’]t|couldn['’]t|cannot|failed|unable|unconfirmed|denied|sign in|unsent|(?:not|\w+n['’]t) (?:been )?(?:send|sent|submit|submitted))\b/iu;
+  const blocker = /无法|無法|不能|失败|失敗|未能|未确认|未確認|没有权限|沒有權限|需要登录|需要登入|(?:未|没(?:有)?|沒(?:有)?)(?:发送|發送|提交|送出|傳送)|\b(?:can['’]t|couldn['’]t|could not|cannot|failed|unable|unconfirmed|denied|sign in|unsent|(?:not|\w+n['’]t) (?:been )?(?:send|sent|submit|submitted))\b/iu;
   const latest = sentences.slice().reverse();
   const failure = latest.find(s=>blocker.test(s) && !/[?？]$/u.test(s)) ?? latest.find(s=>blocker.test(s));
+  // Keep the actual readout ahead of interim navigation receipts. Copy a
+  // whole sentence so a decimal point, unit or qualification stays attached.
+  const result = latest.find(s => /[0-9０-９]/u.test(s) && !/[?？]$/u.test(s)
+    && /余额|餘額|余量|餘量|剩余|剩餘|还剩|還剩|配额|配額|额度|額度|\b(?:balance|quota|credits?|remaining|left)\b/iu.test(s));
   const important = failure ?? sentences.find(s=>/[?？]$|请确认|請確認/u.test(s));
-  const first = sentences[0];
-  const second = important && important !== first ? important : sentences[1];
+  const first = result ?? sentences[0];
+  const second = important && important !== first ? important : sentences[sentences.indexOf(first) + 1];
   const pair = second ? first + (/[。！？]$/u.test(first) ? '' : ' ') + second : first;
   if (Array.from(pair).length <= limit) return pair;
-  const selected = important ?? first;
+  const selected = failure ?? result ?? important ?? first;
   const chars = Array.from(selected);
   if (chars.length <= limit) return selected;
   if (failure && !blocker.test(chars.slice(0,limit-1).join(''))) {
@@ -112,6 +116,41 @@ export function firstControlSentence(text: string) {
 export function canPreviewLocalAnswer(text: string) {
   return text.length <= 160 && !/[\r\n\0]/.test(text) &&
     /[\d０-９零〇一二三四五六七八九十百千万兩两]|(?:今天|现在|現在|time is it|today's date)/iu.test(text);
+}
+
+interface MobileFinalMessage {
+  id?: string;
+  role?: string;
+  content?: string;
+  intermediate?: boolean;
+  toolCalls?: unknown[];
+  totalChars?: number;
+}
+
+/** The mobile panel uses this one projection for both display and TTS.
+ * A terminal event may omit the role on older hosts. History must supply it.
+ * Two missing IDs are never a binding, including on a replayed event page. */
+export async function finalMobileControlReply(
+  run: { id: string; status: string; finalMessageId?: string | null },
+  events: readonly AgentRunEvent[],
+  readHistory: () => Promise<{ messages: MobileFinalMessage[] }>,
+): Promise<string> {
+  const id = run.finalMessageId;
+  if (run.status !== 'completed' || !run.id?.trim() || typeof id !== 'string' || !id.trim()) return '';
+  const confirmed = (message: MobileFinalMessage | undefined, terminal: boolean) =>
+    message?.id === id && (message.role === 'assistant' || (terminal && message.role === undefined))
+    && !message.intermediate && !message.toolCalls?.length && typeof message.content === 'string'
+    && (message.totalChars === undefined || message.totalChars === Array.from(message.content).length)
+      ? visibleControlReply(message.content) : undefined;
+  const done = events.find(event => event.runId === run.id && event.kind === 'done'
+    && (event.status == null || event.status === 'completed')
+    && (event.visibility == null || event.visibility === 'user'));
+  const payload = done?.payload as { message?: MobileFinalMessage; messageTruncated?: boolean } | undefined;
+  const direct = payload?.messageTruncated === true ? undefined : confirmed(payload?.message, true);
+  // A deliberately silent final answer must not revive an earlier draft.
+  if (direct !== undefined) return direct;
+  const { messages } = await readHistory();
+  return confirmed(messages.find(message => message.id === id), false) ?? '';
 }
 
 // The mobile transport can replay a page of events after reconnect. Only

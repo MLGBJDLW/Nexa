@@ -5,10 +5,11 @@ import { ComputerUseGlyph } from '../../components/ComputerUseGlyph';
 import { lakeScenes, savedLakeScene, type LakeScene } from './lakeScenery';
 import { useTranslation } from '../../i18n';
 import { observeScrollFollow } from '../../lib/scrollFollow';
-import { resolveDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
+import { resolveDuplexPreference, sessionDelegationHandler, supportsLiveFrames, supportsLiveText, supportsLiveTools, type DuplexSelection } from './duplexPreference';
 import type { LiveConnection, LiveSnapshot, LiveTransport, StartLiveRequest } from './liveTransport';
 import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
 import { LiveTextInput } from './LiveTextInput';
+import { VoiceToolsSwitch } from './VoiceToolsSwitch';
 import { useLiveSession, type LiveVideoSource } from './useLiveSession';
 
 export type ChatVoiceDelegate = (prompt: string, signal: AbortSignal, bindConversation: (id: string) => void) => Promise<string>;
@@ -108,6 +109,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   }), [onDelegate, bindConversation]);
   const live = useLiveSession(transport, delegate, prepare, onFinish);
   const [route, setRoute] = useState<VoiceRoute | null>(null);
+  const [toolsFor, setToolsFor] = useState<VoiceRoute | null>(null);
   const [callRoute, setCallRoute] = useState<VoiceRoute | null>(null);
   const [revision, setRevision] = useState(0);
   const [showSetup, setShowSetup] = useState(false);
@@ -136,6 +138,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   useLayoutEffect(() => {
     let current = true;
     setRoute(null);
+    setToolsFor(null);
     void (async () => {
       const connections = await transport.connections();
       const choice = await resolveDuplexPreference(transport, connections, requestedDuplex, chatConnectionId);
@@ -144,8 +147,11 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       if (current) setRoute({
         choice, accountName: connection?.name,
         fastScreen: connection?.computerUseMode === 'fast',
-        video: !!choice && !!connection && !(connection.audioOnlyModels?.includes(choice.model) ?? !!sessionDelegation),
-        tools: choice ? connection?.toolModels?.includes(choice.model) : undefined,
+        video: !!choice && !!connection && supportsLiveFrames(connection, choice.protocol, choice.model)
+          && (!!connection.audioOnlyModels || !sessionDelegation),
+        tools: choice && connection ? choice.protocol === 'openRouterRealtime'
+          ? supportsLiveTools(connection, choice.protocol, choice.model)
+          : connection.toolModels?.includes(choice.model) : undefined,
         sessionDelegation,
       });
     })().catch(error => { if (current) setRoute({ choice: null, video: false, error: String(error) }); });
@@ -167,6 +173,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   useLayoutEffect(() => {
     if (conversationId === owner.current) return;
     owner.current = conversationId;
+    setToolsFor(null);
     setEndRequested(true);
     void stop();
     setStarted(false); setShowSetup(false); setMinimized(false); setSource('none'); setError('');
@@ -176,6 +183,8 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     return () => onActiveChange?.(false);
   }, [onActiveChange, live.active]);
 
+  const optionalTools = route?.choice?.protocol === 'openRouterRealtime' && !!(route.tools || route.sessionDelegation);
+  const routerToolsEnabled = optionalTools && toolsFor === route;
   function start(mode?: StartLiveRequest['agentMode'], selectedSource: LiveVideoSource = 'none') {
     if (!route?.choice) {
       if (onConfigure && !route?.error) onConfigure();
@@ -183,6 +192,10 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       return;
     }
     const { connectionId, protocol, model, voice } = route.choice;
+    const allowTools = protocol !== 'openRouterRealtime' || routerToolsEnabled;
+    // Consume the opt-in before opening media. A failed or interrupted call
+    // cannot arm the following attempt or silently change its permissions.
+    setToolsFor(null);
     // Only the explicit Start inside the visual picker can attach a source.
     // Closing that picker never arms the ordinary voice button for capture.
     const video = route.video ? selectedSource : 'none';
@@ -191,9 +204,9 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     setCallRoute({ ...route, sharingScreen });
     setSource('none'); setMinimized(fast); setShowSetup(false); setEndRequested(false); setShowNotice(true); setStarted(true);
     void live.start({ connectionId, protocol, nativeModel: model, ...(voice && { voice }), nativeEndpoint: null, microphone: true,
-      images: video !== 'none', chatTools: !!route.sessionDelegation || route.tools,
-      agentMode: route.tools || route.sessionDelegation === 'host' ? mode : undefined,
-      voiceConversation: true, purpose: '', intervalSeconds: fast ? 1 : 2 }, video, route.sessionDelegation === 'client');
+      images: video !== 'none', chatTools: allowTools && (!!route.sessionDelegation || route.tools),
+      agentMode: allowTools && (route.tools || route.sessionDelegation === 'host') ? mode : undefined,
+      voiceConversation: true, purpose: '', intervalSeconds: fast ? 1 : 2 }, video, allowTools && route.sessionDelegation === 'client');
   }
 
   const inCall = live.active || ending;
@@ -231,17 +244,23 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     return () => window.clearTimeout(timer);
   }, [ended, showNotice]);
   const voiceLabel = t(inCall ? 'live.stopVoice' : started ? 'live.restartVoice' : 'live.startVoice');
-  const call = (className: string, blocked = false, mode?: StartLiveRequest['agentMode']) => <button type="button" className={className}
+  const toolSwitch = (compact: boolean, blocked: boolean) => optionalTools && !inCall &&
+    <VoiceToolsSwitch compact={compact} checked={routerToolsEnabled} disabled={!!disabledStart || blocked}
+      onChange={value => setToolsFor(value ? route : null)}/>;
+  const call = (className: string, blocked = false, mode?: StartLiveRequest['agentMode']) => <>
+    {toolSwitch(true,blocked)}
+    <button type="button" className={className}
     data-testid="composer-voice-action" aria-hidden={expanded || undefined} aria-label={voiceLabel} title={voiceLabel} aria-busy={!route && !inCall}
     onClick={inCall ? () => void end() : () => start(mode)} disabled={inCall ? ending : !!disabledStart || blocked}>
     {inCall ? <PhoneOff size={18} aria-hidden/> : <WaveIcon/>}
-  </button>;
+  </button></>;
   const muteLabel = t(live.muted ? 'live.unmuteMic' : 'live.muteMic');
   const muteButton = (className: string) => <button type="button" disabled={live.busy || endRequested} aria-pressed={live.muted}
     aria-label={muteLabel} title={muteLabel} className={className} onClick={() => live.setMicrophoneMuted(!live.muted)}>
     {live.muted ? <MicOff size={18} aria-hidden/> : <Mic size={18} aria-hidden/>}
   </button>;
   const capture = !inCall && (onObserve || route?.video) ? (onClose?: () => void, mode?: StartLiveRequest['agentMode'], dictating = false) => <div className="w-full space-y-2 border-t border-border px-2 pt-2">
+    {toolSwitch(false,dictating)}
     {route?.video && <div><span className="text-xs text-text-secondary">{t('live.visualInput')}</span>
       <LiveVideoSourcePicker nativeScreenCapture={transport.nativeScreenCapture} value={source} onChange={setSource}/>
       {route.fastScreen && source !== 'none' && source !== 'camera' && <p role="status" className="mt-1 text-xs leading-5 text-warning">{t('settings.computerUseCost')}</p>}</div>}
@@ -272,7 +291,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
           {live.playbackOverrun && <p role="status" className="text-xs">{t('live.playbackOverrun')}</p>}
           {live.error && <p role="alert">{live.error}</p>}
           {receipt && <p className="inline-flex items-center gap-2 text-sm"><Wrench size={14}/>{receipt.text}</p>}
-          <LiveTextInput key={live.snapshot?.id} active={live.snapshot?.textInput === true}
+          <LiveTextInput key={live.snapshot?.id} active={supportsLiveText(live.snapshot)}
             enabled={live.acceptsText} submit={live.submitText}/>
           {!!live.snapshot?.entries.length && <details><summary>{t('live.transcriptTitle')}</summary><VoiceTranscript snapshot={live.snapshot}/></details>}
           <p className="inline-flex items-center gap-2"><span role="status">{t(`live.${status}`)}</span>

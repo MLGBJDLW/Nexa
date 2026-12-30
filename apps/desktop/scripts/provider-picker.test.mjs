@@ -11,6 +11,7 @@ const compiled = await build({
   stdin: {
     contents: `export * from './providerPresets.ts';
       export { defaultReasoningEffort } from './reasoningControls.ts';
+      export { modelSelectionForConfig, findConfigForConversation } from './conversationModelSelection.ts';
       export { EMBEDDING_PROVIDER_PRESETS, findEmbeddingProviderPreset, embeddingDimensionsValid } from './embeddingProviderPresets.ts';`,
     resolveDir: fileURLToPath(new URL('../src/lib', import.meta.url)),
   },
@@ -20,9 +21,36 @@ const {
   PROVIDER_PRESETS, findProviderModelPreset: find, findProviderPreset,
   isRemovedProviderModel, retiredProviderTypes, removedProviderModel,
   getReasoningCapability, defaultReasoningEffort, modelServiceTiers,
+  modelSelectionForConfig, findConfigForConversation,
   catalogModelsForSnapshot, resolveProviderModelCatalog,
   EMBEDDING_PROVIDER_PRESETS, findEmbeddingProviderPreset, embeddingDimensionsValid,
 } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+
+test('Qwen4 Token Plan preserves the selected level across old catalogs and conversation overrides', () => {
+  for (const region of ['cn-beijing', 'ap-southeast-1']) {
+    const baseUrl = `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`;
+    const saved = { id: 'fixture', provider: 'qwen', baseUrl, model: 'qwen4-max',
+      reasoningEnabled: true, reasoningEffort: 'high', thinkingBudget: 131072 };
+    const current = find(saved);
+    const old = { ...current.capabilities.reasoning };
+    delete old.effortBudgetExclusive;
+    const snapshot = { provider: saved.provider, baseUrl, refreshedAt: '2026-12-30',
+      descriptors: [{ ...current.descriptor, capabilities: { reasoning: old } }], models: [] };
+    const resolved = catalogModelsForSnapshot(snapshot).find(row => row.id === saved.model);
+    assert.equal(resolved.capabilities.reasoning.effortBudgetExclusive, true);
+    assert.equal(defaultReasoningEffort(resolved.capabilities.reasoning), 'high');
+    assert.equal(modelSelectionForConfig(saved).thinkingBudget, null);
+    const selection = { model: saved.model, reasoningEffort: 'xhigh', thinkingBudget: 131072 };
+    const restore = (modelSelection) => findConfigForConversation([saved],
+      { provider: saved.provider, model: saved.model, agentConfigId: saved.id, modelSelection }, null);
+    assert.equal(restore(selection).reasoningEffort, 'xhigh');
+    assert.equal(restore(selection).thinkingBudget, null);
+    for (const thinkingBudget of [8192, 131072]) {
+      assert.equal(restore({ ...selection, reasoningEffort: null, thinkingBudget }).thinkingBudget, thinkingBudget);
+    }
+    assert.equal(modelSelectionForConfig({ ...saved, baseUrl: 'https://example.invalid/v1' }).thinkingBudget, 131072);
+  }
+});
 
 test('native models project current limits and preserve gated preview identity in the picker', () => {
   const sol = find({ provider: 'open_ai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.1-sol' });

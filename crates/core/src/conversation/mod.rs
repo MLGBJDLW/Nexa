@@ -5549,6 +5549,13 @@ fn decrypt_agent_config_key(mut config: AgentConfig) -> Result<AgentConfig, Core
         };
     config.model = selected_model.clone();
     config.model_id = Some(selected_model);
+    config.thinking_budget = model_selection::selected_thinking_budget(
+        &config.provider,
+        config.base_url.as_deref(),
+        &config.model,
+        config.reasoning_effort.as_deref(),
+        config.thinking_budget,
+    );
     config.model_selection_resolution = resolution.requires_user_notice.then_some(resolution);
     Ok(config)
 }
@@ -5865,7 +5872,13 @@ impl Database {
                 input.context_window,
                 input.is_default as i32,
                 input.reasoning_enabled,
-                input.thinking_budget,
+                model_selection::selected_thinking_budget(
+                    &input.provider,
+                    normalized_base_url.as_deref(),
+                    &model_id,
+                    input.reasoning_effort.as_deref(),
+                    input.thinking_budget,
+                ),
                 &input.reasoning_effort,
                 input.max_iterations,
                 &input.summarization_model,

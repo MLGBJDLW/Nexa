@@ -1,8 +1,72 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAgentChatRequest, readTurnArchitecture } from '../src/lib/agentChatRequest.ts';
-import { architectureForSend, conversationDraftKey, discardChatArchitecture, latestArchitectureArtifacts, promoteChatArchitecture, readChatArchitecture, saveChatArchitecture } from '../src/lib/chatOrchestrationPolicy.ts';
+import { buildAgentChatRequest, invalidWorkerHistory, readWorkerRoutes, readTurnArchitecture } from '../src/lib/agentChatRequest.ts';
+import { architectureForSend, conversationDraftKey, discardChatArchitecture, latestArchitectureArtifacts, promoteChatArchitecture, readChatArchitecture, saveChatArchitecture, selectOrchestration } from '../src/lib/chatOrchestrationPolicy.ts';
 import { fastPercentile } from '../src/features/computerUse/fastTiming.ts';
+
+test('one preset sets cadence and host limits together, without changing Nexus or requiring roles', () => {
+  const initial = {...readChatArchitecture('presets'), powerMode:'nexus' as const};
+  for (const [preset, profile] of [
+    ['fastReview','balanced'], ['milestone','deep'],
+    ['crossModelCodeReview','codeUltra'], ['deepResearch','researchUltra'],
+  ] as const) {
+    const selected = selectOrchestration(initial,{preset});
+    assert.deepEqual(architectureForSend('api',selected),{
+      powerMode:'nexus', collaborationMode:'mixtureOfAgents', moaPreset:preset,
+      orchestrationProfile:profile, moaRoles:undefined, customOrchestration:null,
+    });
+    const disabled = selectOrchestration(selected,{preset:'direct'});
+    assert.equal(disabled.orchestrationProfile,'balanced');
+    assert.equal(disabled.collaborationMode,'direct');
+    assert.equal(disabled.powerMode,'nexus');
+  }
+});
+
+test('role changes keep explicit limits, invalid lineups never silently use the main account', () => {
+  const initial = readChatArchitecture('manual-lineup');
+  const roles = {reviewer:{connectionId:'outside',provider:'api',model:'review',providerEndpointId:null}};
+  const selected = selectOrchestration(initial,{preset:'deepResearch', roles, profile:'custom', custom:{maxParallel:2}});
+  saveChatArchitecture('manual-lineup', selected);
+  const restored = readChatArchitecture('manual-lineup');
+  assert.deepEqual(architectureForSend('api', restored).moaRoles,roles);
+  assert.equal(architectureForSend('api', restored).customOrchestration?.maxParallel,2);
+  assert.equal(selectOrchestration(restored,{preset:'custom'}),restored);
+  assert.equal(selectOrchestration(restored,{preset:'fastReview',roles:{}}),restored);
+  const direct = selectOrchestration(restored,{preset:'direct'});
+  assert.equal(direct.moaRoles,undefined);
+  assert.equal(direct.orchestrationProfile,'custom');
+  discardChatArchitecture('manual-lineup');
+});
+
+test('worker-only teams round-trip through reload and retry without enabling extra modes',()=>{
+  const worker = {connectionId:'acct',model:'native',provider:'hermes',providerEndpointId:null,binding:'b'.repeat(64)};
+  const workerRoutes = {review:{...worker,apiKey:'never-echo',launch:{env:{SECRET:'never-echo'}}}};
+  const saved = saveAdvisorTeam({name:'Workers only',preset:'direct',profile:'balanced',workerRoutes});
+  const team = saved.find(row=>row.name==='Workers only')!;
+  assert.deepEqual(team.workerRoutes,{review:worker});
+  assert.ok(!JSON.stringify(team).includes('never-echo'));
+  const draft = selectOrchestration(readChatArchitecture('teams'),team);
+  saveChatArchitecture('teams',draft);
+  const loaded=readChatArchitecture('teams');
+  assert.equal(loaded.powerMode,'standard');
+  assert.equal(loaded.collaborationMode,'direct');
+  assert.deepEqual(architectureForSend('api',loaded).workerRoutes,{review:worker});
+  const prepared=selectOrchestration(loaded,{preset:'deepResearch'});
+  assert.deepEqual(prepared.workerRoutes,{review:worker});
+  assert.equal(prepared.orchestrationProfile,'researchUltra');
+  const restored=readTurnArchitecture({workerRoutes});
+  const input={conversationId:'r',message:'repeat',retryFromMessageId:'u',...restored};
+  assert.deepEqual(buildAgentChatRequest(input,()=> 'repeat').workerRoutes,{review:worker});
+  assert.equal(buildAgentChatRequest({...input,executionMode:'plan'},()=> 'repeat').workerRoutes,undefined);
+  assert.equal(invalidWorkerHistory(null),false);
+  for (const bad of [{review:{...worker,binding:'stale'}},{review:worker,other:worker},{review:worker,general:{...worker,model:''}}]) {
+    assert.equal(readWorkerRoutes(bad),undefined);
+    assert.equal(invalidWorkerHistory({workerRoutes:bad}),true);
+    assert.throws(()=>buildAgentChatRequest({...input,workerRoutes:bad as any},()=> 'bad'));
+  }
+  removeAdvisorTeam(team.name);
+  discardChatArchitecture('teams');
+});
 
 test('retry keeps the submitted cadence, role identities and limits, independently of the next draft', () => {
   const role = { connectionId: 'review', model: 'test', provider: 'mock', providerEndpointId: null };

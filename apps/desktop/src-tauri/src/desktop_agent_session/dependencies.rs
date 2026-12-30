@@ -96,7 +96,7 @@ pub(crate) fn desktop_tool_registry_generation(
 /// path. Copilot/Codex support the native judge; ACP owns its tool registry.
 pub(crate) fn register_delegation_tools(tools: &mut ToolRegistry, runtime: &DelegationRuntime) {
     tools.register(Box::new(SubagentTool::from_runtime(runtime.clone())));
-    tools.register(Box::new(SubagentModelsTool));
+    tools.register(Box::new(SubagentModelsTool::from_runtime(runtime)));
     tools.register(Box::new(SubagentBatchTool::from_runtime(runtime.clone())));
     tools.register(Box::new(JudgeSubagentResultsTool::from_runtime(
         runtime.clone(),
@@ -113,6 +113,9 @@ pub async fn build_desktop_agent_session_dependencies(
     request: DesktopAgentSessionDependencyRequest<'_>,
 ) -> Result<DesktopAgentSessionDependencies, String> {
     let DesktopAgentSessionDependencyRequest {
+        worker_routes,
+        workers_disabled,
+        parent_connection_id,
         app_handle,
         app_cfg,
         phone_host,
@@ -298,7 +301,7 @@ pub async fn build_desktop_agent_session_dependencies(
     } else {
         nexa_core::app_settings::ComputerUseMode::Standard
     });
-    let delegation_runtime = if fast_control {
+    let delegation_runtime = if fast_control || workers_disabled {
         None
     } else {
         let mut runtime = DelegationRuntime::new(
@@ -311,6 +314,7 @@ pub async fn build_desktop_agent_session_dependencies(
             Some(task_run_id.to_string()),
             Some(conversation_id.to_string()),
         );
+        runtime.set_worker_routes(parent_connection_id, worker_routes);
         if let Some(kind) = parent_runtime {
             runtime = runtime.with_parent_runtime(kind);
         }

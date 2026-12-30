@@ -11,6 +11,10 @@ use serde_json::{json, Map, Value};
 use crate::llm::{ToolCallRequest, ToolDefinition};
 
 pub const TOOL_NAME: &str = "computer_use";
+tokio::task_local! {
+    /// Admission context for a single controller-owned read, never a model argument.
+    pub(crate) static HOST_BROWSER_READ: Option<(String, String, u64)>;
+}
 pub const BACKEND_NAMES: &[&str] = &[
     "browser_session",
     "computer_observe",
@@ -190,6 +194,23 @@ pub(super) fn normalize_browser_coordinates(
 }
 
 pub(super) const UNBOUND_CONTROL: &str = "This short control is stale, ambiguous or mixed with other arguments. No input was sent. Observe the same surface again and use one new control, or use the full target and observation_id.";
+pub(crate) const BROWSER_ALIAS_PREFIX: &str = "@nexa:";
+
+fn contains_browser_alias(body: &Map<String, Value>) -> bool {
+    let alias = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.trim().starts_with(BROWSER_ALIAS_PREFIX))
+    };
+    // Keys have already been canonicalized, including condition.targetRef.
+    // A wait cannot consume a one-step alias. Comparing it to native DOM
+    // refs would incorrectly satisfy element_absent on a complete page.
+    alias(body.get("target_ref"))
+        || alias(body.get("end_ref"))
+        || body.get("condition").is_some_and(|condition| {
+            alias(condition.get("ref")) || alias(condition.get("target_ref"))
+        })
+}
 
 /// Route a public request without granting authority or retrying another host.
 /// Legacy backend calls are deliberately left untouched for replay compatibility.
@@ -314,7 +335,7 @@ fn route_call_impl(
         .ok_or_else(|| "computer_use arguments must be one object.".to_string())?;
     // Only a sealed, current model step can expand a short control. No other
     // route, including replay of a full target with a leftover ID, can use it.
-    if body.contains_key("control") {
+    if body.contains_key("control") || contains_browser_alias(&body) {
         return Err(UNBOUND_CONTROL.into());
     }
     let action = body
@@ -588,6 +609,9 @@ pub fn route_receipt_str(name: &str, args: Option<&str>) -> Option<RoutedControl
     let value = super::parse_tool_arguments_value(args?).ok()?;
     let canonical = canonical_public_value(&value).ok()?;
     let body = canonical.as_object()?;
+    if contains_browser_alias(body) {
+        return None;
+    }
     let mut identity = Map::new();
     // Retain forbidden top-level identities so malformed mixed targets cannot
     // become valid merely by projecting away the conflicting fields.
@@ -1439,8 +1463,35 @@ mod tests {
     }
 
     #[test]
+    fn browser_wait_rejects_short_refs_without_changing_native_refs_or_text() {
+        for key in ["ref", "target_ref", "targetRef"] {
+            let mut wait = json!({"action":"wait_for","target":{"kind":"browser","session_id":"s","tab_id":"t"},
+                "condition":{"type":"element_absent"}});
+            wait["condition"][key] = json!("@nexa:B12345678-2");
+            assert_eq!(route_call(TOOL_NAME, &wait).unwrap_err(), UNBOUND_CONTROL);
+            assert!(route_receipt_str(TOOL_NAME, Some(&wait.to_string())).is_none());
+
+            wait["condition"][key] = json!("e_2");
+            let native = route_call(TOOL_NAME, &wait).unwrap().unwrap();
+            let native_key = if key == "ref" { "ref" } else { "targetRef" };
+            assert_eq!(native.arguments["condition"][native_key], "e_2");
+            assert!(native.arguments.get("observationId").is_none());
+        }
+        let text = json!({"action":"wait_for","target":{"kind":"browser"},
+            "condition":{"type":"text_present","text":"@nexa: literal"}});
+        let native = route_call(TOOL_NAME, &text).unwrap().unwrap();
+        assert_eq!(native.arguments["condition"]["text"], "@nexa: literal");
+    }
+
+    #[test]
     fn an_unresolved_short_control_cannot_fall_back_to_other_arguments() {
         let (registry, calls) = registry();
+        for field in ["target_ref", "targetRef", "end_ref"] {
+            let mut args = json!({"action":"click","target":{"kind":"browser","tab_id":"t","session_id":"s"},"observation_id":"fresh"});
+            args[field] = json!("@nexa:B00000000-1");
+            assert!(route_call(TOOL_NAME, &args).is_err());
+            assert!(route_receipt_str(TOOL_NAME, Some(&args.to_string())).is_none());
+        }
         for args in [
             json!({"action":"click","control":"old"}),
             json!({"action":"click","control":"old","target":{"kind":"browser","tab_id":"t","session_id":"s"},"observation_id":"fresh","target_ref":"e1"}),

@@ -143,14 +143,19 @@ preview, dictation or a one-time screenshot does not enable this stream.
 
 ## Optional phone control
 
-On **This phone**, say “Open Settings” using the name shown in your app
-drawer. Nexa Mode searches the installed launcher entries with `list_apps`.
-Only a single matching entry explicitly named in this request can return
-`canOpen`. The host rechecks its exported activity before `open_app` and
-verifies the foreground package afterwards. This selection expires after one
-use or another search. Use the same query and `nextOffset` as `offset` to
-read another page. For ambiguous names, apps already in Recents and paired
-Nexa Mode sessions, inspect the visible icon on Home or in Recents.
+On **This phone**, say “Open Settings” or “打开设置”. A direct request for
+one app uses the Android launcher inventory without waiting for a model to
+choose a tool. To check availability without opening the app, use “Find app
+Settings” or “查找应用 设置”. Android can also match a translated launcher
+label if the installed app supplies the corresponding English or simplified
+Chinese resource. Only an exact, unique match to a user-named entry can
+return `canOpen`. The host rechecks its exported activity before `open_app`.
+If the app has a single launcher and is already in front, Nexa keeps the
+current page and returns a fresh observation. Otherwise it verifies the
+foreground package after launch. A selection expires after one use or a new
+search. To page through `list_apps`, keep the query and pass `nextOffset`
+as `offset`. Paired Nexa Mode uses visible icons in Home or Recents.
+See [Android package visibility](https://developer.android.com/training/package-visibility/declaring).
 
 The accessibility service prefers the app's click, text and scroll actions.
 The first local screen command waits for the foreground task's Stop action.
@@ -165,7 +170,11 @@ a row whose label is a child, and `scrollNodeId` for a scrolling parent.
 For several actions on **This phone**, name the visible controls in order.
 For example, ask “Tap Customer, type Hangzhou, then scroll down” or
 “点击客户；输入杭州；向下滚动”. A chain can also start with a named app,
-as in “Open Clock, then tap Alarms”. Nexa resolves each control again from
+as in “Open Clock, then tap Alarms”. For a missing named row immediately
+after opening an app, Nexa checks the screen again. If visible rows identify
+one native scrolling list, it can move down up to twice and check each
+scroll receipt. It never types the label into an arbitrary search box.
+Nexa resolves each control again from
 the latest Android view. The phone checks the clicked receiver, editor focus,
 exact text readback or the scroll event from that pane before taking the next
 step. Renumbering the controls during a layout change is fine.

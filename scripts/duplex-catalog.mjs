@@ -41,15 +41,31 @@ export function inspectDuplexCatalog(catalog, chatPresets) {
       fail('unknown linked account preset ' + route.preset);
     }
     const bases = route.accountBases ?? [];
-    if (new Set(bases).size !== bases.length || bases.some(base => !/^https:\/\/[a-z0-9.-]+\/v1$/.test(base))) {
+    const router = route.id === 'openRouterRealtime';
+    const routerBase = 'https://openrouter.ai/api/v1';
+    if (router && (route.provider !== 'openrouter' || route.preset !== 'openrouter' ||
+        bases.length !== 1 || bases[0] !== routerBase)) fail('invalid OpenRouter account');
+    if (new Set(bases).size !== bases.length || bases.some(base =>
+        !(router && base === routerBase) && !/^https:\/\/[a-z0-9.-]+\/v1$/.test(base))) {
       fail('invalid or duplicate account origin');
     }
     const models = route.models ?? [];
     const ids = new Set(models.map(model => model.id));
     if (ids.size !== models.length || !ids.has(route.defaultModel)) fail('duplicate model or missing default');
+    if (route.workspaceDefaultModel !== undefined) {
+      const preferred = models.find(model => model.id === route.workspaceDefaultModel);
+      if (route.id !== 'qwenRealtime' || !preferred || !profiles[preferred.profile]?.workspaceOnly || preferred.status === 'deprecated') {
+        fail('invalid workspace default');
+      }
+    }
     for (const model of models) {
       const profile = profiles[model.profile];
       if (!validText(model.id) || !Object.hasOwn(profiles, model.profile)) fail('invalid model or unresolved profile');
+      if (router && (!/^[a-z0-9-]+\/[a-z0-9.-]+$/.test(model.id) ||
+          !['realtime', 'gptLive'].includes(profile?.wire) ||
+          (profile?.fastControl && (!profile.frames || !profile.functionTools || !profile.transcriber)))) {
+        fail('unsupported OpenRouter conversation capability');
+      }
       for (const [host, set] of Object.entries(profile?.voiceSetsByHost ?? {})) {
         if (!bases.includes('https://' + host + '/v1') || !voices[set]?.length) fail('invalid regional voices ' + host);
       }
@@ -62,6 +78,7 @@ export function inspectDuplexCatalog(catalog, chatPresets) {
     }
     routes.push({
       protocol: route.id, defaultModel: route.defaultModel, documentationRef: route.documentationRef,
+      workspaceDefaultModel: route.workspaceDefaultModel,
       translator: route.translator, serviceModel: route.serviceModel,
       models: models.map(model => {
         const profile = profiles[model.profile];

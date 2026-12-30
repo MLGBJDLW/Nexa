@@ -1,6 +1,7 @@
 import { readMoaRoles, readTurnArchitecture, type AgentCollaborationMode, type AgentPowerMode, type CustomOrchestrationOptions, type MoaPresetId, type MoaRoleModels, type OrchestrationProfile } from './agentChatRequest.ts';
 import type { ArtifactPayload, ConversationMessage } from '../types/conversation';
 import { isTurnPrompt } from './chatMessageGuards.ts';
+import { readWorkerRoutes, type WorkerRoutes } from './agentChatRequest.ts';
 
 const POWER = 'chat-agent-power-mode-v1:';
 const POLICY = 'chat-orchestration-policy-v1:';
@@ -31,10 +32,51 @@ export interface StoredOrchestrationPolicy {
   collaborationMode: AgentCollaborationMode;
   moaPreset: MoaPresetId;
   moaRoles?: MoaRoleModels;
+  workerRoutes?: WorkerRoutes;
   // Older versions kept inactive custom picks even when a preset was selected.
   pinnedRoles?: boolean;
   orchestrationProfile: OrchestrationProfile;
   customOrchestration: CustomOrchestrationOptions;
+}
+
+// The menu, dock and /moa shortcuts select one policy. Keep the two wire
+// fields for replay and for explicit overrides in advanced settings.
+export const presetProfiles = {
+  fastReview: 'balanced',
+  milestone: 'deep',
+  crossModelCodeReview: 'codeUltra',
+  deepResearch: 'researchUltra',
+} as const satisfies Record<Exclude<MoaPresetId, 'custom'>, OrchestrationProfile>;
+
+export type OrchestrationSelection = {
+  preset: MoaPresetId | 'direct';
+  roles?: MoaRoleModels;
+  workerRoutes?: WorkerRoutes;
+  profile?: OrchestrationProfile;
+  custom?: CustomOrchestrationOptions;
+};
+
+export function selectOrchestration(policy: StoredOrchestrationPolicy, selection: OrchestrationSelection): StoredOrchestrationPolicy {
+  const { preset, roles, profile, custom } = selection;
+  // A saved team replaces both assignments. A quick preset changes review
+  // cadence and quality only, including when the user switches reviews off.
+  const next = 'workerRoutes' in selection ? {...policy,workerRoutes:selection.workerRoutes} : policy;
+  if (preset === 'direct') {
+    // Drop a preset's automatic budget together with its reviewers. Preserve
+    // independently chosen host settings (including older saved policies).
+    const paired = policy.collaborationMode === 'mixtureOfAgents' && policy.moaPreset !== 'custom'
+      && policy.orchestrationProfile === presetProfiles[policy.moaPreset];
+    return { ...next, collaborationMode: 'direct', moaRoles: undefined,
+      orchestrationProfile: profile ?? (paired ? 'balanced' : policy.orchestrationProfile),
+      customOrchestration: custom ?? policy.customOrchestration };
+  }
+  const pinned = readMoaRoles(roles);
+  if (!pinned && (roles || preset === 'custom')) return policy;
+  return {
+    ...next, collaborationMode: 'mixtureOfAgents', moaPreset: preset, moaRoles: pinned,
+    orchestrationProfile: profile ?? (preset === 'custom' ? policy.orchestrationProfile : presetProfiles[preset]),
+    customOrchestration: custom ?? policy.customOrchestration,
+  };
 }
 
 const DEFAULT_CUSTOM_ORCHESTRATION: CustomOrchestrationOptions = {
@@ -79,17 +121,20 @@ export function readChatArchitecture(key: string, previous?: ArtifactPayload | n
     ? parsed!.orchestrationProfile as OrchestrationProfile : 'balanced';
   const pinned = moaPreset === 'custom' || parsed?.pinnedRoles === true;
   const moaRoles = parsed?.collaborationMode === 'mixtureOfAgents' && pinned ? readMoaRoles(parsed.moaRoles) : undefined;
+  const workers = readWorkerRoutes(parsed?.workerRoutes);
   return {
     powerMode, moaPreset, moaRoles, orchestrationProfile,
+    ...(workers && {workerRoutes:workers}),
     collaborationMode: parsed?.collaborationMode === 'mixtureOfAgents' && (!pinned || moaRoles) ? 'mixtureOfAgents' : 'direct',
     customOrchestration: { ...DEFAULT_CUSTOM_ORCHESTRATION, ...parsed?.customOrchestration },
   };
 }
 
 export function saveChatArchitecture(key: string, policy: StoredOrchestrationPolicy) {
-  const {powerMode, moaRoles, ...orchestration} = policy;
+  const {powerMode, moaRoles, workerRoutes, ...orchestration} = policy;
   write(POWER + key, powerMode);
-  write(POLICY + key, JSON.stringify({...orchestration, moaRoles: readMoaRoles(moaRoles), pinnedRoles: !!moaRoles}));
+  write(POLICY + key, JSON.stringify({...orchestration, moaRoles: readMoaRoles(moaRoles), pinnedRoles: !!moaRoles,
+    workerRoutes:readWorkerRoutes(workerRoutes)}));
 }
 
 export function discardChatArchitecture(key: string) {
@@ -118,6 +163,7 @@ export function architectureForSend(runtime: 'api' | 'subscription' | 'acp', pol
     collaborationMode: enabled ? 'mixtureOfAgents' as const : 'direct' as const,
     moaPreset: policy.moaPreset,
     moaRoles: enabled ? policy.moaRoles : undefined,
+    ...(policy.workerRoutes && {workerRoutes:policy.workerRoutes}),
     orchestrationProfile: policy.orchestrationProfile,
     customOrchestration: policy.orchestrationProfile === 'custom' ? policy.customOrchestration : null,
   };
@@ -127,9 +173,10 @@ export function architectureForSend(runtime: 'api' | 'subscription' | 'acp', pol
 // limits. It cannot change the actor, workspace, Nexus or approval settings.
 export interface AdvisorTeam {
   name: string;
-  preset: MoaPresetId;
+  preset: MoaPresetId | 'direct';
   profile: OrchestrationProfile;
-  roles: MoaRoleModels;
+  roles?: MoaRoleModels;
+  workerRoutes?: WorkerRoutes;
   custom?: CustomOrchestrationOptions;
 }
 
@@ -137,11 +184,13 @@ const TEAMS = 'chat-advisor-teams-v1';
 function projectTeam(value: unknown): AdvisorTeam | undefined {
   const team = value as AdvisorTeam;
   if (typeof team?.name !== 'string' || !team.name.trim() || team.name.length > 60
-    || !['fastReview','milestone','deepResearch','crossModelCodeReview','custom'].includes(team.preset)
+    || !['direct','fastReview','milestone','deepResearch','crossModelCodeReview','custom'].includes(team.preset)
     || !['balanced','deep','codeUltra','researchUltra','custom'].includes(team.profile)) return;
   const roles = readMoaRoles(team.roles);
-  if (!roles) return;
-  const result: AdvisorTeam = {name:team.name.trim(), preset:team.preset, profile:team.profile, roles};
+  const workerRoutes = readWorkerRoutes(team.workerRoutes);
+  if ((team.roles && !roles) || (team.workerRoutes && !workerRoutes) || (!roles && !workerRoutes)
+    || (team.preset === 'direct' && roles) || (team.preset === 'custom' && !roles)) return;
+  const result: AdvisorTeam = {name:team.name.trim(), preset:team.preset, profile:team.profile, roles, workerRoutes};
   if (team.profile === 'custom') {
     const parsed = readTurnArchitecture({
       orchestrationProfile: {kind:'orchestrationProfile',version:1,profile:'custom'},

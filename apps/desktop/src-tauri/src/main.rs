@@ -892,7 +892,7 @@ fn main() {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(persisted_window_state_flags())
-                .with_denylist(&["desktop-control-status","fast-pointer-reply"])
+                .with_denylist(&["desktop-control-status","fast-pointer-reply","fast-drawing"])
                 .build(),
         )
         .setup(move |app| {
@@ -1280,7 +1280,7 @@ fn main() {
             commands::export_workflow_automation_trajectory_cmd,
             // Agent chat
             async commands::agent_chat_cmd(state, agent_state, mcp_state, approval_state, terminal_state, browser_state, app_handle, request),
-            async commands::record_agent_frontend_paint_cmd(state, agent_state, app_handle, conversation_id, run_id, turn_id, elapsed_ms),
+            async commands::record_agent_frontend_paint_cmd(state, agent_state, app_handle, conversation_id, run_id, turn_id, elapsed_ms, answer),
             async commands::agent_steer_cmd(agent_state, conversation_id, message),
             async commands::agent_lower_reasoning_and_retry_cmd(agent_state, conversation_id),
             async commands::agent_stop_cmd(state, agent_state, approval_state, app_handle, conversation_id, target),
@@ -1394,6 +1394,9 @@ fn main() {
             async commands::live_duplex_preference_cmd(app, legacy),
             async commands::save_live_duplex_preference_cmd(app, selection),
             async commands::model_choices::model_choices_cmd(app, connection_id, model),
+            async commands::model_choices::worker_route_catalog_cmd(app),
+            async commands::model_choices::worker_isolation_check_cmd(app, connection_id, binding),
+            async commands::external_agents::acp_wsl_targets_cmd(),
             async commands::external_agents::get_external_agent_launch_cmd(state, agent_config_id),
             commands::external_agents::get_external_agent_registry_cmd,
             async commands::external_agents::check_external_agent_updates_cmd(force),
@@ -1424,6 +1427,8 @@ fn main() {
             desktop_control_status::panel::fast_control_workflow_cmd,
             desktop_control_status::panel::fast_bar_checkpoint_cmd,
             desktop_control_status::panel::annotation_panel_cmd,
+            desktop_control_status::drawing::fast_drawing_cmd,
+            desktop_control_status::drawing::fast_drawing_surface_cmd,
             desktop_control_status::panel::fast_local_answer_cmd,
             desktop_control_status::panel::sync_computer_use_panel_cmd,
             async desktop_control_status::panel::computer_use_playback_active_cmd(webview),

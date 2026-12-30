@@ -3,7 +3,7 @@
 use super::{
     marker_pixel, platform, Desktop, Evidence, Framing, InputEpoch, ScreenMapping, MAX_AGE,
 };
-use image::{buffer::ConvertBuffer, Rgb, RgbImage, RgbaImage};
+use image::{Rgb, RgbImage, RgbaImage};
 use std::time::Instant;
 
 impl Desktop {
@@ -245,13 +245,7 @@ pub(super) fn encode_pixels(
         };
         strip(frame, pixels, previous, &marks)
     };
-    super::super::fast_frame::encode_with_overview(
-        &pixels.convert(),
-        number,
-        label,
-        frame.marker,
-        overview.as_ref(),
-    )
+    super::native_image::encode(pixels, number, label, frame.marker, overview.as_ref())
 }
 
 pub(super) fn encode(

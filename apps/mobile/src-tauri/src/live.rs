@@ -119,6 +119,7 @@ pub(crate) async fn start(
         input.protocol,
         Some(
             NativeLiveProtocol::QwenAudioLive
+                | NativeLiveProtocol::OpenRouterRealtime
                 | NativeLiveProtocol::GrokVoice
                 | NativeLiveProtocol::StepRealtime
         )
@@ -152,7 +153,9 @@ pub(crate) async fn start(
         let model = input
             .native_model
             .as_deref()
-            .unwrap_or_else(|| protocol.default_model());
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .unwrap_or_else(|| protocol.default_model_for_connection(saved.base_url.as_deref()));
         let catalog = NativeLiveProtocol::duplex_catalog(
             config.provider_type,
             saved.base_url.as_deref(),

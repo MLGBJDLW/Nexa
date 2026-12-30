@@ -8,6 +8,62 @@ use std::{
     time::Instant,
 };
 
+#[derive(serde::Serialize)]
+pub(crate) struct WslTargets {
+    executable: String,
+    distributions: Vec<String>,
+}
+
+// WSL emits UTF-16LE when its output is redirected on Windows. Never use
+// translated headers as distro names or try to start a guest to list it.
+#[cfg(any(windows, test))]
+fn distribution_names(raw: &[u8]) -> Vec<String> {
+    nexa_core::shell_environment::parse_wsl_distributions(raw)
+        .into_iter()
+        .filter(|s| s.len() <= 256 && !s.starts_with('-'))
+        .filter(|s| !matches!(s.as_str(), "docker-desktop" | "docker-desktop-data"))
+        .take(64)
+        .collect()
+}
+
+#[tauri::command]
+pub(crate) async fn acp_wsl_targets_cmd() -> Option<WslTargets> {
+    #[cfg(not(windows))]
+    return None;
+    #[cfg(windows)]
+    {
+        let path =
+            std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("System32/wsl.exe");
+        let mut cmd = tokio::process::Command::new(&path);
+        cmd.args(["--list", "--quiet"])
+            .creation_flags(0x08000000)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(8), cmd.output())
+            .await
+            .ok()?
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let distributions = distribution_names(&output.stdout);
+        (!distributions.is_empty()).then(|| WslTargets {
+            executable: path.to_string_lossy().into_owned(),
+            distributions,
+        })
+    }
+}
+
+#[test]
+fn worker_wsl_targets_decode_redirected_output_without_starting_a_guest() {
+    let utf16 = "\u{feff}Ubuntu-24.04\r\nWork Linux\r\ndocker-desktop\r\n--help\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(distribution_names(&utf16), ["Ubuntu-24.04", "Work Linux"]);
+    assert_eq!(distribution_names(b"Debian\n"), ["Debian"]);
+}
+
 struct SetupEntry {
     token: CancellationToken,
     active: bool,
@@ -216,10 +272,16 @@ pub async fn probe_external_agent_cmd(
     model: Option<String>,
 ) -> Result<Vec<super::subscription_accounts::CopilotModelSummary>, String> {
     let adapter = current_adapter(&provider)?;
+    let revision = state
+        .db
+        .acp_login_revision(&provider)
+        .map_err(|e| e.to_string())?;
     let catalog = crate::agent_runtime::acp::probe(&provider, &launch, &state.db, model.as_deref())
         .await
         .map_err(|error| error.to_string())?;
-    remember_connected(&state.db, &provider, &adapter, &launch, &catalog)?;
+    remember_connected(
+        &state.db, &provider, &adapter, &revision, &launch, &launch, &catalog,
+    )?;
     connected_models(catalog)
 }
 
@@ -233,19 +295,33 @@ fn remember_connected(
     db: &nexa_core::db::Database,
     provider: &str,
     adapter: &str,
+    revision: &str,
+    original: &ExternalAgentLaunch,
     launch: &ExternalAgentLaunch,
     catalog: &crate::agent_runtime::acp::Catalog,
 ) -> Result<(), String> {
-    if !catalog.requires_authentication && catalog.setup_error.is_none() {
-        let models = catalog
+    // A transport or setup error has no authority to log a user out.
+    // A protocol auth challenge or a completed, empty catalog does.
+    if !catalog.requires_authentication && catalog.setup_error.is_some() {
+        return Ok(());
+    }
+    let models = if catalog.requires_authentication {
+        Vec::new()
+    } else {
+        catalog
             .models
             .iter()
             .map(|m| m.id.clone())
-            .collect::<Vec<_>>();
-        db.record_acp_discovery(provider, launch, &models, adapter)
+            .collect::<Vec<_>>()
+    };
+    if models.is_empty() && original != launch {
+        // Failed discovery may omit config options and the selected model.
+        // Retire the actual saved launch as well as its normalized form.
+        db.record_acp_discovery_at(provider, original, &[], adapter, revision)
             .map_err(|e| e.to_string())?;
     }
-    Ok(())
+    db.record_acp_discovery_at(provider, launch, &models, adapter, revision)
+        .map_err(|e| e.to_string())
 }
 
 pub(super) fn connected_models(
@@ -289,6 +365,10 @@ pub async fn inspect_external_agent_cmd(
 ) -> Result<crate::agent_runtime::acp::Catalog, String> {
     let operation = SetupOperation::new(request_id)?;
     let adapter = current_adapter(&provider)?;
+    let revision = state
+        .db
+        .acp_login_revision(&provider)
+        .map_err(|e| e.to_string())?;
     let catalog = operation
         .run(crate::agent_runtime::acp::probe(
             &provider,
@@ -297,8 +377,10 @@ pub async fn inspect_external_agent_cmd(
             model.as_deref(),
         ))
         .await?;
-    let checked = catalog.checked_launch(launch, model.as_deref());
-    remember_connected(&state.db, &provider, &adapter, &checked, &catalog)?;
+    let checked = catalog.checked_launch(launch.clone(), model.as_deref());
+    remember_connected(
+        &state.db, &provider, &adapter, &revision, &launch, &checked, &catalog,
+    )?;
     Ok(catalog)
 }
 
@@ -332,19 +414,26 @@ pub async fn authenticate_external_agent_cmd(
         ))
         .await?
     {
-        crate::agent_runtime::acp::Authentication::Connected(catalog) => {
-            let mut checked = catalog.checked_launch(launch, model.as_deref());
+        crate::agent_runtime::acp::Authentication::Connected(catalog, revision) => {
+            let mut checked = catalog.checked_launch(launch.clone(), model.as_deref());
             checked.authentication_method = Some(method_id);
-            remember_connected(&state.db, &provider, &adapter, &checked, &catalog)?;
+            remember_connected(
+                &state.db, &provider, &adapter, &revision, &launch, &checked, &catalog,
+            )?;
             Ok(ExternalAgentAuthentication {
                 catalog: Some(catalog),
                 terminal: None,
             })
         }
-        crate::agent_runtime::acp::Authentication::Terminal { plan, cwd, label } => {
+        crate::agent_runtime::acp::Authentication::Terminal {
+            plan,
+            cwd,
+            label,
+            login,
+        } => {
             let state = terminals.inner().clone();
             let terminal = tokio::task::spawn_blocking(move || {
-                super::terminal::start_external_login(app_handle, &state, plan, cwd, label)
+                super::terminal::start_external_login(app_handle, &state, plan, cwd, label, login)
             })
             .await
             .map_err(|error| error.to_string())??;
@@ -364,6 +453,55 @@ pub async fn authenticate_external_agent_cmd(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn acp_login_challenge_and_empty_catalog_revoke_but_setup_fault_does_not() {
+        use crate::agent_runtime::acp::Catalog;
+        let db = nexa_core::db::Database::open_memory().unwrap();
+        let provider = "hermes";
+        let adapter = current_adapter(provider).unwrap();
+        let revision = db.acp_login_revision(provider).unwrap();
+        let saved = ExternalAgentLaunch {
+            config_options: [("mode".into(), "stable".into())].into(),
+            config_options_model: Some("a".into()),
+            ..Default::default()
+        };
+        for (auth_required, error, withdrawn) in [
+            (
+                false,
+                Some("requires authentication, connection reset"),
+                false,
+            ),
+            (true, None, true),
+            (false, None, true),
+        ] {
+            let catalog = Catalog {
+                models: vec![],
+                auth_methods: vec![],
+                commands: vec![],
+                config_options: vec![],
+                requires_authentication: auth_required,
+                setup_error: error.map(str::to_owned),
+            };
+            let projected = catalog.checked_launch(saved.clone(), None);
+            assert_ne!(projected, saved);
+            for profile in [&saved, &projected] {
+                db.record_acp_discovery(provider, profile, &["a".into()], &adapter)
+                    .unwrap();
+            }
+            remember_connected(
+                &db, provider, &adapter, &revision, &saved, &projected, &catalog,
+            )
+            .unwrap();
+            for profile in [&saved, &projected] {
+                assert_eq!(
+                    db.verified_acp_models(provider, profile).unwrap().is_none(),
+                    withdrawn
+                );
+            }
+            assert_eq!(db.acp_login_revision(provider).unwrap(), revision);
+        }
+    }
 
     #[test]
     fn account_usage_resolves_the_chat_workspace_and_relative_home_together() {

@@ -1,6 +1,50 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compactControlReply, firstControlSentence, visibleControlReply } from '../src/features/computerUse/fastReply.ts';
+import { compactControlReply, finalMobileControlReply, firstControlSentence, visibleControlReply } from '../src/features/computerUse/fastReply.ts';
+import type { AgentRunEvent } from '../src/types/conversation.ts';
+
+test('mobile display and speech reject missing or blank final bindings without reading unrelated history', async () => {
+  const noRead = async () => { throw new Error('No final id can authorize history lookup'); };
+  for (const id of [undefined, null, '', '  ', '\n']) {
+    const run = {id:'r', status:'completed', finalMessageId:id};
+    const done = {runId:'r', kind:'done', payload:{message:{id,content:'Unverified draft'}}} as AgentRunEvent;
+    assert.equal(await finalMobileControlReply(run,[done],noRead),'');
+  }
+  for (const status of ['running','cancelled','failed','paused','awaiting_user_input']) {
+    const run = {id:'r',status,finalMessageId:'m'};
+    const done = {runId:'r',kind:'done',payload:{message:{id:'m',content:'Unverified draft'}}} as AgentRunEvent;
+    assert.equal(await finalMobileControlReply(run,[done],noRead),'');
+  }
+});
+
+test('mobile reply accepts only the completed run and the exact terminal assistant message', async () => {
+  const run = {id:'r',status:'completed',finalMessageId:'m'};
+  const done = {runId:'r',kind:'done',payload:{message:{id:'m',content:'[REPLY] Confirmed.'}}} as AgentRunEvent;
+  assert.equal(await finalMobileControlReply(run,[done],async () => {throw Error('unexpected history RPC');}), 'Confirmed.');
+  const silent = {...done,payload:{message:{id:'m',content:'[WAIT]'}}};
+  assert.equal(await finalMobileControlReply(run,[silent],async () => {throw Error('unexpected history RPC');}), '');
+  const history = async () => ({messages:[
+    {id:'previous',role:'assistant',content:'Previous answer'},
+    {id:'m',role:'assistant',content:'Canonical answer'},
+  ]});
+  for (const event of [
+    {...done,runId:'another'},
+    {...done,status:'cancelled'},
+    {...done,kind:'status',payload:{code:'control_task_continuation',content:'control_task_continuation'}},
+    {...done,kind:'outputDelta',payload:{channel:'thinking',delta:'Working draft'}},
+    {...done,payload:{message:{id:'different',content:'Unverified draft'}}},
+    {...done,payload:{message:{id:'m',role:'user',content:'Not an answer'}}},
+    {...done,payload:{message:{id:'m',content:'Cut off'},messageTruncated:true}},
+  ]) assert.equal(await finalMobileControlReply(run,[event as AgentRunEvent],history),'Canonical answer');
+  for (const item of [
+    {role:'assistant',content:'Missing ID'},
+    {id:'m',role:'user',content:'User text'},
+    {id:'m',role:'assistant',content:'Working',intermediate:true},
+    {id:'m',role:'assistant',content:'Incomplete',totalChars:100},
+    {id:'m',role:'assistant',content:'Preview',toolCalls:[{}]},
+    {id:'previous',role:'assistant',content:'Earlier'},
+  ]) assert.equal(await finalMobileControlReply(run,[],async()=>({messages:[item]})),'');
+});
 
 test('plans and tool payloads never become captions or voice previews', () => {
   const plan = '<proposed_plan>\n# 计划\n' + '检查桌面。'.repeat(110) + '</proposed_plan>';
@@ -37,6 +81,17 @@ test('delivery failures outrank generic questions and survive long clauses', () 
   assert.equal(compactControlReply('草稿已整理。需要确认吗？请确认收件人。发送失败。'),'草稿已整理。发送失败。');
   assert.equal(compactControlReply('Draft ready. Anything else? The message has not been sent.'),'Draft ready. The message has not been sent.');
   assert.equal(compactControlReply('草稿'.repeat(60)+'，还没有提交。'),'还没有提交。');
+});
+
+test('a lookup result survives navigation chatter and a separate annotation status', () => {
+  const reply = '已打开控制台。已找到套餐页面。剩余额度为 12,345.67 万 Token。已框出对应位置。';
+  assert.equal(compactControlReply(reply), '剩余额度为 12,345.67 万 Token。已框出对应位置。');
+  assert.equal(compactControlReply('Opened the page. Found the billing tab. 0 credits remaining. Could not highlight it.'),
+    '0 credits remaining. Could not highlight it.');
+  assert.equal(compactControlReply('切到第 2 个标签页。查看了套餐。可用余额为 0 元。无法画框。'),
+    '可用余额为 0 元。无法画框。');
+  assert.equal(compactControlReply('已定位。已打开。剩余 24.5%。要继续吗？'), '剩余 24.5%。要继续吗？');
+  assert.equal(visibleControlReply(reply), reply);
 });
 
 test('streaming controls and appended tool markers are omitted from the mobile answer', () => {

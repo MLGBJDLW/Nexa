@@ -31,6 +31,8 @@ import { useDeveloperMode } from "../../lib/developerMode";
 import { useConversationFileChanges, useWorkspaceToolActivity } from '../../lib/useConversationFileChanges';
 import type { TimelineEntry } from '../../lib/conversationTimeline';
 import { observeScrollFollow } from '../../lib/scrollFollow';
+import { observeAnswerPaint } from '../../lib/frontendPaintTelemetry';
+import { streamStore } from '../../lib/streamStore';
 import { hasInlineChatPreview } from '../../lib/markdownCodeProtection';
 import { visibleToolProgress } from '../../lib/thinkingSummary';
 import { TurnFileChanges } from '../../components/chat/TurnFileChanges';
@@ -884,6 +886,13 @@ export function ChatMessages(props: ChatMessagesProps) {
     [messages],
   );
 
+  const reportAnswer = conversationId && !loadingMsgs && !error
+    ? streamStore.answerPaintReporter(conversationId)
+    : undefined;
+  const liveReplyRef = useCallback((node: HTMLDivElement | null) => {
+    if (node && reportAnswer) return observeAnswerPaint(node, reportAnswer);
+  }, [reportAnswer]);
+
   const renderTraceReplyNode = useCallback(
     (
       key: string,
@@ -891,14 +900,16 @@ export function ChatMessages(props: ChatMessagesProps) {
       isStreaming = false,
       citationLookup?: { getCard: (id: string) => CitationCardData | undefined },
       finalAnswer = false,
+      liveReply = false,
     ) => {
       const effectiveCitationLookup = citationLookup ?? allToolCitationLookup;
       return (
         <div key={key} className="flex justify-start mb-4">
-          <div className={`chat-assistant-reply w-full min-w-0 text-sm leading-relaxed ${finalAnswer ? 'rounded-xl border border-border/60 bg-surface-1/65 px-4 py-3' : ''}`}>
+          <div ref={liveReply ? liveReplyRef : undefined} className={`chat-assistant-reply w-full min-w-0 text-sm leading-relaxed ${finalAnswer ? 'rounded-xl border border-border/60 bg-surface-1/65 px-4 py-3' : ''}`}>
             <StreamingMarkdown
               content={content}
               isStreaming={isStreaming}
+              liveAnswer={liveReply}
               citationLookup={effectiveCitationLookup}
               reduceMotion={Boolean(shouldReduceMotion)}
             />
@@ -909,6 +920,7 @@ export function ChatMessages(props: ChatMessagesProps) {
     [
       allToolCitationLookup,
       shouldReduceMotion,
+      liveReplyRef,
     ],
   );
 
@@ -2509,6 +2521,7 @@ export function ChatMessages(props: ChatMessagesProps) {
             collapsedLiveTrace.finalItem.isStreaming,
             streamingCitationLookup,
             true,
+            true,
           )}
         </>
       )}
@@ -2537,6 +2550,8 @@ export function ChatMessages(props: ChatMessagesProps) {
                   item.content,
                   item.isStreaming,
                   streamingCitationLookup,
+                  false,
+                  true,
                 )}
           </motion.div>
         )}</WindowedRows>}
@@ -2565,6 +2580,8 @@ export function ChatMessages(props: ChatMessagesProps) {
                   round.reply,
                   false,
                   streamingCitationLookup,
+                  false,
+                  true,
                 )}
             </Fragment>
           );
@@ -2593,6 +2610,8 @@ export function ChatMessages(props: ChatMessagesProps) {
           displayedText,
           true,
           streamingCitationLookup,
+          false,
+          true,
         )}
 
       {isStreaming && waitingForSubagents && (

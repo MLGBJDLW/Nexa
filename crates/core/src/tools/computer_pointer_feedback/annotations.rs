@@ -77,7 +77,8 @@ impl Pixels {
         s: &Shape,
         edge: impl Fn(f32, f32) -> f32,
     ) -> Result<(), &'static str> {
-        let r = f32::from(s.width.clamp(1, 16)) * 0.5;
+        let marker = s.kind == "highlighter";
+        let r = f32::from(s.width.clamp(1, 32)) * 0.5;
         let pad = (r + 2.).ceil() as i32;
         let lo = [
             (a[0].min(b[0]) - pad).max(self.x),
@@ -94,6 +95,11 @@ impl Pixels {
         for y in lo[1]..hi[1] {
             for x in lo[0]..hi[0] {
                 let d = edge(x as f32, y as f32);
+                if marker {
+                    // No dark outline or opaque core over the underlying text.
+                    self.cover(x, y, s.color, (r + 0.5 - d).clamp(0., 1.) * 0.43);
+                    continue;
+                }
                 if d < -r && s.fill {
                     self.cover(x, y, s.color, 0.16);
                 }
@@ -141,7 +147,7 @@ impl Pixels {
                     }
                 })?;
             }
-            "line" | "polyline" => {
+            "line" | "polyline" | "highlighter" => {
                 for pair in s.points.windows(2) {
                     self.line(pair[0], pair[1], s)?;
                 }
@@ -198,8 +204,9 @@ fn raster(
             if !(x..x + w).contains(&u) || !(y..y + h).contains(&v) {
                 return Err(LIMIT);
             }
-            min = [min[0].min(u - 12), min[1].min(v - 12)];
-            max = [max[0].max(u + 13), max[1].max(v + 13)];
+            let pad = (i32::from(s.width) / 2 + 2).max(12);
+            min = [min[0].min(u - pad), min[1].min(v - pad)];
+            max = [max[0].max(u + pad + 1), max[1].max(v + pad + 1)];
         }
         if s.kind == "label" {
             let [u, v] = s.points[0];
@@ -291,6 +298,40 @@ mod tests {
             {"op":"put","id":"caption","kind":"label","points":[[264,42]],"text":"Next step · 下一步"}
         ]),Some).unwrap();
         scene.shapes()
+    }
+
+    #[test]
+    fn desktop_annotation_box_keeps_all_four_edges_visible_and_its_center_readable() {
+        let mut scene = Canvas::default();
+        scene
+            .apply(
+                &json!([{"op":"put","id":"value","kind":"rect","fill":true,
+            "points":[[410,160],[210,120]]}]),
+                |[x, y]| Some([x - 960, y - 240]),
+            )
+            .unwrap();
+        let image = raster([-960, -240, 960, 540], &scene.shapes(), |_| true).unwrap();
+        let alpha = |x: i32, y: i32| {
+            image.bytes[(((y - image.y) * image.w + x - image.x) * 4 + 3) as usize]
+        };
+        for (x, y) in [(-750, -100), (-550, -100), (-650, -120), (-650, -80)] {
+            assert_eq!(alpha(x, y), 255);
+        }
+        assert!((30..=50).contains(&alpha(-650, -100)));
+        assert_eq!(alpha(-650, -126), 0);
+    }
+
+    #[test]
+    fn translucent_highlighter_never_obscures_text_or_crosses_a_private_edge() {
+        let mut scene = Canvas::default();
+        let edit = json!([{"op":"put","id":"mark","kind":"highlighter","points":[[50,80],[160,80]],"width":32}]);
+        scene.apply(&edit, Some).unwrap();
+        let shapes = scene.shapes();
+        let area = [0, 0, 220, 110];
+        let image = raster(area, &shapes, |_| true).unwrap();
+        let peak = image.bytes.chunks_exact(4).map(|p| p[3]).max().unwrap();
+        assert_eq!(peak, 110);
+        assert!(raster(area, &shapes, |[_, y]| y != 95).is_err());
     }
 
     #[test]

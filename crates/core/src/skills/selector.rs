@@ -7,6 +7,7 @@ use strsim::jaro_winkler;
 use super::model::Skill;
 
 const MAX_AVAILABLE_SKILL_METADATA: usize = 12;
+const FUZZY_THRESHOLD: f32 = 0.82;
 
 /// Tokenize a text into lowercase alphanumeric word tokens (length ≥ 2).
 pub(crate) fn tokenize(text: &str) -> Vec<String> {
@@ -345,10 +346,45 @@ fn lexical_score(token_set: &HashSet<String>, query_tokens: &[String], weight: f
         * weight
 }
 
+// Jaro has at most min(a, b) matches and zero transpositions at its
+// maximum. Winkler can boost that score by at most 10% of the remaining
+// distance per common prefix character, capped at four. Count Unicode
+// scalars like strsim and compare in f32 like the score cutoff below.
+fn qualifying_similarity(candidate: &str, query: &str, query_len: usize) -> f32 {
+    let n = candidate.chars().count();
+    let longest = n.max(query_len);
+    if longest == 0 {
+        return 1.0;
+    }
+    let prefix = candidate
+        .chars()
+        .zip(query.chars())
+        .take(4)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let jaro_limit = (2.0 + n.min(query_len) as f64 / longest as f64) / 3.0;
+    let upper = jaro_limit + 0.1 * prefix as f64 * (1.0 - jaro_limit);
+    // Leave a small margin for floating-point rounding at the threshold.
+    if (upper as f32) + f32::EPSILON < FUZZY_THRESHOLD {
+        return 0.0;
+    }
+    let similarity = jaro_winkler(candidate, query) as f32;
+    if similarity >= FUZZY_THRESHOLD {
+        similarity
+    } else {
+        0.0
+    }
+}
+
 /// Score a skill against a query using lexical overlap plus fuzzy intent
 /// matching so semantic variants like "slide deck" still activate the PPTX
 /// skill without exact keyword matches.
-pub(crate) fn score_skill(skill: &Skill, query_tokens: &[String], query_normalized: &str) -> f32 {
+fn score_skill(
+    skill: &Skill,
+    query_tokens: &[String],
+    query_normalized: &str,
+    requested: bool,
+) -> f32 {
     if query_tokens.is_empty() {
         return 0.0;
     }
@@ -383,17 +419,51 @@ pub(crate) fn score_skill(skill: &Skill, query_tokens: &[String], query_normaliz
         .filter(|token| surface.contains(token.as_str()))
         .count() as f32
         * 0.35;
-    let fuzzy_similarity = jaro_winkler(&normalize_text(&skill.name), query_normalized)
-        .max(jaro_winkler(
-            &normalize_text(&skill.description),
-            query_normalized,
-        ))
-        .max(jaro_winkler(&surface, query_normalized)) as f32;
-    let fuzzy = if fuzzy_similarity >= 0.82 {
-        fuzzy_similarity * 3.0
-    } else {
-        0.0
-    };
+    let query_len = query_normalized.chars().count();
+    let similarity = |text: &str| qualifying_similarity(text, query_normalized, query_len);
+    let fuzzy = similarity(&normalize_text(&skill.name))
+        .max(similarity(&normalize_text(&skill.description)))
+        .max(similarity(&surface))
+        * 3.0;
+
+    // Common English output instructions alone are not evidence for loading
+    // a bundled workflow. Preserve every original weight and the denominator
+    // if any other token matched, including a resource, alias or partial hit.
+    if skill.builtin
+        && !requested
+        && fuzzy == 0.0
+        && query_normalized.is_ascii()
+        && !query_tokens.iter().any(|token| {
+            !matches!(
+                token.as_str(),
+                "the"
+                    | "of"
+                    | "only"
+                    | "in"
+                    | "return"
+                    | "output"
+                    | "with"
+                    | "an"
+                    | "and"
+                    | "or"
+                    | "for"
+                    | "to"
+                    | "as"
+                    | "on"
+                    | "by"
+                    | "from"
+                    | "is"
+                    | "are"
+                    | "please"
+            ) && (desc_tokens.contains(token)
+                || name_tokens.contains(token)
+                || content_tokens.contains(token)
+                || resource_tokens.contains(token)
+                || surface.contains(token.as_str()))
+        })
+    {
+        return 0.0;
+    }
 
     (lexical + phrase + fuzzy) / query_tokens.len() as f32
 }
@@ -441,8 +511,7 @@ fn is_skill_pinned(skill: &Skill, pinned_skill_ids: &[String]) -> bool {
         .any(|id| selector_matches_skill(skill, id))
 }
 
-fn is_skill_explicitly_requested(skill: &Skill, query: &str) -> bool {
-    let query_lower = query.to_lowercase();
+fn is_skill_explicitly_requested(skill: &Skill, query_lower: &str) -> bool {
     let slug = skill_slug(skill).to_lowercase();
     let name = skill.name.to_lowercase();
     let display = skill.interface.display_name.to_lowercase();
@@ -454,7 +523,6 @@ fn is_skill_explicitly_requested(skill: &Skill, query: &str) -> bool {
 }
 
 fn has_explicit_office_artifact_signal(skill: &Skill, query: &str) -> bool {
-    let query = query.to_lowercase();
     let extensions: &[&str] = match skill.id.as_str() {
         "builtin-docx-document-design" => &[".docx", ".docm", ".dotx", ".dotm"],
         "builtin-xlsx-workbook-design" => &[".xlsx", ".xlsm", ".xltx", ".xltm"],
@@ -464,35 +532,73 @@ fn has_explicit_office_artifact_signal(skill: &Skill, query: &str) -> bool {
     extensions.iter().any(|extension| query.contains(extension))
 }
 
+// Both rankings traverse the same catalog in its original order before
+// sorting. Cache only lexical/fuzzy scores by position in this turn, never
+// by name or ID. Pinned and explicit activation remain separate decisions.
+struct TurnScores {
+    lower: String,
+    normalized: String,
+    tokens: Vec<String>,
+    scores: Vec<Option<f32>>,
+}
+
+impl TurnScores {
+    fn new(query: &str, count: usize) -> Self {
+        let lower = query.to_lowercase();
+        let normalized = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+        let tokens = enrich_tokens(&tokenize(&normalized));
+        Self {
+            lower,
+            normalized,
+            tokens,
+            scores: vec![None; count],
+        }
+    }
+
+    fn score(&mut self, index: usize, skill: &Skill, requested: bool) -> f32 {
+        if self.tokens.len() < 2 {
+            return 0.0;
+        }
+        *self.scores[index]
+            .get_or_insert_with(|| score_skill(skill, &self.tokens, &self.normalized, requested))
+    }
+}
+
 pub fn select_skills_from_pool(skills: Vec<Skill>, query: &str, max_skills: usize) -> Vec<Skill> {
     select_active_skills(&skills, query, max_skills)
 }
 
-fn select_active_skills(skills: &[Skill], query: &str, max_skills: usize) -> Vec<Skill> {
+pub(crate) fn select_active_skills(skills: &[Skill], query: &str, max_skills: usize) -> Vec<Skill> {
     if skills.is_empty() || max_skills == 0 {
         return Vec::new();
     }
+    rank_active_skills(
+        skills,
+        &mut TurnScores::new(query, skills.len()),
+        max_skills,
+        &[],
+    )
+}
 
-    let skills = skills
-        .iter()
-        .filter(|skill| {
-            skill.enabled
-                && (skill.policy.allow_implicit_invocation
-                    || is_skill_explicitly_requested(skill, query))
-        })
-        .collect::<Vec<_>>();
-    if skills.is_empty() {
-        return Vec::new();
-    }
-
-    let query_normalized = normalize_text(query);
-    let query_tokens = enrich_tokens(&tokenize(&query_normalized));
-
+fn rank_active_skills(
+    skills: &[Skill],
+    query: &mut TurnScores,
+    max_skills: usize,
+    pinned: &[String],
+) -> Vec<Skill> {
     let mut scored: Vec<(f32, &Skill)> = skills
-        .into_iter()
-        .map(|skill| {
-            let explicit = is_skill_explicitly_requested(skill, query)
-                || has_explicit_office_artifact_signal(skill, query)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, skill)| {
+            if !skill.enabled {
+                return None;
+            }
+            let requested = is_skill_explicitly_requested(skill, &query.lower);
+            if !skill.policy.allow_implicit_invocation && !requested {
+                return None;
+            }
+            let explicit = requested
+                || has_explicit_office_artifact_signal(skill, &query.lower)
                 || (skill.id == "builtin-visual-explanations"
                     && [
                         "interactive chart",
@@ -513,15 +619,13 @@ fn select_active_skills(skills: &[Skill], query: &str, max_skills: usize) -> Vec
                         "动态演示",
                     ]
                     .iter()
-                    .any(|term| query_normalized.contains(term)));
+                    .any(|term| query.normalized.contains(term)));
             let score = if explicit {
                 f32::MAX
-            } else if query_tokens.len() >= 2 {
-                score_skill(skill, &query_tokens, &query_normalized)
             } else {
-                0.0
+                query.score(index, skill, is_skill_pinned(skill, pinned))
             };
-            (score, skill)
+            Some((score, skill))
         })
         .collect();
 
@@ -531,7 +635,7 @@ fn select_active_skills(skills: &[Skill], query: &str, max_skills: usize) -> Vec
         .map(|(score, _)| *score)
         .fold(0.0_f32, f32::max);
     let has_explicit = scored.iter().any(|(score, _)| *score == f32::MAX);
-    if !has_explicit && (query_tokens.len() < 2 || top_score <= 0.05) {
+    if !has_explicit && (query.tokens.len() < 2 || top_score <= 0.05) {
         return Vec::new();
     }
 
@@ -557,16 +661,24 @@ pub fn select_skills_from_pool_with_pinned(
     max_skills: usize,
     pinned_skill_ids: &[String],
 ) -> Vec<Skill> {
-    select_active_skills_with_pinned(&skills, query, max_skills, pinned_skill_ids)
+    if skills.is_empty() || max_skills == 0 {
+        return Vec::new();
+    }
+    select_active_skills_with_pinned(
+        &skills,
+        &mut TurnScores::new(query, skills.len()),
+        max_skills,
+        pinned_skill_ids,
+    )
 }
 fn select_active_skills_with_pinned(
     skills: &[Skill],
-    query: &str,
+    query: &mut TurnScores,
     max_skills: usize,
     pinned_skill_ids: &[String],
 ) -> Vec<Skill> {
     if pinned_skill_ids.is_empty() {
-        return select_active_skills(skills, query, max_skills);
+        return rank_active_skills(skills, query, max_skills, pinned_skill_ids);
     }
     if skills.is_empty() || max_skills == 0 {
         return Vec::new();
@@ -605,7 +717,7 @@ fn select_active_skills_with_pinned(
         }
     }
 
-    let ranked = select_active_skills(skills, query, max_skills);
+    let ranked = rank_active_skills(skills, query, max_skills, pinned_skill_ids);
     for skill in ranked {
         if seen.insert(skill.id.clone()) {
             out.push(skill);
@@ -626,25 +738,28 @@ pub fn select_available_skills_from_pool_with_pinned(
         return Vec::new();
     }
 
-    let query_normalized = normalize_text(query);
-    let query_tokens = enrich_tokens(&tokenize(&query_normalized));
+    let mut scores = TurnScores::new(query, skills.len());
+    rank_available_skills(skills, &mut scores, pinned_skill_ids)
+}
 
+fn rank_available_skills(
+    skills: Vec<Skill>,
+    query: &mut TurnScores,
+    pinned_skill_ids: &[String],
+) -> Vec<Skill> {
     let mut ranked = skills
         .into_iter()
-        .filter_map(|skill| {
+        .enumerate()
+        .filter_map(|(index, skill)| {
             if !skill.enabled {
                 return None;
             }
             let pinned = is_skill_pinned(&skill, pinned_skill_ids);
-            let explicit = is_skill_explicitly_requested(&skill, query);
+            let explicit = is_skill_explicitly_requested(&skill, &query.lower);
             if !skill.policy.allow_implicit_invocation && !pinned && !explicit {
                 return None;
             }
-            let score = if query_tokens.len() >= 2 {
-                score_skill(&skill, &query_tokens, &query_normalized)
-            } else {
-                0.0
-            };
+            let score = query.score(index, &skill, pinned || explicit);
             Some((pinned, explicit, score, skill))
         })
         .collect::<Vec<_>>();
@@ -690,8 +805,12 @@ pub fn get_turn_skills(
     pinned: &[String],
 ) -> Result<(Vec<Skill>, Vec<Skill>), CoreError> {
     let skills = db.get_runtime_skills()?;
-    let loaded = select_active_skills_with_pinned(&skills, query, max_loaded, pinned);
-    let available = select_available_skills_from_pool_with_pinned(skills, query, pinned);
+    if skills.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut scores = TurnScores::new(query, skills.len());
+    let loaded = select_active_skills_with_pinned(&skills, &mut scores, max_loaded, pinned);
+    let available = rank_available_skills(skills, &mut scores, pinned);
     Ok((available, loaded))
 }
 
@@ -775,6 +894,123 @@ mod tests {
             source_path: None,
             resources: Vec::<SkillResourceInfo>::new(),
             resource_bundle: Vec::<SkillResourceFile>::new(),
+        }
+    }
+
+    #[test]
+    fn fuzzy_bound_matches_full_jaro_winkler_at_the_cutoff_and_for_unicode() {
+        for prefix in ["", "a", "ab", "abc", "abcd", "文档🙂🌐"] {
+            for len in [0, 1, 3, 6, 9, 10, 11, 24, 46, 100] {
+                let left = format!("{prefix}{}", "a".repeat(len));
+                for right in [
+                    String::new(),
+                    "a".repeat(100),
+                    format!("{prefix}{}", "ab".repeat(48)),
+                    format!("{prefix}{}", "文".repeat(36)),
+                ] {
+                    for (a, b) in [(&left, &right), (&right, &left)] {
+                        let exact = jaro_winkler(a, b) as f32;
+                        assert_eq!(
+                            qualifying_similarity(a, b, b.chars().count()),
+                            if exact >= 0.82 { exact } else { 0.0 },
+                            "{a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_implicit_builtin_english_format_matches_are_suppressed() {
+        let mut skill = test_skill(
+            "finance",
+            "Ledger",
+            &"Keep the output in columns with totals and tax details. ".repeat(5),
+        );
+        let words = "Return only the output";
+        assert!(select_active_skills(std::slice::from_ref(&skill), words, 3).is_empty());
+        assert!(select_available_skills_from_pool(vec![skill.clone()], words).is_empty());
+        let score = |skill: &Skill, query: &str, protected| {
+            let text = normalize_text(query);
+            score_skill(skill, &enrich_tokens(&tokenize(&text)), &text, protected)
+        };
+        for query in ["Return only the tax output", "只给出 the output"] {
+            let full = score(&skill, query, true);
+            assert!(full > 0.0);
+            assert_eq!(score(&skill, query, false), full);
+        }
+        assert_eq!(
+            select_active_skills(std::slice::from_ref(&skill), "$ledger", 1).len(),
+            1
+        );
+        let pins = vec![skill.id.clone()];
+        assert_eq!(
+            select_skills_from_pool_with_pinned(vec![skill.clone()], words, 1, &pins).len(),
+            1
+        );
+        assert_eq!(
+            select_available_skills_from_pool_with_pinned(vec![skill.clone()], words, &pins).len(),
+            1
+        );
+        skill.builtin = false;
+        assert!(score(&skill, words, false) > 0.0);
+        skill.builtin = true;
+        skill.description = format!("{words}!");
+        assert!(
+            score(&skill, words, false) > 0.0,
+            "a strong fuzzy match survives"
+        );
+    }
+
+    #[test]
+    fn shared_scores_preserve_both_rankings_with_pins_aliases_and_disabled_rows() {
+        let mut skills = vec![
+            test_skill("disabled", "Ignored", "Excel report"),
+            test_skill("builtin-pinned", "Pinned", "explicit only"),
+            test_skill(
+                "builtin-xlsx-workbook-design",
+                "Workbook",
+                "Excel chart formulas",
+            ),
+            test_skill("summary", "Summary", "Process chart and worksheet data"),
+            test_skill("alternate", "Alternative", "Unrelated task"),
+        ];
+        skills[0].enabled = false;
+        skills[1].policy.allow_implicit_invocation = false;
+        skills[3].builtin = false;
+        for words in [
+            "Return the chart output",
+            "Edit the demo.XLSX file",
+            "绘制可视化图表",
+            "$pinned",
+            "",
+        ] {
+            for pins in [vec![], vec!["pinned".to_owned()]] {
+                let mut shared = TurnScores::new(words, skills.len());
+                let active = select_active_skills_with_pinned(&skills, &mut shared, 3, &pins);
+                let available = rank_available_skills(skills.clone(), &mut shared, &pins);
+                let ids =
+                    |items: Vec<Skill>| items.into_iter().map(|item| item.id).collect::<Vec<_>>();
+                assert_eq!(
+                    ids(active),
+                    ids(select_skills_from_pool_with_pinned(
+                        skills.clone(),
+                        words,
+                        3,
+                        &pins
+                    ))
+                );
+                assert_eq!(
+                    ids(available),
+                    ids(select_available_skills_from_pool_with_pinned(
+                        skills.clone(),
+                        words,
+                        &pins
+                    ))
+                );
+                assert!(shared.scores[0].is_none());
+            }
         }
     }
 

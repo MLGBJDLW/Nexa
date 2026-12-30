@@ -8,7 +8,7 @@ import { MeetingSpeechPicker } from './MeetingSpeechPicker';
 import { locales, type Locale } from '../../i18n/types';
 import { NexaSelect } from '../../components/ui/overlay';
 import { TabButton, TabStrip } from '../../components/ui/TabStrip';
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Activity, CircleStop, FileText, MicOff, Users, Loader2, MessageCircle, Mic, Radio, Trash2, X } from 'lucide-react';
 import { useTranslation, type TranslationKey } from '../../i18n';
 import type { LiveConnection, LiveProtocol, LiveRecordRef, LiveTransport } from './liveTransport';
@@ -16,11 +16,12 @@ import type { LiveVideoSource } from './useLiveSession';
 import { useMeetingWorkspace } from './useMeetingWorkspace';
 import { LiveRecordPanels } from './LiveRecordPanels';
 import { DuplexVoicePicker } from './DuplexVoicePicker';
-import { duplexModels, duplexProviders, liveModelInfo, isLiveProtocol, readDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
+import { duplexModels, duplexProviders, liveModelInfo, isLiveProtocol, readDuplexPreference, routerAcceptsText, sessionDelegationHandler, supportsDuplex, supportsLiveFrames, supportsLiveText, supportsLiveTools, type DuplexSelection } from './duplexPreference';
 import { ConnectionModelPicker } from '../models/ConnectionModelPicker';
 import type { TurnModelSelection } from '../models/modelChoices';
 import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
 import { LiveTextInput } from './LiveTextInput';
+import { VoiceToolsSwitch } from './VoiceToolsSwitch';
 
 const field = 'w-full rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary outline-none focus:ring-2 focus:ring-accent/50 disabled:opacity-50';
 const button = 'inline-flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:pointer-events-none';
@@ -32,6 +33,7 @@ function workspaceProtocols(connection: LiveConnection, clientTasks: boolean) {
 }
 function workspaceModel(connection: LiveConnection, protocol: LiveProtocol, clientTasks: boolean) {
   const models = duplexModels(connection, protocol);
+  if (protocol === 'openRouterRealtime') return supportsDuplex(connection,protocol) ? models[0] ?? '' : '';
   return models.find(model => duplexProviders[protocol].standaloneVoice || !connection.audioOnlyModels?.includes(model)
     || sessionDelegationHandler(connection, protocol, model) === 'host'
     || (clientTasks && sessionDelegationHandler(connection, protocol, model) === 'client')) ?? '';
@@ -104,6 +106,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const [summaryModel, setSummaryModel] = useState<TurnModelSelection | null>(saved.summaryModel ?? null);
   const [protocol, setProtocol] = useState<LiveProtocol | ''>(saved.protocol || '');
   const [model, setModel] = useState(saved.model || '');
+  const liveModelList = useId();
   const [voiceSelection, setVoiceSelection] = useState<DuplexSelection | null>(() => saved.connectionId && saved.protocol && saved.model && saved.voice
     ? { connectionId: saved.connectionId, protocol: saved.protocol, model: saved.model, voice: saved.voice } : null);
   useEffect(() => {
@@ -119,6 +122,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const [interval, setInterval] = useState(saved.interval || 2);
   const [screenInterval, setScreenInterval] = useState<number>();
   const [boundChat, setBoundChat] = useState('');
+  const [routerTools, setRouterTools] = useState<{ account:LiveConnection; model:string; chat:string }>();
   const [chatChoices, setChatChoices] = useState<{ id:string; title:string }[]>([]);
   const [summary, setSummary] = useState('');
   const [summarizing, setSummarizing] = useState(false);
@@ -149,18 +153,28 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const summaryConnection = connections.find(item => item.id === summaryId);
   const clientTasks = Boolean(transport.startBoundTask);
   const modes = selected ? workspaceProtocols(selected, clientTasks) : [];
+  const routedVoice = protocol === 'openRouterRealtime';
+  const modelSuggestions = routedVoice && selected ? duplexModels(selected,protocol) : protocol ? selected?.duplexModels?.[protocol] : undefined;
+  const missingRoutedModel = routedVoice && !modelSuggestions?.includes(model);
+  const modelPlaceholder = protocol && selected ? workspaceModel(selected, protocol, clientTasks) : '';
+  const workspaceOnly = protocol ? duplexProviders[protocol].workspaceDefaultModel : undefined;
+  const needsWorkspace = !!workspaceOnly && model.trim() === workspaceOnly && !modelSuggestions?.includes(workspaceOnly);
   const translator = protocol ? duplexProviders[protocol].translator ?? '' : '';
   const translating = !!translator && (protocol === 'geminiLive' ? model.trim().replace(/^models\//, '') : model.trim()) === translator;
-  const voiceService = !!protocol && (duplexProviders[protocol].standaloneVoice ||
+  const voiceService = !!protocol && (routedVoice || duplexProviders[protocol].standaloneVoice ||
     liveModelInfo(protocol,model)?.capabilities.wire==='geminiInteractions');
-  const audioOnly = translating || Boolean(protocol && (duplexProviders[protocol].standaloneVoice || selected?.audioOnlyModels?.includes(model.trim())));
+  const audioOnly = translating || Boolean(protocol && (duplexProviders[protocol].standaloneVoice ||
+    (selected && !supportsLiveFrames(selected,protocol,model.trim()))));
   const incremental = transport.incrementalMicrophone !== false || Boolean(skill && (live.speech || choices?.length));
   const audioAvailable = !!protocol || incremental;
   const taskHandler = protocol && selected ? sessionDelegationHandler(selected, protocol, model.trim()) : undefined;
   const clientHandlesTasks = clientTasks && taskHandler === 'client';
-  const canBind = Boolean(protocol && selected && transport.recentChats && (selected.toolModels?.includes(model.trim())
+  const canBind = Boolean(protocol && selected && transport.recentChats && (supportsLiveTools(selected,protocol,model.trim())
     || taskHandler === 'host' || clientHandlesTasks));
-  const voiceChat = !skill && canBind && boundChat && chatChoices.some(chat => chat.id === boundChat) ? boundChat : undefined;
+  const routerEnabled = routedVoice && canBind && routerTools?.account === selected && routerTools?.model === model;
+  const chosenChat = routedVoice ? (routerEnabled ? routerTools?.chat : '') : boundChat;
+  const voiceChat = !skill && canBind && chosenChat && chatChoices.some(chat => chat.id === chosenChat) ? chosenChat : undefined;
+  useEffect(() => { setRouterTools(undefined); }, [protocol, selected, model, skill, background, canBind]);
   const voiceChoices = protocol && selected?.duplexVoices?.[protocol]?.[model.trim()];
   const voice = voiceSelection?.connectionId === connectionId && voiceSelection.protocol === protocol && voiceSelection.model === model.trim()
     ? voiceSelection.voice ?? '' : '';
@@ -431,7 +445,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       {live.capture && live.snapshot?.mode === 'incremental' && !live.error && (live.capture.disconnected || live.capture.bufferedMs >= 1500) && <p role="status">{t('live.phoneQueue')} · {stamp(live.capture.bufferedMs)}</p>}
       {!!live.capture?.droppedMs && <p role="alert" className="text-danger">{t('live.audioCaptionGaps')} · {stamp(live.capture.droppedMs)}</p>}
     </aside>}
-    <LiveTextInput key={live.snapshot?.id} active={live.active && !meeting && live.snapshot?.textInput === true}
+    <LiveTextInput key={live.snapshot?.id} active={live.active && !meeting && supportsLiveText(live.snapshot)}
       enabled={live.acceptsText} submit={live.submitText}/>
     {live.active && live.playbackOverrun && <p role="status" className="rounded-lg border border-border bg-surface-1 p-3 text-sm text-text-secondary">{t('live.playbackOverrun')}</p>}
     {live.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/5 p-3 text-sm text-danger"><span>{live.error}</span>{!live.active && <button className={button} onClick={() => { live.setError(''); setLoadRevision(value => value + 1); }}>{t('common.retry')}</button>}</div>}
@@ -450,15 +464,25 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
         {meeting && live.active && <MeetingSkills skill={meeting.skill} language={meeting.language} disabled={live.snapshot?.mode !== 'incremental' || editing}
           onChange={(next,lang) => void saveMeeting({...meeting,skill:next,language:lang})}/>}
         <details open={!live.active && !meeting && (!skill || meetingUnavailable)} className="space-y-4">
-          <summary className="cursor-pointer text-sm text-text-secondary">{protocol ? duplexProviders[protocol].name : t(phone && skill ? 'live.phoneSpeech' : 'live.incremental')} · {(live.active && live.snapshot?.model) || (protocol ? model || duplexProviders[protocol].model : observerModel?.model || selected?.model) || '…'}</summary>
+          <summary className="cursor-pointer text-sm text-text-secondary">{protocol ? duplexProviders[protocol].name : t(phone && skill ? 'live.phoneSpeech' : 'live.incremental')} · {(live.active && live.snapshot?.model) || (protocol ? model || modelPlaceholder : observerModel?.model || selected?.model) || '…'}</summary>
         <fieldset disabled={live.active || loading} className="space-y-4">
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.observer')}</span><NexaSelect className={field} value={connectionId} onChange={event => { setConnectionId(event.target.value); setObserverModel(null); setProtocol(''); setModel(''); }}><option value="" disabled>{loading ? t('live.connecting') : t('live.selectConnection')}</option>{connections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label>
           {!protocol && transport.models && <ConnectionModelPicker forLive connectionId={connectionId} externalAgent={selected?.externalAgent} defaultModel={selected?.model || ''} value={observerModel} onChange={setObserverModel} load={transport.models} label={t('live.observationModel')} disabled={live.active || loading} />}
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.mode')}</span><NexaSelect className={field} value={protocol} onChange={event => { const value = event.target.value as LiveProtocol | ''; setProtocol(value); setModel(selected && value ? workspaceModel(selected, value, clientTasks) : ''); }}>{!selected?.duplexOnly && !(skill && !incremental) && <option value="">{t(phone && skill ? 'live.phoneSpeech' : 'live.incremental')}</option>}{modes.map(value => <option key={value} value={value}>{duplexProviders[value].name}</option>)}</NexaSelect></label>
-          <p className="text-xs leading-relaxed text-text-tertiary">{protocol ? t('live.nativeHint') : t(phone && skill ? 'live.phoneSpeechHint' : 'live.incrementalHint')}</p>
-          {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span>{duplexProviders[protocol].standaloneVoice && selected
+          <p className="text-xs leading-relaxed text-text-tertiary">{protocol ? t(routedVoice ? 'live.voiceConversationHint' : 'live.nativeHint') : t(phone && skill ? 'live.phoneSpeechHint' : 'live.incrementalHint')}</p>
+          {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span>{(routedVoice || duplexProviders[protocol].standaloneVoice) && selected
             ? <NexaSelect className={field} value={model} onChange={e => setModel(e.target.value)}>{duplexModels(selected, protocol).map(id => <option key={id} value={id}>{id}</option>)}</NexaSelect>
-            : <input className={field} value={model} placeholder={duplexProviders[protocol].model} maxLength={160} onChange={event => setModel(event.target.value)} />}</label>}
+            : <input className={field} value={model} placeholder={modelPlaceholder} maxLength={160}
+                list={modelSuggestions?.length ? liveModelList : undefined} aria-invalid={needsWorkspace}
+                onChange={event => setModel(event.target.value)} />}</label>}
+          {protocol && !routedVoice && !duplexProviders[protocol].standaloneVoice && !!modelSuggestions?.length &&
+            <datalist id={liveModelList}>{modelSuggestions.map(id => <option key={id} value={id}/>)}</datalist>}
+          {missingRoutedModel && <p role="alert" className="text-xs text-warning">{t('live.duplexUnavailable')}</p>}
+          {routedVoice && !missingRoutedModel && !routerAcceptsText(model) &&
+            <p className="text-xs text-text-secondary">{t('live.noTypedTurns')}</p>}
+          {needsWorkspace && <p role="alert" className="text-xs text-warning">
+            {t('live.duplexModels')} · {t('live.workspaceModelHint', {model:workspaceOnly})}
+          </p>}
           {voiceService && protocol === 'geminiLive' && <p className="text-xs text-text-secondary">{t('live.geminiDuplexHint')}</p>}
           {(voiceService || voiceChat) && voiceChoices && protocol && <DuplexVoicePicker key={JSON.stringify([connectionId, protocol, model])} className={field}
             choices={voiceChoices} value={voice} onChange={value => setVoiceSelection({ connectionId, protocol, model: model.trim(), voice: value })}/>}
@@ -466,9 +490,15 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
             <input type="checkbox" checked={translating} onChange={e => setModel(e.target.checked ? translator : workspaceModel(selected,protocol,clientTasks))}/>
             {protocol === 'geminiLive' ? 'Gemini 4 Live Translate' : 'GPT Realtime Translate'}
           </label>}
-          {!skill && canBind && !!chatChoices.length && <label className="block space-y-1.5 text-xs font-medium text-text-secondary">
-            <span>{t('live.voiceConversation')}</span><NexaSelect className={field} value={boundChat} onChange={e => setBoundChat(e.target.value)}>
-              <option value="">{t(voiceService ? 'live.standaloneVoice' : 'live.observation')}</option>{chatChoices.map(chat => <option key={chat.id} value={chat.id}>{chat.title || t('chat.newChat')}</option>)}
+          {!skill && canBind && routedVoice && selected && !live.active &&
+            <VoiceToolsSwitch checked={routerEnabled} disabled={!chatChoices.length}
+              onChange={enabled => setRouterTools(enabled ? {account:selected,model,chat:''} : undefined)}/>}
+          {!skill && canBind && !!chatChoices.length && (!routedVoice || routerEnabled) && <label className="block space-y-1.5 text-xs font-medium text-text-secondary">
+            <span>{t('live.voiceConversation')}</span><NexaSelect className={field} value={chosenChat ?? ''} onChange={e => {
+              if (routedVoice && routerEnabled && selected) setRouterTools({account:selected,model,chat:e.target.value});
+              else if (!routedVoice) setBoundChat(e.target.value);
+            }}>
+              <option value="" disabled={routedVoice}>{t(routedVoice ? 'live.chooseToolsChat' : voiceService ? 'live.standaloneVoice' : 'live.observation')}</option>{chatChoices.map(chat => <option key={chat.id} value={chat.id}>{chat.title || t('chat.newChat')}</option>)}
             </NexaSelect></label>}
           {!skill && <div className="grid grid-cols-2 gap-3">
             <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" disabled={projection || !audioAvailable || voiceService || !!voiceChat} checked={captureAudio} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
@@ -493,8 +523,9 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
         </label>}
         {meetingUnavailable && !live.active && <p role="status" className="text-xs text-text-secondary">{t(phone ? 'live.phoneSetup' : 'live.needSpeech')}</p>}
         {live.active ? !skill && <button className={button + ' w-full border-danger/40 text-danger'} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> :
-          <button type="button" className={button + ' min-h-11 w-full !border-accent !bg-accent text-white'} disabled={live.checking || editing || deleting || summarizing || !connectionId || loading || meetingUnavailable || (translating && skill !== 'translate') || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService && !translating) || (protocol === 'qwenRealtime' && !captureAudio)}
+          <button type="button" className={button + ' min-h-11 w-full !border-accent !bg-accent text-white'} disabled={live.checking || editing || deleting || summarizing || !connectionId || loading || needsWorkspace || missingRoutedModel || (routerEnabled && !voiceChat) || meetingUnavailable || (translating && skill !== 'translate') || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService && !translating) || (protocol === 'qwenRealtime' && !captureAudio)}
             onClick={() => {
+              setRouterTools(undefined);
               closeRecord();
               void live.start({
                 connectionId, modelSelection: protocol ? null : observerModel, protocol: protocol || null, nativeModel: protocol ? model || null : null, nativeEndpoint: null,

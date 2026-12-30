@@ -278,6 +278,9 @@ pub struct DesktopAgentSessionConfigInput<'a> {
 }
 
 pub struct DesktopAgentSessionDependencyRequest<'a> {
+    pub worker_routes: Option<nexa_core::runtime::WorkerRoutes>,
+    pub workers_disabled: bool,
+    pub parent_connection_id: String,
     pub app_handle: &'a AppHandle,
     pub app_cfg: &'a AppConfig,
     pub phone_host: Arc<dyn nexa_core::tools::phone_control_tool::PhoneControlHost>,

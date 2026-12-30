@@ -56,7 +56,18 @@ pub struct SubagentTool {
     runtime: DelegationRuntime,
 }
 
-pub struct SubagentModelsTool;
+#[derive(Default)]
+pub struct SubagentModelsTool {
+    assignments: Option<Arc<nexa_core::runtime::WorkerRoutes>>,
+}
+
+impl SubagentModelsTool {
+    pub(crate) fn from_runtime(runtime: &DelegationRuntime) -> Self {
+        Self {
+            assignments: runtime.worker_routes.clone(),
+        }
+    }
+}
 
 pub struct SubagentBatchTool {
     runtime: DelegationRuntime,
@@ -147,6 +158,8 @@ pub struct DelegationRuntime {
     budget: SubagentBudgetController,
     cancel_token: CancellationToken,
     parent_runtime: Option<crate::agent_runtime::AgentRuntimeKind>,
+    parent_connection_id: Option<String>,
+    worker_routes: Option<Arc<nexa_core::runtime::WorkerRoutes>>,
     worker_lane: Option<crate::delegation_scheduler::DelegationLane>,
     execution_services: Arc<StdMutex<Option<WorkerExecutionServices>>>,
 }
@@ -240,6 +253,19 @@ impl DelegationRuntime {
             } else {
                 &mut schema["properties"]
             };
+            if let Some(routes) = &self.worker_routes {
+                let slots = routes
+                    .assigned()
+                    .map(|(job, _)| job)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                properties["model_policy"]["description"] = serde_json::json!(format!(
+                    "The user assigned these worker roles: {slots}. Omit connection, model and effort overrides. Use role_id researcher/planner or fast for research, verifier/critic or independentReviewer for review, otherwise general. Unassigned specialists use general, then inherit the parent. Assign roles according to the work."
+                ));
+                properties["agent_config_id"]["description"] = serde_json::json!(
+                    "Leave unset for user-assigned roles. Never change a worker's role to bypass its assigned connection. Unassigned alternatives require an explicit user request and list_subagent_models."
+                );
+            }
             if !private_workspace {
                 properties["isolation"]["enum"] = serde_json::json!(["inherit"]);
                 properties["isolation"]["description"] = serde_json::json!(
@@ -288,6 +314,8 @@ impl DelegationRuntime {
             budget,
             cancel_token,
             parent_runtime: None,
+            parent_connection_id: None,
+            worker_routes: None,
             worker_lane: None,
             execution_services: Arc::new(StdMutex::new(None)),
         }
@@ -326,6 +354,15 @@ impl DelegationRuntime {
     pub fn with_parent_runtime(mut self, kind: crate::agent_runtime::AgentRuntimeKind) -> Self {
         self.parent_runtime = Some(kind);
         self
+    }
+
+    pub(crate) fn set_worker_routes(
+        &mut self,
+        parent: String,
+        routes: Option<nexa_core::runtime::WorkerRoutes>,
+    ) {
+        self.parent_connection_id = Some(parent);
+        self.worker_routes = routes.map(Arc::new);
     }
 
     pub fn set_execution_services(
@@ -373,6 +410,8 @@ impl DelegationRuntime {
             budget: self.budget.clone(),
             cancel_token,
             parent_runtime: self.parent_runtime.clone(),
+            parent_connection_id: self.parent_connection_id.clone(),
+            worker_routes: self.worker_routes.clone(),
             worker_lane: self.worker_lane,
             execution_services: Arc::clone(&self.execution_services),
         }
@@ -1284,6 +1323,7 @@ struct JudgeDecisionArtifact {
     budget: BudgetSnapshot,
 }
 
+pub(crate) mod assignments;
 mod catalog;
 mod dependencies;
 mod event_pump;
@@ -1292,6 +1332,7 @@ mod policy;
 mod preflight;
 mod request;
 mod routing;
+pub(crate) use assignments::validate_worker_routes;
 mod stages;
 mod strategies;
 mod tools;

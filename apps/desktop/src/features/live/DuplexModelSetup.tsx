@@ -5,7 +5,7 @@ import { useTranslation } from '../../i18n';
 import { NexaSelect } from '../../components/ui/overlay';
 import { SpeechSettingsHeader } from '../../components/settings/SpeechSettingsHeader';
 import type { LiveConnection, LiveProtocol } from './liveTransport';
-import { acceptsDuplexSelection, liveModelInfo, duplexModels, duplexProviders, supportsDuplex, type DuplexSelection } from './duplexPreference';
+import { acceptsDuplexSelection, liveModelInfo, duplexModels, duplexProviders, qwenVoiceAccountBase, routerAcceptsText, supportsDuplex, supportsLiveFrames, supportsLiveTools, type DuplexSelection } from './duplexPreference';
 export { duplexProviders, type DuplexSelection } from './duplexPreference';
 
 const field = 'min-h-10 w-full min-w-0 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary';
@@ -39,7 +39,6 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
   const [adding, setAdding] = useState(false);
   const [secret, setSecret] = useState('');
   const [region, setRegion] = useState('beijing');
-  const [workspaceUrl, setWorkspaceUrl] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -78,8 +77,10 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
   const voice = voices && (voices.custom || voices.presets.includes(chosenVoice)) ? chosenVoice.trim() : '';
   const choice = { connectionId: connection?.id ?? '', protocol, model, ...(voice && { voice }) };
   const clearVoice = () => setVoice('');
-  const workspaceIdValid = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(workspaceId.trim());
-  const regionHost = region === 'singapore' ? 'ap-southeast-1' : 'cn-beijing';
+  const qwen = protocol === 'qwenRealtime' || protocol === 'qwenAudioLive';
+  const qwenBase = qwen ? qwenVoiceAccountBase(protocol, region, workspaceId) : null;
+  const workspaceModel = duplexProviders[protocol].workspaceDefaultModel;
+  const invalidWorkspace = qwen && !!workspaceId.trim() && !qwenBase;
   const activeSummary = selection && acceptsDuplexSelection(connections, selection)
     ? [duplexProviders[selection.protocol].name, selection.model, selection.voice].filter(Boolean).join(' · ')
     : t('live.duplexUnavailable');
@@ -101,7 +102,7 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
     {connection && models.length > 1 ? <label className="block space-y-1 text-xs text-text-secondary"><span>{t('live.model')}</span>
       <NexaSelect className={field} value={model} onChange={event => { clearFeedback(); clearVoice(); setModel(event.target.value); }}>
         {models.map(id => <option key={id} value={id}>{id}</option>)}
-      </NexaSelect></label> : <p className="break-all text-sm text-text-secondary">{model}</p>}
+      </NexaSelect></label> : (connection || !workspaceModel) && <p className="break-all text-sm text-text-secondary">{model}</p>}
     {replacement && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-2 text-xs" data-testid="duplex-upgrade">
       <span className="min-w-0 flex-1">{t('live.recommendedVoiceModel')}{modelInfo?.expiresAt && ' · '+t('live.voiceSunset',{date:modelInfo.expiresAt})}</span>
       <button type="button" className="min-h-9 break-all rounded-md px-2 font-medium text-accent hover:bg-surface-1"
@@ -111,10 +112,14 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
     {voices && <DuplexVoicePicker key={JSON.stringify([connection?.id, protocol, model])} className={field}
       choices={voices} value={chosenVoice} onChange={value => { clearFeedback(); setVoice(value); }}/>}
     {connection && <div className="flex flex-wrap gap-2 text-xs text-text-secondary">
-      {connection.toolModels?.includes(model) && <span className="rounded bg-surface-1 px-2 py-1">{t('live.localTools')}</span>}
-      <span className="rounded bg-surface-1 px-2 py-1">{t(connection.audioOnlyModels?.includes(model) ? 'live.audioOnly' : 'live.visualInput')}</span>
+      {supportsLiveTools(connection,protocol,model) && <span className="rounded bg-surface-1 px-2 py-1">{t('live.localTools')}</span>}
+      <span className="rounded bg-surface-1 px-2 py-1">{t(supportsLiveFrames(connection,protocol,model) ? 'live.visualInput' : 'live.audioOnly')}</span>
+      {protocol === 'openRouterRealtime' && !routerAcceptsText(model) && <span className="rounded bg-surface-1 px-2 py-1">{t('live.noTypedTurns')}</span>}
     </div>}
     {onSaveAccount && <div className="space-y-2">
+      {workspaceModel && (adding || !models.includes(workspaceModel)) && <p className="text-xs leading-5 text-text-secondary" data-testid="duplex-workspace-hint">
+        {t('live.workspaceModelHint', { model: workspaceModel })}
+      </p>}
       <button type="button" aria-expanded={adding} className="min-h-10 rounded-lg border border-border px-3 text-sm" onClick={() => { clearFeedback(); setSecret(''); setAdding(value => !value); }}>{t('live.dedicatedKey')}</button>
       {adding && <div className="grid gap-2">
         <label className="grid gap-1 text-xs">{t('settings.apiKey')}<input className={field} type="password" autoComplete="new-password" value={secret} onChange={e => setSecret(e.target.value)}/></label>
@@ -122,19 +127,20 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
           <NexaSelect className={field} value={bases.includes(accountBase)?accountBase:bases[0]} onChange={event=>{setSecret('');setAccountBase(event.target.value);}}>
             {bases.map(base=><option key={base} value={base}>{base}</option>)}
           </NexaSelect></label>}
-        {(protocol === 'qwenRealtime' || protocol === 'qwenAudioLive') && <label className="grid gap-1 text-xs">{t('live.endpoint')}<NexaSelect className={field} value={region} onChange={e => setRegion(e.target.value)}>
-          <option value="beijing">cn-beijing</option><option value="singapore">ap-southeast-1</option>{protocol === 'qwenRealtime' && <option value="workspace">{t('live.workspaceEndpoint')}</option>}
-        </NexaSelect></label>}
-        {protocol === 'qwenRealtime' && region === 'workspace' && <input className={field} type="url" aria-label={t('live.workspaceEndpoint')} placeholder="https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" value={workspaceUrl} onChange={e => setWorkspaceUrl(e.target.value)}/>}
-        {protocol === 'qwenAudioLive' && <label className="grid gap-1 text-xs">{t('live.workspaceId')}<input className={field} value={workspaceId} placeholder="ws-…" autoCapitalize="none" spellCheck={false} onChange={e => setWorkspaceId(e.target.value)}/></label>}
-        <button type="button" className="min-h-10 justify-self-start rounded-lg border border-border px-3" disabled={!secret.trim() || (protocol === 'qwenAudioLive' && !workspaceIdValid) || (protocol === 'qwenRealtime' && region === 'workspace' && !workspaceUrl.trim())}
+        {qwen && <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+          <label className="grid min-w-0 gap-1 text-xs">{t('live.endpoint')}<NexaSelect className={field} value={region} onChange={e => { clearFeedback(); setRegion(e.target.value); }}>
+            <option value="beijing">cn-beijing</option><option value="singapore">ap-southeast-1</option>
+          </NexaSelect></label>
+          <label className="grid min-w-0 gap-1 text-xs">{t('live.workspaceId')}<input className={field} value={workspaceId}
+            aria-invalid={invalidWorkspace} required={protocol === 'qwenAudioLive'} placeholder={`ws-… / ${t('live.workspaceEndpoint')}`}
+            autoCapitalize="none" spellCheck={false} onChange={e => { clearFeedback(); setWorkspaceId(e.target.value); }}/></label>
+          {invalidWorkspace && <span role="alert" className="text-xs text-danger sm:col-span-2">{t('live.workspaceInvalid')}</span>}
+        </div>}
+        <button type="button" className="min-h-10 justify-self-start rounded-lg border border-border px-3" disabled={!secret.trim() || (qwen && !qwenBase)}
           onClick={() => void check(async () => {
-            let base: string | null = bases ? (bases.includes(accountBase)?accountBase:bases[0]) : null;
-            if (protocol === 'qwenAudioLive') base = `https://${workspaceId.trim()}.${regionHost}.maas.aliyuncs.com/compatible-mode/v1`;
-            if (protocol === 'qwenRealtime') base = region === 'workspace' ? workspaceUrl.trim()
-              : region === 'beijing' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
+            const base = bases ? (bases.includes(accountBase)?accountBase:bases[0]) : qwenBase;
             const saved = await onSaveAccount(protocol, base, secret);
-            setId(saved.id); setModel(''); clearVoice(); setSecret(''); setAdding(false);
+            setId(saved.id); setModel(''); clearVoice(); setSecret(''); setWorkspaceId(''); setAdding(false);
           })}>{t('common.add')}</button>
       </div>}
     </div>}

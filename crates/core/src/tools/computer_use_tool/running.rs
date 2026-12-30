@@ -107,13 +107,31 @@ pub(in crate::tools) async fn inventory(
     requested: Option<String>,
     foreground: Option<(u64, u32, u64)>,
 ) -> Option<Value> {
-    let windows = tokio::time::timeout(
+    bind_inventory(camera, frame, requested, foreground, collect().await?)
+}
+
+/// Discovery is read-only. Bind an existing-window candidate only after
+/// every concurrent check for this frame has finished successfully.
+pub(in crate::tools) struct Inventory(Vec<WindowSnapshot>);
+
+pub(in crate::tools) async fn collect() -> Option<Inventory> {
+    tokio::time::timeout(
         Duration::from_millis(200),
         super::blocking(platform::running_windows),
     )
     .await
     .ok()?
-    .ok()?;
+    .ok()
+    .map(Inventory)
+}
+
+pub(in crate::tools) fn bind_inventory(
+    camera: &super::fast_live::Desktop,
+    frame: u64,
+    requested: Option<String>,
+    foreground: Option<(u64, u32, u64)>,
+    Inventory(windows): Inventory,
+) -> Option<Value> {
     if foreground.is_some() && platform::foreground_receiver() != foreground {
         return None;
     }

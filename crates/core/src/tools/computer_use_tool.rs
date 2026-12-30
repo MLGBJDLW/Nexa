@@ -4221,7 +4221,7 @@ pub fn yield_fast_panel_focus() {
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(in crate::tools) use platform::editor::{
     button_intent, editor_identity, verify_browser_edit_focus, verify_browser_query,
-    verify_browser_search_focus, FormField,
+    verify_browser_search_focus, verify_lookup_field, FormField,
 };
 
 /// Title-free discovery metadata only. The model requests any screen

@@ -3,6 +3,8 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
 pub(super) const BAND: u32 = 38;
+pub(super) const JPEG_LIMIT: usize = 192 * 1024;
+pub(super) const JPEG_QUALITY: [u8; 5] = [82, 60, 40, 24, 12];
 
 /// Both pixel extents belong to one capture. Coordinates supplied by a
 /// model are fractions of the *numbered* image. After removing the band
@@ -170,7 +172,7 @@ pub(super) fn encode_view(view: &RgbImage, number: u64) -> Result<(String, u32),
     encode_marked(view, number, "", None)
 }
 
-pub(super) fn encode_marked(
+pub(crate) fn encode_marked(
     view: &RgbImage,
     number: u64,
     mode: &str,
@@ -198,6 +200,45 @@ pub(super) fn encode_with_overview(
     let (band, body) = canvas.split_at_mut(width as usize * BAND as usize * 3);
     band.as_chunks_mut::<3>().0.fill([20, 35, 56]);
     body.copy_from_slice(&view.as_raw()[..body.len()]);
+    decorate(
+        width,
+        height,
+        number,
+        mode,
+        cross,
+        overview,
+        |x, y, color| canvas.put_pixel(x, y, color),
+    );
+    // Stop each oversized attempt immediately. The encoder writes to a
+    // bounded slice and never publishes a partial frame or an old suffix.
+    let mut data = vec![0; JPEG_LIMIT];
+    for quality in JPEG_QUALITY {
+        let mut remaining = data.as_mut_slice();
+        let encoded = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut remaining, quality)
+            .encode_image(&canvas);
+        match encoded {
+            Ok(()) => {
+                let size = JPEG_LIMIT - remaining.len();
+                return Ok((STANDARD.encode(&data[..size]), height));
+            }
+            Err(image::ImageError::IoError(e)) if e.kind() == std::io::ErrorKind::WriteZero => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("The image exceeds the realtime frame limit".into())
+}
+
+// The native Windows encoder accepts the captured RGBA layout directly.
+// Both encoders must show exactly the same band, marker and monitor inset.
+pub(super) fn decorate(
+    width: u32,
+    height: u32,
+    number: u64,
+    mode: &str,
+    cross: Option<(i32, i32)>,
+    overview: Option<&RgbImage>,
+    mut paint: impl FnMut(u32, u32, Rgb<u8>),
+) {
     // Annotate a provider-only copy, never the user's desktop, the pixel
     // guard or the change detector. Keep the exact impact pixel visible.
     if let Some((x, y)) = cross {
@@ -208,7 +249,7 @@ pub(super) fn encode_with_overview(
             for q in -1..=1 {
                 for (px, py) in [(x + d, y + q), (x + q, y + d)] {
                     if px >= 0 && py >= 0 && px < width as i32 && py < height as i32 {
-                        canvas.put_pixel(
+                        paint(
                             px as u32,
                             py as u32 + BAND,
                             if q == 0 {
@@ -254,6 +295,10 @@ pub(super) fn encode_with_overview(
             'U' => [17, 17, 17, 17, 17, 17, 14],
             'L' => [16, 16, 16, 16, 16, 16, 31],
             'P' => [30, 17, 17, 30, 16, 16, 16],
+            'S' => [15, 16, 16, 14, 1, 1, 30],
+            'H' => [17, 17, 17, 31, 17, 17, 17],
+            'K' => [17, 18, 20, 24, 20, 18, 17],
+            'Y' => [17, 17, 10, 4, 4, 4, 4],
             'X' => [17, 17, 10, 4, 10, 17, 17],
             '0' => [14, 17, 19, 21, 25, 17, 14],
             '1' => [4, 12, 4, 4, 4, 4, 14],
@@ -274,37 +319,20 @@ pub(super) fn encode_with_overview(
             for x in 0..15 {
                 let col = 10 + 19 * i as u32 + x;
                 if col < width && glyph[y / 4] & (16 >> (x / 3)) != 0 {
-                    canvas.put_pixel(col, 5 + y as u32, Rgb([255, 255, 255]));
+                    paint(col, 5 + y as u32, Rgb([255, 255, 255]));
                 }
             }
         }
     }
     if let Some(strip) = overview {
-        image::imageops::replace(
-            &mut canvas,
-            strip,
-            i64::from(width - strip.width() - 6),
-            i64::from((BAND - strip.height()) / 2),
-        );
-    }
-    // Stop each oversized attempt immediately. The encoder writes to a
-    // bounded slice and never publishes a partial frame or an old suffix.
-    const LIMIT: usize = 192 * 1024;
-    let mut data = vec![0; LIMIT];
-    for quality in [82, 60, 40, 24, 12] {
-        let mut remaining = data.as_mut_slice();
-        let encoded = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut remaining, quality)
-            .encode_image(&canvas);
-        match encoded {
-            Ok(()) => {
-                let size = LIMIT - remaining.len();
-                return Ok((STANDARD.encode(&data[..size]), height));
-            }
-            Err(image::ImageError::IoError(e)) if e.kind() == std::io::ErrorKind::WriteZero => {}
-            Err(e) => return Err(e.to_string()),
+        for (x, y, pixel) in strip.enumerate_pixels() {
+            paint(
+                width - strip.width() - 6 + x,
+                (BAND - strip.height()) / 2 + y,
+                *pixel,
+            );
         }
     }
-    Err("The image exceeds the realtime frame limit".into())
 }
 
 #[cfg(test)]

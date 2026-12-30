@@ -1,4 +1,5 @@
 {
+  "mobileLocalControlBusy": "配對電腦正在控制此手機。請先停止遠端控制，再開始本機工作。",
   "localDrawing": "本機標註",
   "penTool": "畫筆",
   "arrowTool": "箭頭",

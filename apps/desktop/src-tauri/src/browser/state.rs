@@ -49,6 +49,7 @@ fn cdp_point(bounds: &BrowserElementBounds, viewport: &serde_json::Value) -> (f6
 
 const MAX_OBSERVATIONS: usize = 64;
 mod fast;
+mod settle;
 pub(crate) const FAST_INPUT_TTL: Duration = fast::INPUT_TTL;
 pub(crate) use fast::FastPointError;
 const MAX_BROWSER_TABS_PER_SESSION: usize = 16;
@@ -340,6 +341,8 @@ struct ActionVerificationBaseline {
     user_epoch: u64,
     #[serde(default)]
     observation_options: BrowserObservationOptions,
+    #[serde(default)]
+    form_matched: bool,
 }
 
 impl StoredObservation {
@@ -351,6 +354,7 @@ impl StoredObservation {
             screenshot_hash: Some(self.screenshot_hash.clone()),
             user_epoch: self.user_epoch,
             observation_options: self.options.clone(),
+            form_matched: false,
         }
     }
 }
@@ -1000,6 +1004,42 @@ impl BrowserState {
             .filter(|session| !session.initializing)
             .map(session_info)
             .collect())
+    }
+
+    /// Host-initiated observation must not open, switch or reveal a workspace.
+    pub(super) fn active_read_target(
+        &self,
+        conversation_id: &str,
+    ) -> Option<(String, String, u64)> {
+        self.require_visible_focused_host_window().ok()?;
+        let runtime = self.inner.lock().ok()?;
+        let mut owned = runtime
+            .sessions
+            .values()
+            .filter(|s| s.conversation_id.as_deref() == Some(conversation_id));
+        let session = owned.next()?;
+        if owned.next().is_some()
+            || session.initializing
+            || session.opening_tabs() != 0
+            || session.phase != BrowserSessionPhase::Active
+            || session.visibility_requested
+        {
+            return None;
+        }
+        let id = session.active_tab_id.as_deref()?;
+        let tab = require_agent_tab_surface(session, id).ok()?;
+        if tab.loading || tab.dialogs.is_paused() {
+            return None;
+        }
+        // Navigation, switching tabs, collapse and takeover invalidate this
+        // generation. The first acquisition from None advances it once.
+        let generation = session.control_lease.generation();
+        let expected = match session.control_lease.owner() {
+            BrowserControlOwner::User => return None,
+            BrowserControlOwner::None => generation.checked_add(1)?,
+            BrowserControlOwner::Agent { .. } => generation,
+        };
+        Some((session.id.clone(), id.to_owned(), expected))
     }
 
     pub fn active_session(
@@ -3128,12 +3168,25 @@ impl BrowserState {
         {
             return Err("Guide labels require a visible, non-password highlight target.".into());
         }
+        // Only shorten ordinary WebView feedback. An explicit demonstration,
+        // hover, drag or physical pointer retains its original presentation.
+        let short_glide = request.allow_short_feedback
+            && !request.mode.is_fast()
+            && request.delivery == BrowserInputDelivery::Webview
+            && matches!(
+                request.action,
+                "click" | "double_click" | "scroll" | "type" | "press" | "set_checked" | "select"
+            );
+        let check_form = short_glide
+            && request.target_ref.is_some()
+            && matches!(request.action, "set_checked" | "select");
         let action_input = serde_json::to_string(&serde_json::json!({
             "action": request.action,
             "presentationId": progress.operation_id(),
             "showCursor": !request.system_pointer(),
             "systemPointer": request.system_pointer(),
             "fastFeedback": request.mode.is_fast(),
+            "shortGlide": short_glide,
             "highlightStyle": request.highlight_style,
             "guideLabel": request.guide_label.map(|label| label.as_str()),
             "pointerAppearance": nexa_core::agent_pointer::browser_appearance(),
@@ -3187,14 +3240,12 @@ impl BrowserState {
         // A visible WebView pointer glides even in Fast mode. Only skip
         // polling for this exact presentation if it arrived synchronously
         // (system pointer, reduced motion, hidden tab or no displacement).
-        let arrived = request.mode.is_fast()
+        let short_feedback = request.mode.is_fast() || short_glide;
+        let arrived = short_feedback
             && feedback["presentationId"].as_str() == Some(progress.operation_id())
             && feedback["status"] == "arrived"
             && feedback["durationMs"] == 0;
-        let glide = request
-            .mode
-            .is_fast()
-            .then(|| feedback["durationMs"].as_u64().unwrap_or(0));
+        let glide = short_feedback.then(|| feedback["durationMs"].as_u64().unwrap_or(0));
         let presentation_arrived = arrived || presentation.wait_for_arrival(glide).await;
         if !presentation_arrived {
             log::debug!(
@@ -3371,6 +3422,7 @@ impl BrowserState {
                     request.call_id,
                     &verification_baseline,
                     request.mode,
+                    None,
                 )
                 .await?;
             let fresh_observation = self
@@ -3476,6 +3528,7 @@ impl BrowserState {
                     request.call_id,
                     &verification_baseline,
                     request.mode,
+                    check_form.then(|| progress.operation_id()),
                 )
                 .await?;
             let fresh_observation = self
@@ -3565,6 +3618,7 @@ impl BrowserState {
                 request.call_id,
                 &observation.verification_baseline(),
                 request.mode,
+                check_form.then(|| progress.operation_id()),
             )
             .await?;
         let fresh_observation = self
@@ -4042,32 +4096,19 @@ impl BrowserState {
         call_id: &str,
         before: &ActionVerificationBaseline,
         mode: nexa_core::app_settings::ComputerUseMode,
+        form_id: Option<&str>,
     ) -> Result<bool, String> {
         const SETTLE_LIMIT: Duration = Duration::from_millis(1_500);
-        // Fast shortens the quiet window, never the lease, target validation
-        // or the final atomic screenshot and form readback.
-        let (quiet, unchanged, interval) = if mode.is_fast() {
-            (
-                Duration::from_millis(32),
-                Duration::from_millis(112),
-                Duration::from_millis(16),
-            )
-        } else {
-            (
-                Duration::from_millis(150),
-                Duration::from_millis(400),
-                Duration::from_millis(50),
-            )
-        };
-
         let started = Instant::now();
         let deadline = started + SETTLE_LIMIT;
         let mut effect_observed = false;
-        let mut last_signature: Option<(String, String, u64)> = None;
+        let mut last_signature = None;
         let mut stable_since = started;
+        let mut form_candidate = form_id.is_some();
         let observe_expression = format!(
-            "window.__NEXA_BROWSER_RUNTIME__?.probeAction({})",
-            serde_json::to_string(&before.observation_options).map_err(|error| error.to_string())?
+            "window.__NEXA_BROWSER_RUNTIME__?.probeAction({}, {})",
+            serde_json::to_string(&before.observation_options).map_err(|error| error.to_string())?,
+            serde_json::to_string(&form_id).map_err(|error| error.to_string())?
         );
         loop {
             let _ = self.agent_lease_generation(session_id, tab_id, call_id)?;
@@ -4084,7 +4125,9 @@ impl BrowserState {
                 (tab.webview.clone(), tab.loading)
             };
             let now = Instant::now();
+            let mut matched = false;
             if loading {
+                form_candidate = false;
                 effect_observed = true;
                 last_signature = None;
                 stable_since = now;
@@ -4097,10 +4140,17 @@ impl BrowserState {
                         )
                     })
             {
+                // A form match only advances the next full observation. The
+                // same final screenshot and verify_requested_form_state decide
+                // the outcome, including when the requested state was a no-op.
+                form_candidate &=
+                    snapshot.url == before.url && snapshot.user_epoch == before.user_epoch;
+                matched = form_candidate && snapshot.form_matched;
                 let signature = (
                     snapshot.url.clone(),
                     snapshot.dom_fingerprint.clone(),
                     snapshot.user_epoch,
+                    matched,
                 );
                 if last_signature.as_ref() != Some(&signature) {
                     stable_since = Instant::now();
@@ -4114,20 +4164,23 @@ impl BrowserState {
                     &snapshot.dom_fingerprint,
                     snapshot.user_epoch,
                 );
-                if (effect_observed && stable_since.elapsed() >= quiet)
-                    || (!effect_observed && started.elapsed() >= unchanged)
-                {
-                    return Ok(effect_observed);
-                }
             } else {
                 // Loss of the page bridge during navigation is not stability.
                 last_signature = None;
+                form_candidate = false;
             }
+            let next_probe = settle::probe_delay(
+                mode.is_fast(),
+                matched,
+                effect_observed,
+                started.elapsed(),
+                last_signature.as_ref().map(|_| stable_since.elapsed()),
+            );
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            if next_probe.is_zero() || remaining.is_zero() {
                 return Ok(effect_observed);
             }
-            tokio::time::sleep(interval.min(remaining)).await;
+            tokio::time::sleep(next_probe.min(remaining)).await;
         }
     }
 
@@ -5396,6 +5449,7 @@ pub enum BrowserInputDelivery {
 
 pub struct BrowserActRequest<'a> {
     pub mode: nexa_core::app_settings::ComputerUseMode,
+    pub allow_short_feedback: bool,
     pub highlight_style: Option<&'a str>,
     pub guide_label: Option<&'a nexa_core::tools::computer_use_tool::GuideLabel>,
     pub coordinate_space: BrowserCoordinateSpace,

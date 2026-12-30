@@ -143,6 +143,10 @@ export function SubagentCard({
   const identity = subagentRouteIdentity(run);
   const effectiveModel = identity?.model || run.effectiveModel?.trim() || null;
   const providerId = identity?.provider || null;
+  const budget = run.effectiveModelBudgets;
+  const assignment = budget?.assignment;
+  const assignmentLabel = assignment && t(assignment === 'research' ? 'chat.workerResearch'
+    : assignment === 'review' ? 'chat.workerReview' : 'chat.workerGeneral');
   const lifecycleTools = isRunning && run.lifecycleTools
     ? Object.values(run.lifecycleTools).filter((tool): tool is string => Boolean(tool))
     : [];
@@ -212,6 +216,8 @@ export function SubagentCard({
           <div className={`mt-0.5 truncate text-text-primary ${compact ? 'text-[11px]' : 'text-xs'}`}>{run.task}</div>
           {(providerId || effectiveModel) && <div data-testid="subagent-route" className="mt-1 flex min-w-0 items-center gap-1.5 text-[10px] text-text-secondary">
             <BrainCircuit className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            {assignmentLabel && <span data-testid="worker-assignment" className="max-w-[44%] truncate text-accent">{assignmentLabel}</span>}
+            {budget?.runtime === 'acp' && budget.provider === providerId && <span className="shrink-0 font-medium">ACP</span>}
             <span className="truncate" title={[providerId, effectiveModel].filter(Boolean).join(' · ')}>{[providerId, effectiveModel].filter(Boolean).join(' · ')}</span>
           </div>}
           {isUnverified && <p className="mt-1 text-[11px] leading-relaxed text-text-muted">{t('chat.subagentUnverifiedHint')}</p>}

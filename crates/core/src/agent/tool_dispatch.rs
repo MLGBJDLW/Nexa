@@ -2156,6 +2156,14 @@ impl ToolDispatchRuntime<'_> {
                                 delegated
                                     && !self.config.execution_mode.is_plan() && !batch_action_reconciliation_pending
                                     && !workspace_isolation && !submission_review && !self.live_voice,exec_fut);
+                            #[cfg(all(windows, feature = "desktop-control"))]
+                            let exec_fut = crate::tools::nexa_desktop::LOOKUP_INPUT.scope(
+                                (execution_call.name == "nexa_desktop"
+                                    && (parsed_args["text"].is_string() || parsed_args["commands"].is_array()))
+                                    .then(|| crate::nexa_mode::ScreenGoal::parse(desktop_prompt))
+                                    .flatten().map(|goal|goal.scope()),
+                                exec_fut,
+                            );
                             let exec_fut = async {
                                 match bridge {
                                     Some(bridge) => live::BRIDGE.scope(bridge, exec_fut).await,
@@ -3012,12 +3020,23 @@ impl ToolDispatchRuntime<'_> {
             // already have the semantic tree in their tool result. Under
             // Auto, avoid an OCR/vision roundtrip when those controls suffice.
             // External agents retain their native protocol for subsequent calls.
+            let mode = self.tools.computer_use_mode();
             let short_ids = !self.live_voice
-                && self.tools.computer_use_mode().is_fast()
                 && tool_calls.len() == 1
                 && tc.name == crate::tools::unified_control::TOOL_NAME
                 && matches!(origin, DispatchOrigin::Model { child_budget: None })
                 && !workspace_isolation
+                && (mode.is_fast()
+                    || (self.config.request_kind == AgentRequestKind::MainAgentStep
+                        && completed.execution_name == "browser_session"
+                        && super::observed_controls::ObservedControls::browser_aliases_supported(
+                            tool_defs,
+                            self.context_window_resolution
+                                .and_then(|r| r.capacity_tokens)
+                                .or(self.config.context_window),
+                        )
+                        && !needs_screen_pixels
+                        && super::observed_controls::ObservedControls::permits_text(&tc)))
                 && super::observed_controls::ObservedControls::available(
                     &completed.execution_name,
                     tool_defs,
@@ -3041,7 +3060,7 @@ impl ToolDispatchRuntime<'_> {
                         &completed.execution_name,
                         &mut content,
                         receipt,
-                        short_ids,
+                        short_ids.then_some(mode),
                         auto_controls,
                     )
                 })

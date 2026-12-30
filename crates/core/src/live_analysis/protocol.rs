@@ -7,6 +7,7 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::Request};
 #[serde(rename_all = "camelCase")]
 pub enum NativeLiveProtocol {
     OpenAiRealtime,
+    OpenRouterRealtime,
     GrokVoice,
     StepRealtime,
     GeminiLive,
@@ -31,13 +32,11 @@ impl NativeLiveProtocol {
         if !has_api_key {
             return Default::default();
         }
-        let workspace = base_url
-            .and_then(crate::provider_catalog::alibaba_workspace_region)
-            .is_some();
+        let workspace = is_qwen_workspace(base_url);
         Self::for_connection(provider, base_url)
             .into_iter()
             .map(|protocol| {
-                let models = protocol
+                let mut models: Vec<_> = protocol
                     .route()
                     .models
                     .iter()
@@ -48,6 +47,11 @@ impl NativeLiveProtocol {
                     })
                     .map(|m| m.id.as_str())
                     .collect();
+                // Paired clients use the first advertised model for a new call.
+                let preferred = protocol.default_model_for_connection(base_url);
+                if models.first().copied() != Some(preferred) {
+                    models.sort_by_key(|&id| id != preferred);
+                }
                 (protocol, models)
             })
             .collect()
@@ -77,6 +81,9 @@ impl NativeLiveProtocol {
     pub fn for_connection(provider: crate::llm::ProviderType, base_url: Option<&str>) -> Vec<Self> {
         use crate::llm::provider_boundary::*;
         let mut result = Vec::new();
+        if is_openrouter_public_endpoint(provider, base_url) {
+            result.push(Self::OpenRouterRealtime);
+        }
         if is_openai_public_endpoint(provider, base_url) {
             result.push(Self::OpenAiRealtime);
         }
@@ -99,10 +106,7 @@ impl NativeLiveProtocol {
         ) && base_url.is_some_and(|url| !url.trim().is_empty());
         if (qwen_account || compatible_account) && qwen_connection_socket(base_url).is_some() {
             result.push(Self::QwenRealtime);
-            if base_url
-                .and_then(crate::provider_catalog::alibaba_workspace_region)
-                .is_some()
-            {
+            if is_qwen_workspace(base_url) {
                 result.push(Self::QwenAudioLive);
             }
         }
@@ -116,6 +120,19 @@ impl NativeLiveProtocol {
         base_url: Option<&str>,
         requested: Option<&str>,
     ) -> Result<Option<String>, String> {
+        if self == Self::OpenRouterRealtime {
+            if requested.is_some_and(|v| !v.trim().is_empty())
+                || !crate::llm::provider_boundary::is_openrouter_public_endpoint(
+                    crate::llm::ProviderType::OpenRouter,
+                    base_url,
+                )
+            {
+                return Err(
+                    "Choose the official OpenRouter connection without an endpoint override".into(),
+                );
+            }
+            return Ok(Some("https://openrouter.ai/api/v1".into()));
+        }
         if matches!(self, Self::GrokVoice | Self::StepRealtime) {
             let valid = match self {
                 Self::GrokVoice => crate::llm::provider_boundary::is_xai_public_endpoint(
@@ -152,6 +169,7 @@ impl NativeLiveProtocol {
     pub fn mode(self) -> LiveMode {
         match self {
             Self::OpenAiRealtime => LiveMode::OpenAiRealtime,
+            Self::OpenRouterRealtime => LiveMode::OpenRouterRealtime,
             Self::GrokVoice => LiveMode::GrokVoice,
             Self::StepRealtime => LiveMode::StepRealtime,
             Self::GeminiLive => LiveMode::GeminiLive,
@@ -161,17 +179,36 @@ impl NativeLiveProtocol {
     }
     pub fn sample_rate(self) -> u32 {
         match self {
-            Self::OpenAiRealtime | Self::GrokVoice | Self::StepRealtime => 24_000,
+            Self::OpenAiRealtime
+            | Self::OpenRouterRealtime
+            | Self::GrokVoice
+            | Self::StepRealtime => 24_000,
             Self::GeminiLive | Self::QwenRealtime | Self::QwenAudioLive => 16_000,
         }
     }
     pub fn default_model(self) -> &'static str {
         self.route().default_model.as_str()
     }
+
+    /// Use the saved HTTPS connection, never a caller-supplied WebSocket override.
+    pub fn default_model_for_connection(self, base_url: Option<&str>) -> &'static str {
+        self.route()
+            .workspace_default_model
+            .as_deref()
+            .filter(|_| is_qwen_workspace(base_url))
+            .unwrap_or_else(|| self.default_model())
+    }
 }
 
 impl NativeLiveConfig {
     pub(super) fn request(&self) -> Result<Request<()>, String> {
+        self.request_with_transcription(false)
+    }
+
+    pub(super) fn request_with_transcription(
+        &self,
+        transcribe: bool,
+    ) -> Result<Request<()>, String> {
         if self.api_key.trim().is_empty() || self.model.trim().is_empty() || self.model.len() > 160
         {
             return Err("Select a live model and a connection with an API key".into());
@@ -183,6 +220,14 @@ impl NativeLiveConfig {
             return Err("The translation model requires its own provider connection".into());
         }
         let mut url = match self.protocol {
+            NativeLiveProtocol::OpenRouterRealtime => {
+                self.protocol
+                    .connection_endpoint(self.base_url.as_deref(), None)?;
+                if self.model != self.model.trim() || self.protocol.profile(&self.model).is_none() {
+                    return Err("Choose a supported OpenRouter realtime model".into());
+                }
+                url::Url::parse("wss://openrouter.ai/api/alpha/realtime").unwrap()
+            }
             NativeLiveProtocol::GrokVoice | NativeLiveProtocol::StepRealtime => {
                 if self.protocol.profile(&self.model).is_none() || self.model.trim() != self.model {
                     return Err("Choose a supported realtime voice model".into());
@@ -265,6 +310,7 @@ impl NativeLiveConfig {
             NativeLiveProtocol::OpenAiRealtime
                 if self.protocol.supports_session_delegation(&self.model) => {}
             NativeLiveProtocol::OpenAiRealtime
+            | NativeLiveProtocol::OpenRouterRealtime
             | NativeLiveProtocol::GrokVoice
             | NativeLiveProtocol::StepRealtime
             | NativeLiveProtocol::QwenRealtime => {
@@ -276,6 +322,15 @@ impl NativeLiveConfig {
                 url.query_pairs_mut()
                     .append_pair("key", self.api_key.trim());
             }
+        }
+        if transcribe
+            && self.protocol == NativeLiveProtocol::OpenRouterRealtime
+            && super::openrouter::correlated(&self.model)
+        {
+            // The same model can also route to Azure Voice Live, which
+            // rejects the transcriber required to correlate caller turns.
+            url.query_pairs_mut()
+                .append_pair("provider", r#"{"only":["openai"]}"#);
         }
         let mut request = url
             .as_str()
@@ -305,6 +360,9 @@ impl NativeLiveConfig {
         let transcriber = profile.and_then(|p| p.transcriber.as_deref());
         let default_voice = self.protocol.default_voice(&self.model);
         let mut setup = match self.protocol {
+            NativeLiveProtocol::OpenRouterRealtime => {
+                super::openrouter::setup(self, instructions, voice)
+            }
             NativeLiveProtocol::StepRealtime => json!({
                 "type":"session.update","event_id":uuid::Uuid::new_v4(),
                 "session":{"instructions":instructions,"modalities":["text","audio"],
@@ -382,7 +440,10 @@ impl NativeLiveConfig {
                 "inputAudioTranscription":{}, "outputAudioTranscription":{}
             }}),
         };
-        if chat_tools {
+        if chat_tools
+            && (self.protocol != NativeLiveProtocol::OpenRouterRealtime
+                || self.protocol.supports_function_tools(&self.model))
+        {
             let key = if self.protocol == NativeLiveProtocol::GeminiLive {
                 "setup"
             } else {
@@ -422,18 +483,24 @@ impl NativeLiveConfig {
 /// credential to a host inferred from a model's name or an arbitrary URL.
 const QWEN_REALTIME_PATH: &str = "/api-ws/v1/realtime";
 
+fn is_qwen_workspace(base_url: Option<&str>) -> bool {
+    matches!(
+        base_url.and_then(crate::provider_catalog::alibaba_workspace_region),
+        Some("cn-beijing" | "ap-southeast-1")
+    )
+}
+
 fn qwen_connection_socket(base_url: Option<&str>) -> Option<url::Url> {
     let base = base_url
         .map(str::trim)
         .filter(|base| !base.is_empty())
         .unwrap_or("https://dashscope.aliyuncs.com/compatible-mode/v1");
     let mut url = url::Url::parse(base).ok()?;
-    let workspace = crate::provider_catalog::alibaba_workspace_region(base);
     let regional = matches!(
         url.host_str(),
         Some("dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com")
     );
-    if !(regional || matches!(workspace, Some("cn-beijing" | "ap-southeast-1")))
+    if !(regional || is_qwen_workspace(Some(base)))
         || url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
@@ -516,6 +583,7 @@ pub(super) fn audio(protocol: NativeLiveProtocol, data: &[u8]) -> Value {
             json!({"type":"session.input_audio.append","audio":data})
         }
         NativeLiveProtocol::OpenAiRealtime
+        | NativeLiveProtocol::OpenRouterRealtime
         | NativeLiveProtocol::GrokVoice
         | NativeLiveProtocol::StepRealtime
         | NativeLiveProtocol::QwenRealtime => {
@@ -535,7 +603,7 @@ pub(super) fn frame(protocol: NativeLiveProtocol, frame: &Frame, item_id: &str) 
         NativeLiveProtocol::QwenRealtime => {
             json!({"type":"input_image_buffer.append","image":frame.data})
         }
-        NativeLiveProtocol::OpenAiRealtime => {
+        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::OpenRouterRealtime => {
             // Keep the frame id beside the pixels in one deletable item.
             // A small image label can be unreadable after provider resizing.
             // Never include a title, OCR, caller text or an id for ordinary Live.
@@ -556,6 +624,7 @@ pub(super) fn frame(protocol: NativeLiveProtocol, frame: &Frame, item_id: &str) 
 pub(super) fn text(protocol: NativeLiveProtocol, text: &str) -> Value {
     match protocol {
         NativeLiveProtocol::OpenAiRealtime
+        | NativeLiveProtocol::OpenRouterRealtime
         | NativeLiveProtocol::GrokVoice
         | NativeLiveProtocol::StepRealtime
         | NativeLiveProtocol::QwenRealtime
@@ -575,6 +644,7 @@ pub(super) fn respond(protocol: NativeLiveProtocol, meeting: bool) -> Option<Val
     Some(match protocol {
         NativeLiveProtocol::QwenAudioLive => return None,
         NativeLiveProtocol::QwenRealtime
+        | NativeLiveProtocol::OpenRouterRealtime
         | NativeLiveProtocol::GrokVoice
         | NativeLiveProtocol::StepRealtime => {
             json!({"type":"response.create"})
@@ -634,6 +704,8 @@ pub(super) enum NativeEvent {
 #[derive(Default)]
 pub(super) struct Decoder {
     receive_audio: bool,
+    router_google: bool,
+    router_transcript: u64,
     recent_audio_events: std::collections::VecDeque<String>,
     completed_responses: std::collections::VecDeque<String>,
     qwen_audio_end_ms: Option<f64>,
@@ -646,11 +718,48 @@ pub(super) struct Decoder {
     pending_calls: std::collections::BTreeMap<String, NativeEvent>,
 }
 impl Decoder {
+    pub(super) fn configure_router(&mut self, config: &NativeLiveConfig) {
+        self.router_google = config.router_google();
+    }
+
+    fn input_id(&self, protocol: NativeLiveProtocol, item: &str) -> String {
+        if self.router_google
+            && protocol == NativeLiveProtocol::OpenRouterRealtime
+            && item.is_empty()
+        {
+            // Gemini's relay sends null item_id. Keep separate final
+            // utterances without treating this ID as an ASR commit proof.
+            format!("input:router:{}", self.router_transcript)
+        } else {
+            format!("input:{item}")
+        }
+    }
+
     pub(super) fn new(receive_audio: bool) -> Self {
         Self {
             receive_audio,
             ..Self::default()
         }
+    }
+
+    /// A VAD notification is advisory on a tool-bearing connection. In
+    /// particular, do not poison a pending response, mute its later audio,
+    /// or discard buffered calls because of an untranscribed sound. An
+    /// explicit server cancellation still goes through the normal decoder.
+    pub(super) fn parse_control(
+        &mut self,
+        protocol: NativeLiveProtocol,
+        value: &Value,
+    ) -> Vec<NativeEvent> {
+        if value["type"] == "input_audio_buffer.speech_started" {
+            return Vec::new();
+        }
+        self.parse(protocol, value)
+    }
+
+    pub(super) fn revoke_response(&mut self) {
+        self.interrupted = true;
+        self.pending_calls.clear();
     }
 
     fn buffer_call(&mut self, value: &Value) -> Result<(), &'static str> {
@@ -715,6 +824,7 @@ impl Decoder {
                 )
             }
             NativeLiveProtocol::OpenAiRealtime
+            | NativeLiveProtocol::OpenRouterRealtime
             | NativeLiveProtocol::GrokVoice
             | NativeLiveProtocol::StepRealtime
             | NativeLiveProtocol::QwenRealtime => {
@@ -738,6 +848,11 @@ impl Decoder {
                         {
                             if let Err(error) = self.buffer_call(value) {
                                 events.push(NativeEvent::Error(error.into()));
+                            } else if self.router_google {
+                                // Both Google relays issue independent calls.
+                                // Their results resume automatically.
+                                events
+                                    .extend(std::mem::take(&mut self.pending_calls).into_values());
                             }
                         }
                     }
@@ -758,7 +873,13 @@ impl Decoder {
                     "response.audio.delta" | "response.output_audio.delta"
                         if self.receive_audio && !self.interrupted =>
                     {
-                        let item_id = field("item_id");
+                        let item_id = if self.router_google && field("item_id").is_empty() {
+                            response_id
+                                .or(self.active_response.as_deref())
+                                .unwrap_or("router-video")
+                        } else {
+                            field("item_id")
+                        };
                         let data = field("delta");
                         if !item_id.is_empty() && !data.is_empty() {
                             events.push(NativeEvent::OutputAudio {
@@ -808,7 +929,10 @@ impl Decoder {
                         complete: true,
                     }),
                     "conversation.item.input_audio_transcription.updated"
-                        if protocol == NativeLiveProtocol::GrokVoice =>
+                        if matches!(
+                            protocol,
+                            NativeLiveProtocol::GrokVoice | NativeLiveProtocol::OpenRouterRealtime
+                        ) =>
                     {
                         // Grok sends the entire revised hypothesis, including
                         // corrections. Appending it duplicates every prefix.
@@ -829,7 +953,7 @@ impl Decoder {
                     "conversation.item.input_audio_transcription.delta" => {
                         let qwen = protocol == NativeLiveProtocol::QwenRealtime;
                         events.push(NativeEvent::Entry {
-                            id: format!("input:{}", field("item_id")),
+                            id: self.input_id(protocol, field("item_id")),
                             role: "user",
                             text: if qwen {
                                 format!("{}{}", field("text"), field("stash"))
@@ -842,12 +966,13 @@ impl Decoder {
                     }
                     "conversation.item.input_audio_transcription.completed" => {
                         events.push(NativeEvent::Entry {
-                            id: format!("input:{}", field("item_id")),
+                            id: self.input_id(protocol, field("item_id")),
                             role: "user",
                             text: field("transcript").into(),
                             append: false,
                             complete: true,
-                        })
+                        });
+                        self.router_transcript = self.router_transcript.wrapping_add(1);
                     }
                     "input_audio_buffer.committed" => events.push(NativeEvent::AudioCommitted),
                     "response.cancelled" if protocol == NativeLiveProtocol::StepRealtime => {
@@ -893,7 +1018,7 @@ impl Decoder {
                             self.completed_responses.push_back(id.to_owned());
                         }
                         self.active_response = None;
-                        if status == Some("completed") && !self.interrupted {
+                        if status == Some("completed") && !self.interrupted && !self.router_google {
                             if let Some(items) =
                                 value.pointer("/response/output").and_then(Value::as_array)
                             {
@@ -936,6 +1061,9 @@ impl Decoder {
                             events.push(NativeEvent::TurnComplete);
                         }
                     }
+                    "error"
+                        if protocol == NativeLiveProtocol::OpenRouterRealtime
+                            && value["error"]["code"] == "session_option_ignored" => {}
                     "error" => events.push(NativeEvent::Error(
                         value
                             .pointer("/error/message")

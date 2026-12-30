@@ -1,6 +1,6 @@
 {
   "identifier": "desktop-control-status",
   "description": "Local computer-use status and stop controls",
-  "webviews": ["desktop-control-status", "fast-pointer-reply"],
+  "webviews": ["desktop-control-status", "fast-pointer-reply", "fast-drawing"],
   "permissions": ["core:default"]
 }

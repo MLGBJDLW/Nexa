@@ -1,0 +1,158 @@
+{
+  "chromium": "145.0.7632.6",
+  "clock": "virtual ms",
+  "rows": [
+    {
+      "operation": "click",
+      "delay": 0,
+      "baseline": true,
+      "adaptive": true,
+      "addedWait": 0
+    },
+    {
+      "operation": "click",
+      "delay": 60,
+      "baseline": true,
+      "adaptive": true,
+      "addedWait": 0
+    },
+    {
+      "operation": "click",
+      "delay": 120,
+      "baseline": false,
+      "adaptive": true,
+      "addedWait": 180
+    },
+    {
+      "operation": "click",
+      "delay": 200,
+      "baseline": false,
+      "adaptive": true,
+      "addedWait": 180
+    },
+    {
+      "operation": "click",
+      "delay": 300,
+      "baseline": false,
+      "adaptive": true,
+      "addedWait": 240
+    },
+    {
+      "operation": "click",
+      "delay": 420,
+      "baseline": false,
+      "adaptive": false,
+      "addedWait": 240
+    },
+    {
+      "operation": "click",
+      "delay": 600,
+      "baseline": false,
+      "adaptive": false,
+      "addedWait": 240
+    },
+    {
+      "operation": "click",
+      "delay": 800,
+      "baseline": false,
+      "adaptive": false,
+      "addedWait": 240
+    },
+    {
+      "operation": "click",
+      "delay": null,
+      "baseline": false,
+      "adaptive": false,
+      "addedWait": 240
+    },
+    {
+      "operation": "search",
+      "delay": 0,
+      "baseline": true,
+      "adaptive": true,
+      "addedWait": 0
+    },
+    {
+      "operation": "search",
+      "delay": 60,
+      "baseline": true,
+      "adaptive": true,
+      "addedWait": 0
+    },
+    {
+      "operation": "search",
+      "delay": 120,
+      "baseline": true,
+      "adaptive": true,
+      "addedWait": 0
+    },
+    {
+      "operation": "search",
+      "delay": 200,
+      "baseline": true,
+      "adaptive": true,
+      "addedWait": 0
+    },
+    {
+      "operation": "search",
+      "delay": 300,
+      "baseline": false,
+      "adaptive": true,
+      "addedWait": 180
+    },
+    {
+      "operation": "search",
+      "delay": 420,
+      "baseline": false,
+      "adaptive": true,
+      "addedWait": 180
+    },
+    {
+      "operation": "search",
+      "delay": 600,
+      "baseline": false,
+      "adaptive": true,
+      "addedWait": 360
+    },
+    {
+      "operation": "search",
+      "delay": 800,
+      "baseline": false,
+      "adaptive": false,
+      "addedWait": 360
+    },
+    {
+      "operation": "search",
+      "delay": null,
+      "baseline": false,
+      "adaptive": false,
+      "addedWait": 360
+    }
+  ],
+  "loading": [
+    {
+      "identity": "same",
+      "baseline": "loading",
+      "elapsed": 800,
+      "ready": true,
+      "submissions": 1
+    },
+    {
+      "identity": "unknown",
+      "baseline": "loading",
+      "elapsed": 240,
+      "ready": false,
+      "submissions": 1
+    },
+    {
+      "identity": "replacement",
+      "baseline": "loading",
+      "elapsed": 240,
+      "ready": false,
+      "submissions": 1
+    }
+  ],
+  "baselineReady": 6,
+  "adaptiveReady": 12,
+  "deliveries": 18
+}

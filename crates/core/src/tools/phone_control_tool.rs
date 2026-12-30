@@ -9,8 +9,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+mod launcher;
 mod sequence;
 pub(crate) mod steps;
+pub use launcher::{launcher_key, requested_app};
 pub use sequence::FormIntent;
 
 #[async_trait]
@@ -491,6 +493,17 @@ pub fn validate_phone_gesture(args: &Value) -> Result<(), CoreError> {
     let point = args.get("x").is_some() || args.get("y").is_some();
     let node = args.get("nodeId").is_some();
     let count = args.get("tapCount");
+    if args.get("query").is_some_and(|value| {
+        action != "list_apps"
+            || value.as_str().is_none_or(|query| {
+                query.chars().count() > 160 || query.chars().any(char::is_control)
+            })
+    }) {
+        return Err(CoreError::InvalidInput(
+            "Use a single app name or package fragment of up to 160 characters with list_apps."
+                .into(),
+        ));
+    }
     if args.get("offset").is_some_and(|offset| {
         action != "list_apps" || offset.as_u64().is_none_or(|n| n > i32::MAX as u64)
     }) {
@@ -719,7 +732,8 @@ impl Tool for PhoneControlTool {
             "action":{"type":"string","enum":PHONE_ACTIONS},
             "deviceId":{"type":"string","description":"Exact ID from list_devices, including local for this phone."},
             "observationId":{"type":"string"},"nodeId":{"type":"integer"},"packageName":{"type":"string"},"text":{"type":"string"},
-            "query":{"type":"string"},
+            "query":{"type":"string","maxLength":160,"description":"For list_apps only. Use the app name or package fragment, without any follow-up instructions."},
+            "offset":{"type":"integer","minimum":0,"maximum":i32::MAX,"description":"Only for list_apps. Copy nextOffset with the same query, when the host returns it."},
             "tapCount":{"type":"integer","enum":[1,2],"description":"For a screenshot tap only. Use 2 for one deliberate double tap, never for send."},
             "x":{"type":"number","minimum":0,"description":"X in screenshot pixels."},
             "y":{"type":"number","minimum":0,"description":"Y in screenshot pixels."}
@@ -727,8 +741,6 @@ impl Tool for PhoneControlTool {
         if self.0.local_only() {
             sequence::extend_schema(&mut schema["properties"]);
             schema["properties"]["deviceId"]["enum"] = json!(["local"]);
-            schema["properties"]["offset"] = json!({"type":"integer","minimum":0,
-                "maximum":i32::MAX,"description":"Only for list_apps. Copy nextOffset with the same query."});
         }
         schema
     }

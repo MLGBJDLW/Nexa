@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { agentSteer, deleteConversation, listAgentConfigs, onAgentConfigsChanged } from '../../lib/api';
 import { useAgentStream } from '../../lib/useAgentStream';
+import { useStreamSelector } from '../../lib/useStreamSelector';
 import { useApprovalQueue } from '../../lib/useApprovalQueue';
 import { modelSelectionForConfig } from '../../lib/conversationModelSelection';
 import { streamStore } from '../../lib/streamStore';
@@ -17,8 +18,9 @@ type WorkflowRun = {
   timer?:ReturnType<typeof setTimeout>;
   unsubscribe?:()=>void;
   pendingChecks?:number;
+  trackProgress?:boolean;
   controller:AbortController;
-  command:(action:WorkflowCommand|'poll')=>Promise<WorkflowReply>;
+  command:(action:WorkflowCommand|'poll'|'progress')=>Promise<WorkflowReply>;
   send:(ticket:string,signal:AbortSignal)=>Promise<unknown>;
 };
 
@@ -86,11 +88,21 @@ function useControlWorkflow(epoch:string, stop:(workspace:string)=>void, fail:(e
     }
     if(action==='poll'&&!first&&streamStore.selectStream(run.workspace,s=>s)?.isStreaming){
       schedule();
+      // The ticket budget is independent of checklist progress. Refresh
+      // only the counters while the current run still owns the stream.
+      if (run.trackProgress) {
+        const status=await run.command('progress').catch(()=>undefined);
+        if (live() && status?.id===run.id && status.state==='running') {
+          setWorkflow(previous=>previous?.id===run.id && previous.matchedSteps!==status.matchedSteps
+            ? {...previous,matchedSteps:status.matchedSteps,totalSteps:status.totalSteps} : previous);
+        }
+      }
       return;
     }
     try{
       const {ticket,...status}=first??await run.command(action);
       if(!live()||status.id!==run.id)return;
+      run.trackProgress=typeof status.totalSteps==='number';
       setWorkflow(status);
       if(['cancelled','blocked','expired','done'].includes(status.state)){retire(run);return;}
       run.paused=status.state==='paused';
@@ -271,7 +283,7 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
         command:rebind?{...scope,id:rebind.id,action:'rebind',approved:true,message:rebind.key}
           :{...scope,action:'approve',approved:true,message},
       });
-      const command=(action:WorkflowCommand|'poll')=>invoke<WorkflowReply>('fast_control_workflow_cmd',{
+      const command=(action:WorkflowCommand|'poll'|'progress')=>invoke<WorkflowReply>('fast_control_workflow_cmd',{
         command:{...scope,id:grant.id,action,approved:action==='resume'||action==='retry'},
       });
       if(!grant.ticket||!mounted.current||currentEpoch.current!==epoch||launch.signal.aborted||
@@ -300,15 +312,14 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
     }
     return !launch.signal.aborted;
   };
-  // A completion can arrive as one terminal packet. The stream projection
-  // moves that answer into the final round and clears its provisional text.
-  const finalRound=stream.streamRounds[stream.streamRounds.length-1];
-  // With an empty terminal message the last round can still contain the
-  // preamble of the previous tool. Only use a dedicated answer round.
-  const answer=!stream.isStreaming && !stream.error
-    ? visibleControlReply(stream.streamText || (finalRound && !finalRound.toolCalls.length ? finalRound.reply : ''))
+  // The transcript persists provisional text even on a background pause or
+  // cancellation. Only a completed reply belongs in the pointer caption.
+  const completed=useStreamSelector(activeId??'', state=>state?.controlReply);
+  const interrupted=!!stream.taskRun && ['paused','awaiting_user_input','waiting_approval','cancelling','cancelled','failed','timed_out'].includes(stream.taskRun.status);
+  const answer=!stream.isStreaming && !stream.error && !interrupted && completed
+    ? visibleControlReply(completed)
     : '';
-  const preview=stream.isStreaming && stream.fastAnswerOnly && !stream.toolCalls.length && !approval
+  const preview=stream.isStreaming && !interrupted && stream.fastAnswerOnly && !stream.toolCalls.length && !approval
     ? firstControlSentence(stream.streamText) : undefined;
   return {preview,agentConfig,loading,activeId,canRecall,recall,ensure,submit,approval,epoch,voice,isStreaming:stream.isStreaming,
     toolCalls:stream.toolCalls,error:error||stream.error,streamText:answer,

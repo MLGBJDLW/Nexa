@@ -1209,7 +1209,7 @@ test('authenticated trusted input does not masquerade as user takeover state', a
     kind: 'pointer' as const,
     x: targetBounds.x + targetBounds.width / 2,
     y: targetBounds.y + targetBounds.height / 2,
-    button: 'left',
+    button: 'left' as const,
   };
 
   expect(await page.evaluate((expected) => (
@@ -1316,6 +1316,87 @@ test('trusted text and key guards require the exact dispatched event signature',
   expect((await observe(page)).userEpoch).toBe(beforeKey.userEpoch + 1);
 });
 
+test('only explicit boolean aria-pressed on a button is evidence of a toggle', async ({ page }) => {
+  await page.setContent(`<button id="notes" aria-pressed="false"
+      onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed')==='true'?'false':'true')">Notes</button>
+    <button aria-pressed="mixed">Mixed</button><button>Absent</button>
+    <button aria-pressed="1">Invalid</button>
+    <div role="button" aria-pressed="true">Pinned</div>
+    <div role="switch" aria-checked="true" aria-pressed="true">Switch</div>
+    <button role="checkbox" aria-checked="false" aria-pressed="true">Checkbox</button>`);
+  await page.addScriptTag({ content: runtimeSource });
+  const before = await observe(page);
+  const target = before.elements.find(el => el.name === 'Notes')!;
+  expect(target).toMatchObject({ role:'button', pressed:false });
+  expect(before.elements.find(el => el.name === 'Pinned')).toMatchObject({ pressed:true });
+  for (const label of ['Mixed','Absent','Invalid','Switch','Checkbox']) {
+    const element = before.elements.find(el => el.name === label);
+    expect(element).toBeDefined();
+    expect(element).not.toHaveProperty('pressed');
+  }
+  await page.locator('#notes').click();
+  const after = await observe(page);
+  expect(after.elements.find(el => el.name === 'Notes')).toMatchObject({ role:'button', pressed:true });
+  expect(after.interactionFingerprint).not.toBe(before.interactionFingerprint);
+  await page.locator('#notes').click();
+  expect((await observe(page)).elements.find(el => el.name === 'Notes')?.pressed).toBe(false);
+});
+
+test('aria-pressed requires an unobstructed centre through shadow roots and frames', async ({page}) => {
+  await page.setContent(`<button aria-pressed="true" style="width:160px;height:60px"><span>Direct</span></button>
+    <div id="host"></div>
+    <iframe style="position:absolute;top:180px;left:20px;border:5px solid;transform:scale(1.25);transform-origin:0 0"></iframe>`);
+  await page.evaluate(() => {
+    document.querySelector('#host')!.attachShadow({mode:'open'}).innerHTML =
+      '<button aria-pressed="false" style="width:160px;height:60px"><span>Shadow</span></button>';
+    document.querySelector('iframe')!.contentDocument!.body.innerHTML =
+      '<button aria-pressed="true" style="width:160px;height:60px"><span>Framed</span></button>';
+  });
+  await page.addScriptTag({content:runtimeSource});
+  const before = await observe(page);
+  const names = ['Direct', 'Shadow', 'Framed'];
+  const targets = names.map(name => before.elements.find(e => e.name === name)!);
+  expect(targets.map(e => e.pressed)).toEqual([true, false, true]);
+  await page.evaluate(boxes => {
+    for (const {x,y,width,height} of boxes) {
+      const cover = document.createElement('div');
+      cover.className = 'cover';
+      cover.style.cssText = `position:fixed;z-index:9999;left:${x+width/2-12}px;top:${y+height/2-12}px;width:24px;height:24px;background:black`;
+      document.body.append(cover);
+    }
+  }, targets.map(el => el.bounds));
+  const blocked = await observe(page);
+  for (const name of names) {
+    const element = blocked.elements.find(e => e.name === name);
+    expect(element).toBeDefined();
+    expect(element).not.toHaveProperty('pressed');
+  }
+  await page.evaluate(() => {
+    document.querySelectorAll('.cover').forEach(el => el.remove());
+    const frame = document.querySelector('iframe')!;
+    frame.style.transform = 'rotate(4deg)';
+    const host = document.querySelector<HTMLElement>('#host')!;
+    host.style.position = 'relative';
+    const blocker = document.createElement('div');
+    blocker.style.cssText = 'position:absolute;inset:0;z-index:1';
+    host.shadowRoot!.append(blocker);
+  });
+  const unclear = await observe(page);
+  expect(unclear.elements.find(e => e.name === 'Direct')?.pressed).toBe(true);
+  expect(unclear.elements.find(e => e.name === 'Shadow')).not.toHaveProperty('pressed');
+  expect(unclear.elements.find(e => e.name === 'Framed')).not.toHaveProperty('pressed');
+  await page.evaluate(() => {
+    const frame = document.querySelector('iframe')!;
+    frame.style.transform = 'scale(1.25)';
+    frame.style.opacity = '0';
+    document.querySelector('#host')!.shadowRoot!.querySelector('div')!.remove();
+  });
+  expect((await observe(page)).elements.find(e => e.name === 'Framed')).not.toHaveProperty('pressed');
+  await page.locator('iframe').evaluate(frame => { frame.style.opacity = '1'; });
+  const restored = await observe(page);
+  expect(names.map(name => restored.elements.find(e => e.name === name)?.pressed)).toEqual([true, false, true]);
+});
+
 test('form observations expose labels, checkbox state and bounded select choices', async ({ page }) => {
   await page.setContent(`<label for="choice">Remember choice</label><input id="choice" type="checkbox" checked>
     <div role="switch" aria-label="Notifications" aria-checked="mixed" aria-disabled="true">Toggle</div>
@@ -1342,7 +1423,7 @@ test('set_checked changes once and repeated desired state does not click again',
       { ...actionInput(fresh, 'set_checked', fresh.elements[0].ref), checked });
     expect(prepared.stateMatched).toBe(true);
   }
-  expect(await page.evaluate(() => (window as Window & { clicks: number }).clicks)).toBe(2);
+  expect(await page.evaluate(() => (window as unknown as { clicks: number }).clicks)).toBe(2);
 });
 
 test('set_checked rejects disabled controls, radio clearing and stale checked state', async ({ page }) => {
@@ -1357,6 +1438,94 @@ test('set_checked rejects disabled controls, radio clearing and stale checked st
   await page.locator('[aria-label="Changed"]').evaluate(el => { (el as HTMLInputElement).checked = true; });
   await expect(page.evaluate(input => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.act(input),
     { ...actionInput(old, 'set_checked', old.elements.find(el => el.name === 'Changed')!.ref), checked: false })).rejects.toThrow('stale observation');
+});
+
+test('Standard form probes follow only the original control and operation', async ({ page }) => {
+  await page.setContent('<select aria-label="Choice" multiple><option value="a">A</option><option value="b">B</option><option value="c">C</option></select>');
+  await page.addScriptTag({ content: runtimeSource });
+  const snapshot = await observe(page);
+  const input = { ...actionInput(snapshot, 'select', snapshot.elements[0].ref), shortGlide: true,
+    values: ['b', 'a'], presentationId: 'selection', showCursor: true };
+  const checks = await page.evaluate(input => {
+    const runtime = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    const probe = (id = input.presentationId) => runtime.probeAction({}, id).formMatched;
+    runtime.previewAction(input);
+    const before = probe();
+    runtime.act(input);
+    const after = probe();
+    const unrelated = probe('other');
+    const field = document.querySelector('select')!;
+    field.options[2].selected = true;
+    const extra = probe();
+    field.options[2].selected = false;
+    const restored = probe();
+    field.replaceWith(field.cloneNode(true));
+    const replaced = probe();
+    runtime.invalidateForUserTakeover();
+    return { before, after, unrelated, extra, restored, replaced, takeover: probe() };
+  }, input);
+  expect(checks).toEqual({ before: false, after: true, unrelated: false, extra: false,
+    restored: true, replaced: false, takeover: false });
+});
+
+test('Standard WebView paired observation to trusted checkbox click', async ({ context }, info) => {
+  test.setTimeout(90_000);
+  await context.setOffline(true);
+  // Each page starts with its own cursor and the same form. Alternate the
+  // leading variant so both traverse exactly the same sequence of distances.
+  const baseline = await context.newPage();
+  const candidate = await context.newPage();
+  for (const page of [baseline, candidate]) {
+    await page.setContent('<style>input{margin-left:300px;width:40px;height:40px}</style>'
+      + '<input type="checkbox" aria-label="Left"><input type="checkbox" aria-label="Right">'
+      + '<script>window.changes=[];document.onchange=e=>window.changes.push([e.target.ariaLabel,e.isTrusted])</script>');
+    await page.addScriptTag({ content: runtimeSource });
+    await page.addScriptTag({ content: takeoverSource });
+  }
+  const runs = process.env.NEXA_BROWSER_BENCHMARK === '1' ? 30 : 4;
+  const timings: number[][] = [[], []];
+  for (let i = 0; i < runs; ++i) {
+    for (const variant of i % 2 ? [1, 0] : [0, 1]) {
+      const page = variant ? candidate : baseline;
+      const index = i % 2;
+      const id = 'sample-' + i;
+      const start = performance.now();
+      const snapshot = await observe(page);
+      const field = snapshot.elements[index];
+      const input = { ...actionInput(snapshot, 'set_checked', field.ref), presentationId: id,
+        showCursor: true, shortGlide: Boolean(variant), checked: !field.checked };
+      const preview = await page.evaluate(input => (window as any).__NEXA_BROWSER_RUNTIME__.previewAction(input), input);
+      expect(preview.durationMs).toBeGreaterThan(0);
+      if (variant) expect(preview.durationMs).toBeLessThanOrEqual(145);
+      await page.waitForFunction(id => (window as any).__NEXA_BROWSER_RUNTIME__.presentationStatus(id).status === 'arrived', id);
+      const { bounds, targetRef, targetContext } = await page.evaluate(input =>
+        (window as any).__NEXA_BROWSER_RUNTIME__.prepareNativePointer(input), input);
+      const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+      const armed = await page.evaluate(({ id, x, y, targetRef, targetContext }) =>
+        (window as any).__NEXA_TRUSTED_INPUT_GUARD__.arm('playwright-takeover-token', id,
+          { pointerDown: 1, keyDown: 0, input: 1 }, { kind: 'pointer', x, y, button: 'left', targetRef, targetContext }),
+      { id, x, y, targetRef, targetContext });
+      expect(armed).toBe(true);
+      await page.mouse.click(x, y);
+      timings[variant].push(Math.round(performance.now() - start));
+      const result = await page.evaluate(id => {
+        const runtime = (window as any).__NEXA_BROWSER_RUNTIME__;
+        const disarmed = (window as any).__NEXA_TRUSTED_INPUT_GUARD__.disarm('playwright-takeover-token', id);
+        const match = runtime.probeAction({}, id).formMatched;
+        const fresh = runtime.observe();
+        const finished = runtime.finishPresentation(id);
+        return { disarmed, match, fresh, finished, after: runtime.probeAction({}, id).formMatched,
+          changes: (window as any).changes.splice(0) };
+      }, id);
+      expect(result).toMatchObject({ disarmed: true, match: Boolean(variant), finished: true, after: false,
+        changes: [[field.name, true]] });
+      expect(result.fresh.userEpoch).toBe(snapshot.userEpoch);
+      expect(result.fresh.elements[index]).toMatchObject({ ref: field.ref, checked: input.checked });
+    }
+  }
+  const report = { baseline: timings[0], shortGlide: timings[1] };
+  await info.attach('standard-checkbox-click-ms', { body: JSON.stringify(report), contentType: 'application/json' });
+  console.log('Standard checkbox click milliseconds', JSON.stringify(report));
 });
 
 test('set_checked preparation uses guarded trusted clicks and skips matching state', async ({ page }) => {
@@ -1376,7 +1545,7 @@ test('set_checked preparation uses guarded trusted clicks and skips matching sta
   expect(await page.evaluate(() => (window as unknown as { sawPulse: boolean }).sawPulse)).toBe(true);
   expect(await page.evaluate(() => (window as unknown as { __NEXA_TRUSTED_INPUT_GUARD__: TrustedInputGuard }).__NEXA_TRUSTED_INPUT_GUARD__.disarm('playwright-takeover-token', 'checked-click'))).toBe(true);
   await expect(page.locator('input')).toBeChecked();
-  expect(await page.evaluate(() => (window as Window & { trusted: boolean }).trusted)).toBe(true);
+  expect(await page.evaluate(() => (window as unknown as { trusted: boolean }).trusted)).toBe(true);
   const fresh = await observe(page);
   expect((await page.evaluate(input => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.prepareNativePointer(input),
     { ...actionInput(fresh, 'set_checked', fresh.elements[0].ref), checked: true })).stateMatched).toBe(true);
@@ -1412,7 +1581,7 @@ test('select supports exact multiple selections and skips unchanged values', asy
       { ...actionInput(snapshot, 'select', snapshot.elements[0].ref), values });
     await expect(page.locator('select')).toHaveValues(values);
   }
-  expect(await page.evaluate(() => (window as Window & { changes: number }).changes)).toBe(2);
+  expect(await page.evaluate(() => (window as unknown as { changes: number }).changes)).toBe(2);
 });
 
 test('observations distinguish loading documents from complete documents', async ({ page }) => {
@@ -1551,7 +1720,7 @@ test('web component pointer preparation rejects an overlay outside its shadow ro
 
 test('web component controls respect inert shadow hosts', async ({ page }) => {
   await installShadowControls(page);
-  await page.locator('#host').evaluate(host => { host.inert = true; });
+  await page.locator('#host').evaluate((host: HTMLElement) => { host.inert = true; });
   const observation = await observe(page);
   const target = observation.elements.find(element => element.name === 'Component action')!;
   await expect(page.evaluate(input => (
@@ -1630,6 +1799,7 @@ interface BrowserElement {
   name: string;
   role: string;
   checked?: boolean | 'mixed';
+  pressed?: boolean;
   options?: unknown[];
   optionCount?: number;
   bounds: { x: number; y: number; width: number; height: number };
@@ -1653,6 +1823,7 @@ interface BrowserVerificationBaseline {
 
 interface BrowserActionInput {
   action: string;
+  key?: string;
   point?: { x: number; y: number };
   endPoint?: { x: number; y: number };
   presentationId?: string;
@@ -1996,7 +2167,7 @@ test('Trusted drag delivers real held-button pointer events to a canvas', async 
 });
 
 interface BrowserBridge {
-  probeAction(options?: Record<string, unknown>): BrowserVerificationBaseline;
+  probeAction(options?: Record<string, unknown>, formId?: string): BrowserVerificationBaseline & { formMatched?: boolean };
   confirmHighlight(input: BrowserActionInput): boolean;
   validateAction(input: BrowserActionInput): boolean;
   resolvePointerTarget(input: BrowserActionInput, point: { x: number; y: number }): BrowserElement;

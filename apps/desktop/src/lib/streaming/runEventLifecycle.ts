@@ -38,6 +38,10 @@ export function agentTurnStateSuspendsStream(state: AgentTurnState): boolean {
 }
 
 export function suspendAgentRunProjection(state: InternalStreamState): void {
+  if (state.controlReply !== undefined) {
+    state.controlReply = null;
+    state.fastAnswerOnly = false;
+  }
   clearStreamWatchdog(state);
   clearToolPreparingTimers(state);
   state.isStreaming = false;

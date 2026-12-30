@@ -11,7 +11,7 @@ import { isControlNoise, isControlStop, isPlaybackTail } from '../computerUse/co
 import { afterVisibleText, measureCommand, uncertainInput, type CommandTiming, type SpeechTiming } from '../computerUse/fastTiming';
 import { DesktopReview } from '../computerUse/DesktopReview';
 import { FastDiagnostics } from '../computerUse/FastDiagnostics';
-import { canPreviewLocalAnswer, compactControlReply, MobileControlReply, visibleControlReply } from '../computerUse/fastReply';
+import { canPreviewLocalAnswer, compactControlReply, finalMobileControlReply, MobileControlReply } from '../computerUse/fastReply';
 import { previewLabel, type VoicePreview } from '../computerUse/voicePreview';
 import './mobileFastPanel.css';
 
@@ -103,7 +103,7 @@ function ApprovalScope({ request, local }: { request: Approval['request']; local
   );
 }
 interface Page {
-  run: { id: string; status: string; finalMessageId?: string; errorMessage?: string } | null;
+  run: { id: string; status: string; finalMessageId?: string | null; errorMessage?: string } | null;
   events: AgentRunEvent[];
   hasMore: boolean;
   nextSequence?: number;
@@ -481,36 +481,22 @@ export function MobileFastPanel({
           retire(a);
           return;
         }
+        let reply = '';
+        if (!a.uncertain && run.status === 'completed') {
+          reply = await finalMobileControlReply(run, events, () =>
+            client.rpc('chat.read', { conversationId: a.chat }));
+          if (!valid(a)) return;
+          if (a.revoked) {
+            retire(a);
+            return;
+          }
+        }
+        // A live receipt may also arrive during the history fallback.
         if (a.uncertain) {
           endMic();
           setStage('failed');
           setError(t('settings.fastCheckPrevious'));
         } else if (run.status === 'completed') {
-          // A complete answer in the matching terminal event can be shown
-          // without another RPC. Never substitute a previous round's answer.
-          const event = events.find((e) => e.kind === 'done')?.payload as
-            | { message?: { id?: string; content?: string }; messageTruncated?: boolean }
-            | undefined;
-          let reply =
-            event?.messageTruncated !== true &&
-            event?.message?.id === run.finalMessageId &&
-            typeof event?.message?.content === 'string'
-              ? event.message.content
-              : '';
-          if (!reply) {
-            const history = await client.rpc<{
-              messages: Array<{ id: string; role: string; content: string }>;
-            }>('chat.read', { conversationId: a.chat });
-            if (!valid(a)) return;
-            if (a.revoked) {
-              retire(a);
-              return;
-            }
-            reply =
-              history.messages.find((item) => item.id === run.finalMessageId && item.role === 'assistant')
-                ?.content || '';
-          }
-          reply = visibleControlReply(reply);
           setAnswer(reply);
           // A correction can still be awaiting its final transcript when the
           // previous run finishes. Starting playback would cancel that mic.
@@ -686,7 +672,7 @@ export function MobileFastPanel({
   function send(raw: string, spoken = false, timing?: SpeechTiming) {
     const text = raw.trim();
     if (!alive.current || !canLaunch || !text || approval || transfer.current) return false;
-    if (isControlStop(text)) {
+    if (isControlStop(text, false, spoken)) {
       stop();
       return false;
     }
@@ -1117,7 +1103,7 @@ export function MobileFastPanel({
           >
             {t('live.selectConnection')}
           </button>
-        ) : target.local && (!target.accessible || target.taskNotifications === false) ? (
+        ) : target.local && (!target.accessible || target.taskNotifications === false || target.screenLocked || target.remoteControlActive) ? (
           <button
             type="button"
             onClick={() => {
@@ -1126,6 +1112,8 @@ export function MobileFastPanel({
             }}
           >
             <span>
+              {target.remoteControlActive && <span className="block">{t('remote.mobileLocalControlBusy')}</span>}
+              {target.screenLocked && <span className="block">{t('nativeError.unlock')}</span>}
               {!target.accessible && (
                 <span className="block">
                   {t(target.accessibilityEnabled ? 'remote.mobileAccessDisconnected' : 'settings.fastPhoneAccess')}

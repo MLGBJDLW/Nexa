@@ -1,4 +1,8 @@
 {
+  "voiceTools": "语音工具",
+  "voiceToolsHint": "仅本次通话允许在所选聊天中使用工具。部分模型需要语音转写权限。",
+  "chooseToolsChat": "选择使用工具的聊天",
+  "noTypedTurns": "此模型不支持通话中输入文字。",
   "recommendedVoiceModel": "推荐升级",
   "voiceSunset": "{date} 停服",
   "typeMessage": "输入消息",
@@ -15,6 +19,8 @@
   "waterScene.moonpool": "月下幽潭",
   "standaloneVoice": "独立语音会话",
   "workspaceId": "工作空间 ID",
+  "workspaceModelHint": "使用 {model} 需填写百炼业务空间 ID 和对应密钥。留空 ID 可继续使用普通地域地址。",
+  "workspaceInvalid": "请检查业务空间 ID 或网址是否正确，且与所选地域一致。",
   "dedicatedKey": "专用语音密钥",
   "localTools": "本地工具",
   "audioOnly": "仅音频",

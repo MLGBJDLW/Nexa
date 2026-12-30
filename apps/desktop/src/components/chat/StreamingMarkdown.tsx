@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import type { Element, Root, RootContent } from 'hast';
 import ReactMarkdown from './MathMarkdown';
-import { useStreamingPresentation } from '../../lib/useStreamingPresentation';
+import { SMALL_TEXT_BATCH, useStreamingPresentation } from '../../lib/useStreamingPresentation';
 import { markdownProse } from '../../lib/markdownCodeProtection';
 import { useFilePreview } from '../../features/preview/filePreviewContext';
 
@@ -61,7 +61,7 @@ function StreamingTail({ children = '' }: { children?: string }) {
   let starts = prior.starts;
   if (children !== prior.text) {
     // A restored block or a large catch-up batch should be readable immediately.
-    starts = appended > 0 && appended <= 160 && children.startsWith(prior.text)
+    starts = appended > 0 && appended <= SMALL_TEXT_BATCH && children.startsWith(prior.text)
       ? [...prior.starts.slice(-5), prior.text.length] : [];
   }
   useLayoutEffect(() => { previous.current = { text: children, starts }; }, [children, starts]);
@@ -159,17 +159,19 @@ const MarkdownDocument = memo(function MarkdownDocument({
 export const StreamingMarkdown = memo(function StreamingMarkdown({
   content,
   isStreaming,
+  liveAnswer = false,
   partial = false,
   citationLookup,
   reduceMotion,
 }: {
   content: string;
   isStreaming: boolean;
+  liveAnswer?: boolean;
   partial?: boolean;
   citationLookup?: MarkdownCitationLookup;
   reduceMotion: boolean;
 }) {
-  const presented = useStreamingPresentation(content, isStreaming, reduceMotion);
+  const presented = useStreamingPresentation(content, isStreaming, reduceMotion, liveAnswer && !partial);
   const effectiveCitationLookup = citationLookup ?? EMPTY_CITATION_LOOKUP;
 
   return (

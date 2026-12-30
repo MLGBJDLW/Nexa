@@ -67,8 +67,8 @@ import { ChatWorktreePanel } from './ChatWorktreePanel';
 import { CodeReviewPanel } from './CodeReviewPanel';
 import type { FollowupSuggestion } from '../../lib/followupSuggestions';
 import { ArchitectureEditor, ArchitectureMenu, type ArchitectureSettings } from './ArchitectureMenu';
-import type { MoaRoleModels } from '../../lib/agentChatRequest';
-import { architectureForSend, conversationDraftKey, discardChatArchitecture, promoteChatArchitecture, readChatArchitecture, saveChatArchitecture, supportsReview, type StoredOrchestrationPolicy } from '../../lib/chatOrchestrationPolicy';
+import type { MoaRoleModels, WorkerRoutes } from '../../lib/agentChatRequest';
+import { architectureForSend, conversationDraftKey, discardChatArchitecture, promoteChatArchitecture, readChatArchitecture, saveChatArchitecture, selectOrchestration, supportsReview, type OrchestrationSelection, type StoredOrchestrationPolicy } from '../../lib/chatOrchestrationPolicy';
 import { TaskHome } from '../../features/chat/TaskHome';
 
 const LLM_CONTEXT_CONTENT_ARTIFACT_KEY = "llmContextContent";
@@ -81,6 +81,7 @@ export interface ChatInputSendOptions {
   collaborationMode?: AgentCollaborationMode;
   moaPreset?: MoaPresetId;
   moaRoles?: MoaRoleModels;
+  workerRoutes?: WorkerRoutes;
   orchestrationProfile?: OrchestrationProfile;
   customOrchestration?: CustomOrchestrationOptions | null;
   visionTurnOverride?: import('../../types/conversation').VisionTurnOverride | null;
@@ -200,7 +201,7 @@ function commonSlashCommandKey(name: string, field: "title" | "description"): Tr
   if (name === 'review-prompt') return `chat.slashCommand.review.${field}` as TranslationKey;
   if (field === 'description' && ['nexus', 'moa', 'quality'].includes(name)) return `chat.slashCommand.${name}.description` as TranslationKey;
   const composerKeys: Record<string, TranslationKey> = { model: 'settings.defaultModel', options: 'chat.moreOptions', attach: 'chat.attachImage', commands: 'nav.commandPalette' };
-  Object.assign(composerKeys, { nexus: 'chat.nexusMode', moa: 'chat.moaMode', quality: 'chat.qualityProfile', normal: 'chat.normalLabel', voice: 'voice.startRecording', screen: 'chat.shareScreen', emoji: 'chat.insertEmoji', checkpoints: 'chat.checkpoints', stop: 'chat.stop', resume: 'chat.resumeTask' });
+  Object.assign(composerKeys, { nexus: 'chat.nexusMode', moa: 'workflows.orchestrator', quality: 'chat.qualityProfile', normal: 'chat.normalLabel', voice: 'voice.startRecording', screen: 'chat.shareScreen', emoji: 'chat.insertEmoji', checkpoints: 'chat.checkpoints', stop: 'chat.stop', resume: 'chat.resumeTask' });
   if (composerKeys[name]) return composerKeys[name];
   return LOCALIZED_COMMON_SLASH_COMMANDS.has(name)
     ? (`chat.slashCommand.${name}.${field}` as TranslationKey)
@@ -404,16 +405,18 @@ export function ChatInput({
   const closeReview = () => { setReviewOpen(false); onCloseDocumentHistory?.(); };
   useEffect(() => { setMcpContentOpen(false); }, [draftKey]);
   const [architectureOpen, setArchitectureOpen] = useState(false);
-  const [picker, setPicker] = useState<ArchitectureSettings['picker']>(null);
+  const [qualityOpen, setQualityOpen] = useState(false);
   const [pendingRoles, setPendingRoles] = useState<MoaRoleModels>();
+  const [pendingWorkers, setPendingWorkers] = useState<WorkerRoutes>();
   const [customPreset, setCustomPreset] = useState(false);
   // The dock takes focus from the popover while it closes. Discard the
   // uncommitted selection only when both surfaces are actually closed.
   useEffect(() => {
     if (architectureOpen || workspacePane === 'orchestration') return;
+    setPendingWorkers(undefined);
     setPendingRoles(undefined);
     setCustomPreset(false);
-    setPicker(null);
+    setQualityOpen(false);
   }, [architectureOpen, workspacePane]);
   const appCommands = useAppCommands();
   useEffect(() => { setMoreOptionsOpen(false); }, [draftKey]);
@@ -521,10 +524,16 @@ export function ChatInput({
 
   const persistRuntimePolicy = useCallback((changes: Partial<StoredOrchestrationPolicy>) => {
     const next = { ...policy, ...changes };
-    if (changes.collaborationMode === 'direct') next.moaRoles = undefined;
     setPolicy(next);
     saveChatArchitecture(draftKey, next);
   }, [draftKey, policy]);
+
+  const applyOrchestration = useCallback((selection: OrchestrationSelection) => {
+    setPendingRoles(undefined);
+    setCustomPreset(false);
+    setQualityOpen(false);
+    persistRuntimePolicy(selectOrchestration(policy, selection));
+  }, [persistRuntimePolicy, policy]);
 
   const setPowerMode = useCallback((mode: AgentPowerMode) => {
     persistRuntimePolicy({ powerMode: mode });
@@ -556,8 +565,9 @@ export function ChatInput({
     setNexusDialogOpen(false);
     setArchitectureOpen(false);
     setPendingRoles(undefined);
+    setPendingWorkers(undefined);
     setCustomPreset(false);
-    setPicker(null);
+    setQualityOpen(false);
   }, [draftKey]);
 
   const persistDraft = useCallback((
@@ -747,11 +757,14 @@ export function ChatInput({
     () => allSlashOptions.filter(option => {
       if (option.action === 'compact') return !nativeAgent && option.name === (historyFork ? 'fork' : 'compact');
       if (option.action === 'composer') {
+        // /moa and /quality are compatibility shortcuts, not extra palette entries.
+        if (option.name === 'moa') return agentRuntime !== 'subscription' && !inputLocked;
+        if (option.name === 'quality') return !inputLocked;
         return option.name === 'commands' || appCommands.some(command => command.id === (option.appCommandId ?? `chat.${option.name}`) && command.enabled !== false);
       }
       return !nativeAgent || option.kind !== 'command';
     }),
-    [allSlashOptions, nativeAgent, appCommands, historyFork],
+    [allSlashOptions, nativeAgent, appCommands, historyFork, agentRuntime, inputLocked],
   );
   const activeSlashCommand = useMemo(
     () => slashOptions.find((option) => option.id === activeSlashCommandId) ?? null,
@@ -762,7 +775,16 @@ export function ChatInput({
     [caretPosition, value],
   );
   const slashMatches = useMemo(
-    () => slashTrigger ? getMatchingSlashCommands(slashOptions, slashTrigger.query, 64) : [],
+    () => {
+      if (!slashTrigger) return [];
+      const query = slashTrigger.query.toLowerCase();
+      const namedShortcut = query && ['moa', 'quality'].some(name => name.startsWith(query));
+      const visible = slashOptions.filter(option => {
+        if (option.name === 'moa' || option.name === 'quality') return !!query && option.name.startsWith(query);
+        return !(namedShortcut && option.name === 'orchestrator');
+      });
+      return getMatchingSlashCommands(visible, query, 64);
+    },
     [slashOptions, slashTrigger],
   );
   const slashTabCounts = useMemo<Record<SlashCommandTab, number>>(() => ({
@@ -843,44 +865,37 @@ export function ChatInput({
     if (name === 'nexus') changeNexusMode(argument);
     if (name === 'normal' && !nativeAgent) setPlanMode(false);
     if (name === 'moa' && agentRuntime !== 'subscription') {
-      if (nativeAgent && argument !== 'off' && (!moaRoles || !['fastReview','custom','on'].includes(argument ?? ''))) {
+      const preset = argument === 'on' ? (nativeAgent ? 'custom' : moaPreset)
+        : argument === 'off' ? 'direct' : argument as MoaPresetId | undefined;
+      if (!preset) {
+        onWorkspacePane('orchestration');
+      } else if (preset !== 'direct' && ((preset === 'custom' && !moaRoles)
+        || (nativeAgent && (!moaRoles || !['fastReview', 'custom'].includes(preset))))) {
         setCustomPreset(true);
         onWorkspacePane('orchestration');
-      } else if (argument) {
-        const preset = argument === 'on' ? (nativeAgent ? 'custom' : moaPreset) : argument as MoaPresetId;
-        if (preset === 'custom' && !moaRoles) {
-          setCustomPreset(true);
-          onWorkspacePane('orchestration');
-        } else {
-          setCustomPreset(false);
-          setPendingRoles(undefined);
-          persistRuntimePolicy(argument === 'off'
-            ? { collaborationMode: 'direct' }
-            : { collaborationMode: 'mixtureOfAgents', moaPreset: preset });
-        }
-      } else { onWorkspacePane('orchestration'); setPicker('moa'); }
+      } else {
+        applyOrchestration({preset, roles:moaRoles});
+      }
     }
     if (name === 'quality') {
       if (argument) persistRuntimePolicy({ orchestrationProfile: argument as OrchestrationProfile });
-      else { onWorkspacePane('orchestration'); setPicker('quality'); }
+      else { onWorkspacePane('orchestration'); setQualityOpen(true); }
     }
     if (!['model', 'commands', 'options', 'attach', 'nexus', 'normal', 'moa', 'quality'].includes(name)) {
       if (name === 'emoji' || name === 'checkpoints') setMoreOptionsOpen(true);
       runAppCommand(appCommandId ?? `chat.${name}`);
     }
-  }, [agentRuntime, attachmentLocked, changeNexusMode, inputLocked, moaPreset, moaRoles, nativeAgent, onWorkspacePane, persistRuntimePolicy, setPlanMode]);
+  }, [agentRuntime, applyOrchestration, attachmentLocked, changeNexusMode, inputLocked, moaPreset, moaRoles, nativeAgent, onWorkspacePane, persistRuntimePolicy, setPlanMode]);
   useAppCommand({ id: 'chat.mcp-context', label: 'chat.mcpContentTitle', keywords: '/mcp-context resources prompts 资源 提示模板', enabled: !inputLocked, run: () => setMcpContentOpen(true) });
-  useAppCommand({ id: 'chat.orchestrator', label: 'workflows.orchestrator', keywords: 'multi-agent orchestration fleet agents 多智能体 编排', enabled: !inputLocked, run: () => onWorkspacePane('orchestration') });
+  useAppCommand({ id: 'chat.orchestrator', label: 'workflows.orchestrator', keywords: '/moa /quality multi-agent orchestration fleet agents multi-model 多智能体 多模型 协作 编排 质量', enabled: !inputLocked, run: () => onWorkspacePane('orchestration') });
   useAppCommand({ id: 'chat.worktree', label: 'chat.worktreeTitle', keywords: '/worktree git workspace 工作树', enabled: Boolean(conversationId) && !inputLocked, run: () => onWorkspacePane('worktree') });
   useAppCommand({ id: 'chat.review', label: 'chat.reviewTitle', keywords: '/review diff findings pr 审阅 评审', enabled: Boolean(conversationId) && !inputLocked, run: () => setReviewOpen(true) });
-  useAppCommand({ id: 'chat.options', label: 'chat.moreOptions', keywords: '/options nexus moa quality 协作 质量 更多', enabled: !inputLocked, run: () => setMoreOptionsOpen(true) });
+  useAppCommand({ id: 'chat.options', label: 'chat.moreOptions', keywords: '/options workflow tools 工作流 工具 更多', enabled: !inputLocked, run: () => setMoreOptionsOpen(true) });
   useAppCommand({ id: 'chat.attach', label: 'chat.attachImage', keywords: '/attach file attachment 附件', enabled: !attachmentLocked, run: () => runComposerAction('attach') });
   useAppCommand({ id: 'chat.workflow', label: 'chat.workflows', keywords: '/workflow 工作流', enabled: !nativeAgent && !attachmentLocked, run: () => { setMoreOptionsOpen(true); setWorkflowCatalogOpen(true); } });
   useAppCommand({ id: 'chat.task-center', label: 'taskCenter.title', keywords: '/task-center history 任务 历史', enabled: !inputLocked, run: () => { setMoreOptionsOpen(true); setTaskToolsOpen(true); } });
   useAppCommand({ id: 'chat.compact', label: historyFork ? 'chat.forkNow' : 'chat.compactNow', keywords: '/fork /compact context 压缩 上下文', enabled: Boolean(conversationId && onCompact && !attachmentLocked && (historyFork || !isStreaming) && !isCompacting), run: () => onCompact?.() });
   useAppCommand({ id: 'chat.nexus', label: 'chat.nexusMode', keywords: '/nexus 协作', enabled: !inputLocked, run: () => changeNexusMode() });
-  useAppCommand({ id: 'chat.moa', label: 'chat.moaMode', keywords: '/moa multi-model 多模型 协作', enabled: agentRuntime !== 'subscription' && !inputLocked, run: () => runComposerAction('moa') });
-  useAppCommand({ id: 'chat.quality', label: 'chat.qualityProfile', keywords: '/quality deep ultra 质量', enabled: !inputLocked, run: () => runComposerAction('quality') });
   useAppCommand({ id: 'chat.normal', label: 'chat.normalLabel', keywords: '/normal execute 普通 执行', enabled: !nativeAgent && !inputLocked, run: () => setPlanMode(false) });
   useAppCommand({ id: 'chat.plan', label: 'chat.planLabel', keywords: '/plan 计划', enabled: !nativeAgent && !inputLocked, run: () => setPlanMode(true) });
   useAppCommand({ id: 'chat.stop', label: 'chat.stop', keywords: '/stop 停止', enabled: isStreaming, run: onStop });
@@ -1653,33 +1668,6 @@ export function ChatInput({
       </button>
     </div>
   ) : null;
-  const moaModeBanner = moaModeEnabled ? (
-    <div
-      data-testid="chat-moa-mode-banner"
-      className="flex min-w-0 items-center gap-2 rounded-lg border border-cyan-400/25 bg-cyan-500/8 px-2.5 py-2 text-xs text-text-secondary"
-    >
-      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-cyan-400/25 bg-surface-0/70 text-cyan-300">
-        <Users className="h-3.5 w-3.5" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="truncate font-medium text-text-primary">
-          {t("chat.moaMode")} · {t(`chat.moaPreset.${moaPreset}` as TranslationKey)}
-        </div>
-        <div className="truncate text-[11px] text-text-tertiary">{t("chat.moaBannerSummary")}</div>
-      </div>
-      <span className="hidden shrink-0 rounded-full border border-cyan-400/20 px-2 py-0.5 text-[10px] text-cyan-300 sm:inline">
-        {nexusModeEnabled ? t("chat.moaWithNexus") : t("chat.moaIndependent")}
-      </span>
-      <button
-        type="button"
-        onClick={() => persistRuntimePolicy({ collaborationMode: "direct" })}
-        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-0 hover:text-text-primary"
-        aria-label={t("chat.moaDisable")}
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
-    </div>
-  ) : null;
   const customFields = orchestrationProfile === 'custom' ? (
         <div className="mt-2 grid grid-cols-2 gap-2 border-t border-border/60 pt-2 sm:grid-cols-2">
           {([
@@ -1716,25 +1704,22 @@ export function ChatInput({
         </div>
   ) : null;
   const resetArchitectureDraft = () => {
+    setPendingWorkers(undefined);
     setPendingRoles(undefined);
     setCustomPreset(false);
-    setPicker(null);
+    setQualityOpen(false);
   };
   const architectureSettings: ArchitectureSettings = {
     connections:modelConnections, mainId:agentId, mainModel:draftModel, runtime:agentRuntime,
     disabled:inputLocked, streaming:isStreaming, active:moaModeEnabled, preset:moaPreset,
     roles:moaModeEnabled ? moaRoles : undefined, profile:orchestrationProfile,
     pending:pendingRoles, setPending:setPendingRoles, customPreset, setCustomPreset,
-    nexus:nexusModeEnabled, customFields, picker, setPicker, onCloseAutoFocus:preserveDraftFocus,
-    onPreset:(preset,roles)=>{
-      resetArchitectureDraft();
-      persistRuntimePolicy(preset === 'direct' ? {collaborationMode:'direct'}
-        : {collaborationMode:'mixtureOfAgents',moaPreset:preset,moaRoles:roles});
-    },
-    customOptions:customOrchestration,
-    onTeam:(preset,profile,roles,custom)=>{
-      resetArchitectureDraft();
-      persistRuntimePolicy({collaborationMode:'mixtureOfAgents',moaPreset:preset,moaRoles:roles,orchestrationProfile:profile, ...(custom ? {customOrchestration:custom} : {})});
+    nexus:nexusModeEnabled, customFields, qualityOpen, setQualityOpen, onCloseAutoFocus:preserveDraftFocus,
+    onSelect:applyOrchestration, customOptions:customOrchestration,
+    workerRoutes:policy.workerRoutes, pendingWorkers, setPendingWorkers,
+    onWorkers:workerRoutes=>{
+      setPendingWorkers(undefined);
+      persistRuntimePolicy({workerRoutes});
     },
     onProfile:profile=>persistRuntimePolicy({orchestrationProfile:profile}),
     onNexus:()=>{
@@ -1753,34 +1738,6 @@ export function ChatInput({
     }}
     onAdvanced={()=>{setArchitectureOpen(false);onWorkspacePane('orchestration');}}
   /> : null;
-  const qualityProfileBanner = orchestrationProfile !== "balanced" ? (
-    <div
-      data-testid="chat-quality-profile-banner"
-      className="rounded-lg border border-amber-400/25 bg-amber-500/8 px-2.5 py-2 text-xs text-text-secondary"
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-amber-400/25 bg-surface-0/70 text-amber-300">
-          <ShieldCheck className="h-3.5 w-3.5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-medium text-text-primary">
-            {t(`chat.qualityProfile.${orchestrationProfile}` as TranslationKey)}
-          </div>
-          <div className="truncate text-[11px] text-text-tertiary">{t("chat.qualityProfileSummary")}</div>
-        </div>
-        <button
-          type="button"
-          onClick={() => persistRuntimePolicy({ orchestrationProfile: "balanced" })}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-0 hover:text-text-primary"
-          aria-label={t("chat.qualityProfileReset")}
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-    </div>
-  ) : null;
-
   const hasDraft = Boolean(value.trim() || attachments.length || activeSlashCommand);
   const stopAction = isStreaming && (!hasDraft || attachments.length > 0);
   const resumeAction = !hasDraft && !isStreaming && !!onResume;
@@ -1989,8 +1946,6 @@ export function ChatInput({
         </div>
         {planModeBanner}
         {nexusModeBanner}
-        {moaModeBanner}
-        {qualityProfileBanner}
 
         <div
           data-testid="chat-composer-surface"
@@ -2154,7 +2109,7 @@ export function ChatInput({
               {t('chat.skipPersonalMemory')}
             </label>}
             {!nativeAgent && workflowCatalogControl}
-            <button type="button" disabled={inputLocked} className="flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-text-secondary hover:bg-surface-2" onClick={() => runAppCommand('chat.orchestrator')}><Users size={14}/>{t('workflows.orchestrator')}</button>
+            {!architecture && <button type="button" disabled={inputLocked} className="flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-text-secondary hover:bg-surface-2" onClick={() => runAppCommand('chat.orchestrator')}><Users size={14}/>{t('workflows.orchestrator')}</button>}
             {conversationId && onCompact && (
               <button
                 type="button"
@@ -2369,12 +2324,12 @@ export function ChatInput({
         }} />}
       </Modal>
       {workspacePane && workspaceHost && <ChatWorkspaceDock host={workspaceHost} title={t(workspacePane === 'worktree' ? 'chat.worktreeTitle' : 'workflows.orchestrator')} onClose={() => {resetArchitectureDraft();onWorkspacePane(null);}}>
-        <div className="space-y-4 p-4">
-          <TabStrip role="navigation" className="flex flex-wrap items-center gap-2 border-b border-border pb-3 text-sm" indicator="inset-0 rounded-md bg-surface-2">
-            <TabButton selected={workspacePane === 'orchestration'} onClick={() => onWorkspacePane('orchestration')} className="rounded-md px-2 py-1">{t('workflows.orchestrator')}</TabButton>
-            {conversationId && <TabButton selected={workspacePane === 'worktree'} onClick={() => onWorkspacePane('worktree')} className="rounded-md px-2 py-1">{t('chat.worktreeTitle')}</TabButton>}
+        <div className="px-3 pb-2">
+          <nav className="flex flex-wrap items-center justify-end gap-1 pt-1 text-xs text-text-secondary">
+            {workspacePane === 'worktree' && <button type="button" onClick={() => onWorkspacePane('orchestration')} className="rounded-md px-2 py-1 hover:bg-surface-2">{t('workflows.orchestrator')}</button>}
+            {conversationId && workspacePane !== 'worktree' && <button type="button" onClick={() => onWorkspacePane('worktree')} className="rounded-md px-2 py-1 hover:bg-surface-2">{t('chat.worktreeTitle')}</button>}
             {onOpenFleet && <button type="button" onClick={onOpenFleet} className="rounded-md px-2 py-1 text-accent">{t('taskCenter.fleet')}</button>}
-          </TabStrip>
+          </nav>
           {workspacePane === 'worktree' && conversationId ? <div key="worktree" className="nexa-tab-panel"><ChatWorktreePanel conversationId={conversationId}/></div> :
             <div key={draftKey} className="nexa-tab-panel -mx-3">
               <ArchitectureEditor {...architectureSettings}/>

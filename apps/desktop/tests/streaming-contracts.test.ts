@@ -3602,6 +3602,37 @@ test('Done replaces a segmented block without duplicating its prefix or crossing
   assertEqual(replies.map(item => item.content).join('|'), 'Before |completed answer', 'Done retains the tool boundary');
 });
 
+test('private control captions require a completed reply on replay and cannot inherit a draft', () => {
+  const run = (status: string) => ({ ...taskRun(status), conversationId: 'fast-control-fixture' });
+  const events = [
+    runEvent({ eventSeq: 1, kind: 'status', visibility: 'developer',
+      payload: { code: 'control_task_continuation', content: 'Controller guidance' } }),
+    runEvent({ eventSeq: 2, kind: 'outputDelta',
+      payload: { blockId: 'thought', channel: 'thinking', offset: 0, delta: 'Private thought' } }),
+    runEvent({ eventSeq: 3, kind: 'outputDelta',
+      payload: { blockId: 'answer', channel: 'answer', offset: 0, delta: 'Provisional text' } }),
+  ];
+  const done = (status: string, content: string, messageTruncated = false) => runEvent({
+    eventSeq: 4, kind: 'done', phase: 'done', status,
+    payload: { message: { role: 'assistant', content }, messageTruncated },
+  });
+  for (const status of ['cancelled', 'timed_out', 'paused', 'failed']) {
+    const result = projectRunEventsToStreamState(run(status), [...events, done(status, 'Incomplete')]);
+    assert(!result.controlReply, `${status} must not display stale text`);
+  }
+  const interrupted = projectRunEventsToStreamState(run('running'), events, [], { interruptActive: true });
+  assert(!interrupted.controlReply, 'an interrupted projection must not publish its draft');
+  assert(!projectRunEventsToStreamState(run('completed'), events).controlReply, 'a snapshot alone cannot confirm text');
+  const replay = (text: string, truncated = false) =>
+    projectRunEventsToStreamState(run('completed'), [...events, done('completed', text, truncated)]).controlReply;
+  assert(!replay(''), 'an empty terminal payload must not use the previous sample');
+  assertEqual(replay('Final'), 'Final', 'canonical reply is authoritative');
+  assertEqual(replay('Shortened', true), 'Provisional text', 'a declared transport truncation retains the full answer');
+  const chat = projectRunEventsToStreamState(taskRun('completed'), [...events, done('completed', '')]);
+  assertEqual(chat.controlReply, undefined, 'ordinary Chat does not opt into the private caption');
+  assertEqual(chat.streamRounds[chat.streamRounds.length - 1]?.reply, 'Provisional text', 'ordinary Chat still preserves partial content');
+});
+
 test('block projection buffers future UTF-8 byte offsets for answer and thinking', () => {
   const state = createDefaultState();
   const prefix = '你🙂';

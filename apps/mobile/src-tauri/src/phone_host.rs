@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
-use nexa_core::tools::phone_control_tool::{ControlFence, FormIntent};
+use nexa_core::tools::phone_control_tool::{launcher_key, requested_app, ControlFence, FormIntent};
 
 pub struct PhoneHost {
     form: std::sync::Mutex<Option<FormIntent>>,
@@ -21,55 +21,6 @@ struct LocalControl {
     guard: ControlFence,
     requested_app: Option<String>,
     launcher: Option<(String, String)>,
-}
-
-// A direct launch requires an explicit request and a single matching launcher
-// entry. Unknown wording and ambiguous names retain Home and Recents.
-fn requested_app(request: &str) -> Option<String> {
-    let request = request
-        .split(['，', ',', '。', '！', '!', ';', '；', '\n'])
-        .next()?
-        .trim()
-        .to_lowercase();
-    let words = request
-        .trim_start_matches('请')
-        .trim_start_matches('請')
-        .trim_start_matches("帮我")
-        .trim_start_matches("幫我")
-        .trim_start_matches("please ")
-        .trim_start();
-    let app = [
-        "打开",
-        "打開",
-        "启动",
-        "啟動",
-        "open ",
-        "launch ",
-        "start ",
-        "ouvrir ",
-        "ouvre ",
-        "abrir ",
-        "abre ",
-        "abra ",
-        "öffne ",
-        "открой ",
-    ]
-    .iter()
-    .find_map(|prefix| words.strip_prefix(prefix))
-    .or_else(|| words.strip_suffix("を開いて"))
-    .or_else(|| words.strip_suffix(" 열어줘"))?
-    .split(" and then ")
-    .next()?
-    .split(" then ")
-    .next()?
-    .split("然后")
-    .next()?
-    .split("接着")
-    .next()?
-    .trim()
-    .trim_end_matches(['.', '?', '？'])
-    .trim_matches(['"', '\'', '“', '”', '「', '」']);
-    (!app.is_empty()).then(|| app.to_owned())
 }
 
 impl LocalControl {
@@ -92,19 +43,25 @@ impl LocalControl {
             .iter_mut()
             .enumerate()
             .filter_map(|(index, app)| {
-                let activity = app.as_object_mut()?.remove("launcherActivity")?;
+                let fields = app.as_object_mut()?;
+                fields.remove("canOpen");
+                fields.remove("matchedName");
+                let matched = fields.remove("nexaMatchedName");
+                let activity = fields.remove("launcherActivity")?;
                 let name = self.requested_app.as_ref()?;
                 let package = app["packageName"].as_str()?;
                 let label = app["name"].as_str()?;
-                (name == &package.to_lowercase() || name == &label.to_lowercase()).then_some((
-                    index,
-                    package.to_owned(),
-                    activity.as_str()?.to_owned(),
-                ))
+                let alias = matched
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|alias| launcher_key(alias) == *name);
+                (name == &launcher_key(package) || name == &launcher_key(label) || alias)
+                    .then_some((index, package.to_owned(), activity.as_str()?.to_owned()))
             })
             .collect::<Vec<_>>();
         if let [(index, package, activity)] = matches.as_slice() {
             apps[*index]["canOpen"] = json!(true);
+            apps[*index]["matchedName"] = json!(self.requested_app.as_deref());
             self.launcher = Some((package.clone(), activity.clone()));
         }
     }
@@ -114,6 +71,12 @@ impl LocalControl {
         if args["action"] == "list_apps" {
             self.launcher = None;
             args["nexaLocalInventory"] = json!(true);
+            if let Some(requested) = &self.requested_app {
+                args["nexaLauncherName"] = json!(requested);
+                if args["query"].as_str().is_none_or(|q| q.trim().is_empty()) {
+                    args["query"] = json!(requested);
+                }
+            }
         } else if args["action"] == "open_app" {
             let Some((_, activity)) = self.launcher.take().filter(|(package, _)| {
                 args["deviceId"] == "local" && args["packageName"] == *package
@@ -270,6 +233,62 @@ impl PhoneControlHost for PhoneHost {
         }
         response
     }
+}
+
+#[test]
+fn phone_launcher_never_shortens_a_name_to_another_installed_app() {
+    for (words, name, prefix) in [
+        ("打开微信输入法", "微信输入法", "微信"),
+        ("打开百度输入法", "百度输入法", "百度"),
+        ("打开下厨房", "下厨房", "厨房"),
+        ("打开百度搜索", "百度搜索", "百度"),
+        (
+            "Open Books and Read Stories",
+            "Books and Read Stories",
+            "Books",
+        ),
+        (
+            "Open Clock Next Generation",
+            "Clock Next Generation",
+            "Clock",
+        ),
+    ] {
+        let mut local = LocalControl::new(words);
+        let mut list = json!({"apps":[
+            {"name":prefix,"packageName":"demo.short","launcherActivity":"Short"},
+            {"name":name,"packageName":"demo.full","launcherActivity":"Full"}
+        ]});
+        local.bind_inventory(&mut list);
+        assert!(list["apps"][0]["canOpen"].is_null(), "{words}");
+        assert_eq!(list["apps"][1]["canOpen"], true, "{words}");
+        assert_eq!(local.launcher.as_ref().unwrap().0, "demo.full");
+        let mut prefix_only =
+            json!({"apps":[{"name":prefix,"packageName":"demo.short","launcherActivity":"Short"}]});
+        local.bind_inventory(&mut prefix_only);
+        assert!(local.launcher.is_none());
+    }
+}
+
+#[test]
+fn phone_launcher_checks_bound_inventory_even_when_labels_differ_by_locale() {
+    let mut local = LocalControl::new("先打开一下微信，然后查看聊天");
+    let mut search = json!({"action":"list_apps","deviceId":"local"});
+    local.prepare(&mut search).unwrap();
+    assert_eq!(search["query"], "微信");
+    assert_eq!(search["nexaLauncherName"], "微信");
+    let entry = json!({"name":"WeChat","packageName":"demo.chat","launcherActivity":"Main","nexaMatchedName":"微信"});
+    let mut inventory = json!({"apps":[entry]});
+    local.bind_inventory(&mut inventory);
+    assert_eq!(inventory["apps"][0]["matchedName"], "微信");
+    assert_eq!(inventory["apps"][0]["canOpen"], true);
+    assert!(!inventory.to_string().contains("launcherActivity"));
+    assert!(!inventory.to_string().contains("nexaMatchedName"));
+    let mut other = LocalControl::new("查找应用 微信");
+    other.bind_inventory(&mut inventory);
+    assert!(inventory["apps"][0].get("canOpen").is_none());
+    assert!(other
+        .prepare(&mut json!({"action":"open_app","packageName":"demo.chat","deviceId":"local"}))
+        .is_err());
 }
 
 #[test]

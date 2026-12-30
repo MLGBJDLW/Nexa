@@ -46,8 +46,8 @@ impl FeedbackScope {
     }
 }
 
-// Page feedback is advisory. Only a host-selected Fast pointer can shorten
-// the wait. Capture and standard presentation keep their usual deadline.
+// Only a host-selected short glide changes the polling window. Capture,
+// guidance and ordinary demonstrations keep their usual deadline.
 fn arrival_window(glide: Option<u64>) -> (Duration, Duration) {
     let Some(duration) = glide else {
         return (Duration::ZERO, Duration::from_millis(1500));

@@ -1,4 +1,8 @@
 {
+  "voiceTools": "음성 도구",
+  "voiceToolsHint": "이번 통화에서만 선택한 채팅의 도구 사용을 허용합니다. 일부 모델은 음성 전사 권한이 필요합니다.",
+  "chooseToolsChat": "도구를 사용할 채팅 선택",
+  "noTypedTurns": "이 모델은 통화 중 텍스트 입력을 지원하지 않습니다.",
   "recommendedVoiceModel": "권장 업그레이드",
   "voiceSunset": "{date} 종료",
   "typeMessage": "메시지 입력",
@@ -15,6 +19,8 @@
   "waterScene.moonpool": "달빛 연못",
   "standaloneVoice": "독립 음성 세션",
   "workspaceId": "작업 공간 ID",
+  "workspaceModelHint": "{model}을 사용하려면 Model Studio 워크스페이스 ID와 해당 API 키를 입력하세요. ID를 비워 두면 리전 공용 엔드포인트를 사용합니다.",
+  "workspaceInvalid": "워크스페이스 ID 또는 URL과 선택한 리전을 확인하세요.",
   "dedicatedKey": "음성 전용 키",
   "localTools": "로컬 도구",
   "audioOnly": "오디오 전용",

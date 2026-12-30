@@ -1,9 +1,9 @@
 //! Input-only voice transport for the desktop controller. A microphone edge
-//! invalidates earlier work before any network round trip. Only a matching
+//! begins a candidate utterance, not a cancellation. Only a matching
 //! completed transcript can enter the separate, configured visual agent.
 use super::{
     fast_control::Floor,
-    fast_speech::{self, Intent},
+    fast_speech::{self, Evidence, Intent},
     native,
     protocol::{self, Decoder, NativeEvent},
     socket::Socket,
@@ -33,6 +33,7 @@ pub fn contains_speech(pcm: &[u8], sample_rate: u32) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// Acoustic candidate only. No speech content has been established.
     Begin {
         turn: u64,
     },
@@ -75,7 +76,8 @@ pub fn preview(text: &str) -> Preview {
         return Preview::Cleared;
     }
     let s = text.trim().to_lowercase();
-    if !matches!(fast_speech::classify(&s), Intent::Other)
+    if fast_speech::evidence(&s, false) != Evidence::Words
+        || !matches!(fast_speech::classify(&s), Intent::Other)
         || [
             "等等", "不对", "取消", "先别", "先停", "算了", "改成", "改为", "其实", "算错", "刪除",
             "删除", "付款", "发送", "wait", "don't", "cancel", "instead", "delete", "send ",
@@ -172,6 +174,9 @@ pub fn options(bridge: Arc<dyn LiveToolBridge>) -> LiveOptions {
 
 /// Only transports with correlated audio commit and final ASR item IDs.
 pub fn supported(protocol: NativeLiveProtocol, model: &str) -> bool {
+    if protocol == NativeLiveProtocol::OpenRouterRealtime {
+        return super::openrouter::correlated(model) && protocol.supports_frame_input(model);
+    }
     matches!(
         protocol,
         NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime
@@ -189,6 +194,7 @@ pub(super) fn capture(
     }
     let protocol = match mode {
         LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime,
+        LiveMode::OpenRouterRealtime => NativeLiveProtocol::OpenRouterRealtime,
         LiveMode::QwenRealtime => NativeLiveProtocol::QwenRealtime,
         _ => return Err("This connection cannot provide correlated voice input".into()),
     };
@@ -232,6 +238,10 @@ struct Gate {
     hint: Option<Preview>,
     sealed: Option<Instant>,
     shadow: Option<(blake3::Hash, u64)>,
+    // Once there were words (or an unreliable speech marker), a later
+    // noise caption cannot silently undo the user's possible correction.
+    heard_words: bool,
+    correction_signalled: bool,
 }
 
 struct Comparison {
@@ -241,6 +251,22 @@ struct Comparison {
 }
 
 impl Gate {
+    fn local_evidence(&mut self, text: &str, complete: bool, bridge: &Weak<dyn LiveToolBridge>) {
+        if self.turn <= self.retired {
+            return;
+        }
+        let evidence = fast_speech::evidence(text, complete);
+        self.heard_words |= matches!(evidence, Evidence::Words | Evidence::Unclear);
+        if !self.correction_signalled
+            && evidence == Evidence::Words
+            && fast_speech::local_correction(text)
+        {
+            self.correction_signalled = true;
+            if let Some(host) = bridge.upgrade() {
+                host.voice_speech_confirmed(self.turn);
+            }
+        }
+    }
     // Only final results from the same already-authorized audio are compared.
     // A digest lives in memory until the remote final or retirement. Neither
     // digest nor transcript is exported or used to decide an action.
@@ -306,6 +332,9 @@ impl Capture {
         if stopped {
             g.retired = g.turn;
             g.hint = None;
+            g.last_request = None;
+            g.shadow = None;
+            g.sealed = None;
             if let Some(host) = self.bridge.upgrade() {
                 host.voice_input(Event::Stop { turn: g.turn });
             }
@@ -313,6 +342,7 @@ impl Capture {
         }
         let complete = local.take_final();
         if let Some(text) = local.take_preview() {
+            g.local_evidence(&text, false, &self.bridge);
             let next = preview(&text);
             if g.hint.as_ref() != Some(&next) && (next != Preview::Cleared || g.hint.is_some()) {
                 if let Some(host) = self.bridge.upgrade() {
@@ -322,6 +352,7 @@ impl Capture {
             }
         }
         complete.is_some_and(|text| {
+            g.local_evidence(&text, true, &self.bridge);
             g.record_local(&text);
             self.local_answer(g, &text)
         })
@@ -332,7 +363,10 @@ impl Capture {
         // request or supply a correction. Race the remote recognizer only
         // for a complete, deterministic request in this exact turn. The
         // host receives a generated answer, never the recognized words.
-        if g.turn <= g.retired || !matches!(fast_speech::classify(text), Intent::Other) {
+        if g.turn <= g.retired
+            || g.correction_signalled
+            || !matches!(fast_speech::classify(text), Intent::Other)
+        {
             return false;
         }
         let Some(answer) = crate::nexa_mode::quick_reply(text) else {
@@ -361,6 +395,8 @@ impl Capture {
         let end = g.floor.take_commit();
         if begin {
             g.turn += 1;
+            g.heard_words = false;
+            g.correction_signalled = false;
             g.hint = None;
             g.sealed = None;
             g.shadow = None;
@@ -418,8 +454,12 @@ impl Capture {
             return;
         };
         let text = words.trim();
-        if !complete {
-            if !text.is_empty() {
+        let evidence = fast_speech::evidence(text, complete);
+        if !complete && evidence != Evidence::Stop {
+            if matches!(evidence, Evidence::Words | Evidence::Unclear) {
+                g.heard_words = true;
+            }
+            if evidence == Evidence::Words {
                 host.voice_input(Event::Partial {
                     turn,
                     text: text.into(),
@@ -433,7 +473,7 @@ impl Capture {
         g.sealed = None;
         // A caption is neither a new request nor a reason to lose the
         // previous selection context. Silence and failed ASR stay separate.
-        if fast_speech::ambient_sound(&fast_speech::compact(text)) {
+        if evidence == Evidence::Ambient && !g.heard_words {
             host.voice_input(Event::BackgroundSound { turn });
             return;
         }
@@ -443,8 +483,10 @@ impl Capture {
             .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
             && fast_speech::selector(text)
             && !fast_speech::confirmation(text);
-        let event = if matches!(fast_speech::classify(text), Intent::Stop) {
+        let event = if evidence == Evidence::Stop {
             Event::Stop { turn }
+        } else if evidence != Evidence::Words {
+            Event::Discarded { turn }
         } else if let Some(read_only) = route_final(text, selectable) {
             if !read_only {
                 g.last_request = Some(Instant::now());
@@ -621,15 +663,10 @@ pub(super) fn configure_recognizer(
     setup: &mut serde_json::Value,
     model: &str,
 ) {
-    let slot = match protocol {
-        NativeLiveProtocol::OpenAiRealtime => {
-            &mut setup["session"]["audio"]["input"]["transcription"]
-        }
-        NativeLiveProtocol::QwenRealtime => &mut setup["session"]["input_audio_transcription"],
-        _ => return,
-    };
-    if !model.trim().is_empty() {
-        slot["model"] = json!(model);
+    // WebSocket clients cannot substitute another ASR service for the
+    // transcriber in an Omni session. Keep the model from its protocol profile.
+    if protocol == NativeLiveProtocol::OpenAiRealtime && !model.trim().is_empty() {
+        setup["session"]["audio"]["input"]["transcription"]["model"] = json!(model.trim());
     }
 }
 
@@ -646,7 +683,10 @@ pub(super) async fn run(
     if let Some(model) = host.input_recognizer() {
         configure_recognizer(config.protocol, &mut setup, model);
     }
-    if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+    if matches!(
+        config.protocol,
+        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::OpenRouterRealtime
+    ) {
         setup["session"]["audio"]["input"]["turn_detection"] = serde_json::Value::Null;
     }
     let mut decoder = Decoder::new(false);
@@ -657,7 +697,12 @@ pub(super) async fn run(
     session.phase(LivePhase::Listening, None);
     loop {
         tokio::select! {
-            _=session.cancel.cancelled()=>return Ok(()),
+            _=session.cancel.cancelled()=>{
+                if config.protocol == NativeLiveProtocol::OpenRouterRealtime {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), socket.close(None)).await;
+                }
+                return Ok(());
+            },
             _=watchdog.tick()=>{
                 if let Some(first)=transcripts.waiting.front().filter(|c|c.at.elapsed()>Duration::from_secs(15)){
                     // An unacknowledged commit cannot be dropped safely.
@@ -1167,6 +1212,272 @@ mod tests {
             manager.stop("mic", id).await.unwrap();
             assert!(manager.voice_input_sample_rate("mic", id).is_err());
         }
+    }
+
+    #[test]
+    fn voice_input_partial_noise_never_pauses_and_a_real_stop_cannot_be_undone() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Recipient(tx)));
+        let cap = capture(&opts, LiveMode::OpenAiRealtime, "fixture")
+            .unwrap()
+            .unwrap();
+        for (index, (prefix, caption)) in [
+            ("[noi", "[noise]"),
+            ("（键", "（键盘声）"),
+            ("[no", "[no speech]"),
+            ("嗯", "嗯嗯"),
+            ("u", "um"),
+            ("h", "hmm"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let turn = index as u64 + 1;
+            cap.audio(voice(24_000, 80), 24_000);
+            cap.audio(vec![0; 48 * 560], 24_000);
+            assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
+            cap.notify(turn, prefix, false);
+            assert!(rx.try_recv().is_err(), "{prefix}");
+            cap.notify(turn, caption, true);
+            assert_eq!(rx.try_recv().unwrap(), Event::BackgroundSound { turn });
+        }
+        for (index, text) in ["停", "等等", "先别动", "我自己来", "stop"]
+            .into_iter()
+            .enumerate()
+        {
+            let turn = index as u64 + 7;
+            cap.audio(voice(24_000, 80), 24_000);
+            cap.audio(vec![0; 48 * 560], 24_000);
+            assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
+            cap.notify(turn, text, false);
+            assert_eq!(rx.try_recv().unwrap(), Event::Stop { turn });
+            cap.notify(turn, "[noise]", true);
+            cap.notify(turn, "点发送", true);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn voice_input_noise_chain_never_resumes_over_words_or_replays_a_stop() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Recipient(tx)));
+        let cap = capture(&opts, LiveMode::OpenAiRealtime, "fixture")
+            .unwrap()
+            .unwrap();
+        let noise = "[noise] 【键盘声】 (fan noise)";
+        for (index, partial) in ["", "不对，换第二个", "[unknown]", "Nexa，先别动"]
+            .into_iter()
+            .enumerate()
+        {
+            let turn = index as u64 + 1;
+            cap.audio(voice(24_000, 80), 24_000);
+            cap.audio(vec![0; 48 * 560], 24_000);
+            assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
+            for (end, _) in noise.char_indices().skip(1) {
+                let fragment = &noise[..end];
+                cap.notify(turn, fragment, false);
+                assert!(rx.try_recv().is_err(), "{fragment}");
+                assert_eq!(preview(fragment), Preview::Cleared);
+            }
+            if !partial.is_empty() {
+                let words = format!("{noise} {partial}");
+                cap.notify(turn, &words, false);
+                match index {
+                    1 => assert_eq!(rx.try_recv().unwrap(), Event::Partial { turn, text: words }),
+                    2 => assert!(rx.try_recv().is_err()),
+                    3 => assert_eq!(rx.try_recv().unwrap(), Event::Stop { turn }),
+                    _ => unreachable!(),
+                }
+            }
+            cap.notify(turn, noise, true);
+            if index == 0 {
+                assert_eq!(rx.try_recv().unwrap(), Event::BackgroundSound { turn });
+            } else if index != 3 {
+                assert_eq!(rx.try_recv().unwrap(), Event::Discarded { turn });
+            }
+            cap.notify(turn, "点击发送", true);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn voice_input_streaming_noise_prefixes_do_not_emit_partial_or_preview() {
+        for protocol in [
+            NativeLiveProtocol::OpenAiRealtime,
+            NativeLiveProtocol::QwenRealtime,
+        ] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let opts = options(Arc::new(Recipient(tx)));
+            let mode = if protocol == NativeLiveProtocol::OpenAiRealtime {
+                LiveMode::OpenAiRealtime
+            } else {
+                LiveMode::QwenRealtime
+            };
+            let cap = capture(&opts, mode, "fixture").unwrap().unwrap();
+            let mut pending = Transcripts::default();
+            let mut decoder = Decoder::new(false);
+            for (index, sound) in [
+                "键盘声",
+                "敲 键 盘 声。",
+                "风扇声",
+                "（呼吸声）",
+                "背景，杂音",
+                "[background noise]",
+                "点击声",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let turn = index as u64 + 1;
+                let id = turn.to_string();
+                let rate = protocol.sample_rate();
+                cap.audio(voice(rate, 80), rate);
+                cap.audio(vec![0; rate as usize * 560 / 500], rate);
+                assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
+                pending.commit(turn).unwrap();
+                let mut deliver = |packet: Value| {
+                    for event in decoder.parse(protocol, &packet) {
+                        pending.accept(event, &packet, &cap).unwrap();
+                    }
+                };
+                deliver(json!({"type":"input_audio_buffer.committed","item_id":id}));
+                let mut prefix = String::new();
+                for ch in sound.chars() {
+                    prefix.push(ch);
+                    assert_eq!(preview(&prefix), Preview::Cleared, "{prefix}");
+                    deliver(
+                        json!({"type":"conversation.item.input_audio_transcription.delta","item_id":id,"text":prefix,"delta":ch.to_string()}),
+                    );
+                    assert!(rx.try_recv().is_err(), "{protocol:?}: {prefix}");
+                }
+                deliver(
+                    json!({"type":"conversation.item.input_audio_transcription.completed","item_id":id,"transcript":sound}),
+                );
+                assert_eq!(rx.try_recv().unwrap(), Event::BackgroundSound { turn });
+            }
+            let rate = protocol.sample_rate();
+            let turn = 8;
+            cap.audio(voice(rate, 80), rate);
+            assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
+            cap.notify(turn, "点击", false);
+            assert!(rx.try_recv().is_err());
+            cap.notify(turn, "点击设置", false);
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                Event::Partial {
+                    turn,
+                    text: "点击设置".into()
+                }
+            );
+            cap.notify(turn, "点击设置", true);
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                Event::Final {
+                    turn,
+                    text: "点击设置".into(),
+                    read_only: false
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn voice_input_filler_and_unbracketed_noise_are_not_control_commands() {
+        for text in [
+            "嗯。",
+            "嗯呃",
+            "键盘声",
+            "敲键盘声",
+            "咳嗽声",
+            "风扇声",
+            "背景杂音",
+        ] {
+            assert_eq!(
+                fast_speech::evidence(text, true),
+                Evidence::Ambient,
+                "{text}"
+            );
+        }
+        for text in [
+            "打开静音",
+            "帮我搜索键盘声",
+            "关掉提示音",
+            "不要弄错这个标签",
+        ] {
+            assert_eq!(fast_speech::evidence(text, true), Evidence::Words, "{text}");
+        }
+        assert_eq!(fast_speech::evidence("停", false), Evidence::Stop);
+        assert_eq!(fast_speech::evidence("听不清", true), Evidence::Unclear);
+    }
+
+    #[test]
+    fn voice_input_uncertain_transcript_must_not_resume_a_correction() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Recipient(tx)));
+        let cap = capture(&opts, LiveMode::QwenRealtime, "qwen3-omni-flash-realtime")
+            .unwrap()
+            .unwrap();
+        for (index, final_words) in ["[noise]", "", "   ", "[inaudible]", "[unclear]"]
+            .into_iter()
+            .enumerate()
+        {
+            let turn = index as u64 + 1;
+            cap.audio(voice(16_000, 80), 16_000);
+            cap.audio(vec![0; 32 * 560], 16_000);
+            assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
+            cap.notify(turn - 1, "停", false);
+            cap.notify(turn, "不是这个", false);
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                Event::Partial {
+                    turn,
+                    text: "不是这个".into()
+                }
+            );
+            cap.notify(turn, final_words, true);
+            assert_eq!(rx.try_recv().unwrap(), Event::Discarded { turn });
+            cap.notify(turn, "点第一个", true);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn voice_input_local_correction_reports_only_the_current_turn_once() {
+        struct Pause(mpsc::UnboundedSender<u64>);
+        #[async_trait::async_trait]
+        impl LiveToolBridge for Pause {
+            fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+                vec![]
+            }
+            async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+                panic!("no authority")
+            }
+            fn voice_speech_confirmed(&self, turn: u64) {
+                self.0.send(turn).unwrap();
+            }
+            fn voice_input(&self, _: Event) {
+                panic!("local words must not be forwarded")
+            }
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host: Arc<dyn LiveToolBridge> = Arc::new(Pause(tx));
+        let bridge = Arc::downgrade(&host);
+        let mut gate = Gate {
+            turn: 3,
+            ..Default::default()
+        };
+        for words in ["[noise]", "嗯", "[no"] {
+            gate.local_evidence(words, false, &bridge);
+        }
+        assert!(rx.try_recv().is_err());
+        for words in ["不对", "点错了", "不是这个"] {
+            gate.local_evidence(words, false, &bridge);
+        }
+        assert_eq!(rx.try_recv().unwrap(), 3);
+        gate.retired = 3;
+        gate.correction_signalled = false;
+        gate.local_evidence("不要点", true, &bridge);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

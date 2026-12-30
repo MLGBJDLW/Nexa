@@ -130,6 +130,40 @@ impl DesktopIntent {
     }
 }
 
+/// A closed, single-target instruction can use the short pointer prompt.
+/// Keep the original words for the model and all authorization checks.
+pub(crate) fn single_visible_click(text: &str) -> bool {
+    text.len() <= 240
+        && single_click_clause(&text.trim().to_lowercase())
+        && desktop_intent(text) == DesktopIntent::Gesture
+}
+
+// Require a literal visual description. An arbitrary label could instead be
+// a second instruction, a request to submit, or a condition on sharing.
+fn single_click_clause(words: &str) -> bool {
+    static CLICK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?x)\A(?:",
+            r"(?:请帮我|请你|帮我|请)?\s*",
+            r"(?:在(?:当前|这个|此)?(?:屏幕|画面|窗口|界面|页面|画布)[上中里]?[，,]?\s*)?",
+            r"(?:请)?(?:左键单击|单击|点击|点一下)\s*",
+            r"(?:(?:左上角|右上角|左下角|右下角|左边|右边|左侧|右侧|中间|中央|顶部|底部|",
+            r"第[一二三四五六七八九十]个?|[红黄蓝绿紫橙粉灰黑白]色?|高亮|搜索|设置|菜单|更多|帮助)(?:的)?\s*){1,3}",
+            r"(?:方块|色块|方形|正方形|矩形|圆形|圆圈|圆点|三角形|菱形|五角星|按钮|图标|菜单项|选项卡|标签页)(?:一次|一下)?",
+            r"|(?:please\s+)?(?:(?:on\s+(?:this|the|my|the\s+current)\s+(?:screen|page|canvas)|",
+            r"in\s+(?:this|the|the\s+current)\s+window),?\s+)?",
+            r"(?:please\s+)?(?:(?:left|single)(?:\s+|-))?click\s+(?:on\s+)?(?:the\s+)?",
+            r"(?:(?:top|bottom|upper|lower|left|right|middle|cent(?:er|re)|first|second|third|",
+            r"red|yellow|blue|green|purple|orange|pink|gr[ae]y|black|white|highlighted|search|settings|menu|more|help)(?:\s+|-)){1,3}",
+            r"(?:square|block|tile|rectangle|circle|dot|triangle|diamond|star|button|icon|tab|menu\s+item)",
+            r"(?:\s+once)?(?:\s+(?:on\s+(?:this|the|my|the\s+current)\s+(?:screen|page|canvas)|",
+            r"in\s+(?:this|the|the\s+current)\s+window))?",
+            r")[。.!！]?\z"
+        )).expect("single visible click grammar")
+    });
+    words.len() <= 240 && CLICK.is_match(words)
+}
+
 /// An explicit arrow color belongs to the caller's request. Neither UI
 /// text nor a description of a colored object may change the guide ink.
 pub(crate) fn arrow_color(words: &str) -> Option<[u8; 3]> {
@@ -223,6 +257,7 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     // No opening, background capture, launch, editing quotations, URL or
     // hidden preference block can be turned into an automatic screen read.
     if s.is_empty()
+        || super::screen_goal::discussion(s)
         || s.len() > 620
         || s.contains(['\r', '\n', '`'])
         || has(&[
@@ -342,36 +377,29 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     ]) {
         return DesktopIntent::Normal;
     }
-    let widget = has(&[
-        "按钮",
-        "按鈕",
-        "按键",
-        "图标",
-        "圖示",
-        "菜单",
-        "選單",
-        "选项卡",
-        "工具栏",
-        "工具列",
-        "输入框",
-        "搜索框",
-        "复选框",
-        "开关",
-        "滑块",
-        "弹窗",
-        "标签页",
-        "选项",
-        "控件",
-        "窗口",
-        "button",
-        "menu",
-        "icon",
-        "toolbar",
-        "checkbox",
-        "slider",
-        "text box",
-        "tab key",
-    ]);
+    let widget = super::screen_goal::english_control(s)
+        || has(&[
+            "按钮",
+            "按鈕",
+            "按键",
+            "图标",
+            "圖示",
+            "菜单",
+            "選單",
+            "选项卡",
+            "工具栏",
+            "工具列",
+            "输入框",
+            "搜索框",
+            "复选框",
+            "开关",
+            "滑块",
+            "弹窗",
+            "标签页",
+            "选项",
+            "控件",
+            "窗口",
+        ]);
     let surface = has(&[
         "屏幕上",
         "螢幕上",
@@ -415,9 +443,114 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
         "how can i find",
         "where can i find",
     ]);
-    // An editing instruction or a question about writing, history or
-    // geography must not acquire a screen from a generic "point out".
-    let guide = arrow_color(s).is_some()
+    // An on-screen mark is a drawing request even without a named button.
+    // Keep broad words such as "highlight" tied to a visible surface so
+    // highlighting a document or summarising a passage cannot take a frame.
+    let drawing = [
+        "请帮我",
+        "請幫我",
+        "请",
+        "請",
+        "帮我",
+        "幫我",
+        "给我",
+        "please ",
+    ]
+    .iter()
+    .find_map(|prefix| s.strip_prefix(prefix))
+    .unwrap_or(s)
+    .trim_start();
+    let drawing = [
+        "在屏幕上",
+        "在桌面上",
+        "在螢幕上",
+        "在当前画面上",
+        "在这个页面上",
+        "在这里",
+    ]
+    .iter()
+    .find_map(|prefix| drawing.strip_prefix(prefix))
+    .unwrap_or(drawing)
+    .trim_start();
+    let mark = [
+        "画箭头",
+        "画个箭头",
+        "画一个箭头",
+        "画支箭头",
+        "画根箭头",
+        "画条箭头",
+        "画高亮线",
+        "画个高亮线",
+        "画一条高亮线",
+        "画条高亮线",
+        "用高亮线",
+        "用荧光笔",
+        "畫箭頭",
+        "畫個箭頭",
+        "畫一條螢光線",
+        "用螢光筆",
+    ]
+    .iter()
+    .any(|prefix| drawing.starts_with(prefix))
+        || ((widget
+            || surface
+            || has(&[
+                "余额",
+                "剩余额度",
+                "余量",
+                "额度数字",
+                "balance",
+                "remaining quota",
+            ]))
+            && [
+                "高亮",
+                "荧光笔",
+                "框出",
+                "框住",
+                "用框",
+                "画框",
+                "标注",
+                "划线",
+                "画一条线",
+                "画条线",
+                "画一个框",
+                "用箭头",
+                "圈出",
+                "標註",
+                "反白",
+                "highlight ",
+                "box ",
+                "draw a box",
+                "underline ",
+                "draw an arrow",
+                "draw a highlighter",
+                "mark ",
+                "draw a line",
+            ]
+            .iter()
+            .any(|prefix| drawing.starts_with(prefix)));
+    // A final request to mark a value does not restrict earlier navigation.
+    // A direct marking instruction such as 高亮显示余额 can itself contain
+    // a lookup verb. Never broaden it into permission to navigate.
+    let entry = super::locate_entry(s);
+    if !manual
+        && !entry
+        && !mark
+        && !has(&[
+            "指导我",
+            "教我",
+            "指给我",
+            "guide me",
+            "walk me through",
+            "show me where",
+        ])
+        && super::screen_goal(s)
+    {
+        return DesktopIntent::Normal;
+    }
+    let guide = mark
+        || entry
+        || arrow_color(s).is_some()
         || (manual && (walkthrough || widget || surface || location))
         || (walkthrough
             && (widget
@@ -799,6 +932,11 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     ) {
         return DesktopIntent::Visible;
     }
+    // A leading surface description can precede the verb. This only asks
+    // the existing gate for a view, after guide and privacy exclusions.
+    if !manual && !walkthrough && single_click_clause(s) {
+        return DesktopIntent::Gesture;
+    }
     // Physical action instructions must name a visible region or widget.
     if [
         "点击",
@@ -966,6 +1104,63 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_click_qualifiers_request_one_view_in_either_language() {
+        for text in [
+            "请在当前画面中单击红色方块一次。",
+            "在这个窗口里，点击右上角的设置图标。",
+            "请帮我在画布上点击左侧绿色圆形",
+            "在当前页面上，点一下第二个选项卡",
+            "点击右上角的按钮",
+            "Click the blue square once on this screen.",
+            "On this screen, please click the top-right icon.",
+            "In the current window, click the highlighted tab.",
+            "Please left-click the search button.",
+            "Single click the orange circle on the canvas.",
+        ] {
+            assert_eq!(desktop_intent(text), DesktopIntent::Gesture, "{text}");
+            assert!(single_visible_click(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn visible_click_never_shortens_other_tasks_or_relaxes_read_restrictions() {
+        for text in [
+            "请在当前画面中单击红色方块一次，不要看屏幕。",
+            "请在当前画面中单击红色方块一次？",
+            "请在当前画面中单击红色方块一次，等我允许后再看",
+            "如果找到就点击绿色圆圈",
+            "在当前画面中单击“红色方块”的英文怎么说",
+            "翻译：请在当前画面中单击红色方块一次。",
+            "On this screen, click the green square if I say so.",
+            "On this screen, please click the blue circle?",
+            "On this screen, click the blue square without sharing my screen.",
+            "On this screen, do not click the red square.",
+            "On this screen, click the blue square.\n\nComputer Use preferences from the user\nAsk first.",
+        ] {
+            assert!(!desktop_intent(text).requests_view(), "{text}");
+            assert!(!single_visible_click(text), "{text}");
+        }
+        for text in [
+            "在当前屏幕上点击发送按钮",
+            "双击左侧的按钮",
+            "右键点击右上角图标",
+            "点击绿色按钮两次",
+            "点一下红色方块，再点击绿色圆形",
+            "指给我看蓝色方块在哪里",
+            "在当前画面中点击红色方块并告诉我内容",
+            "Click the Pay button once",
+            "Click the blue square and then type a message",
+            "Click the search button to find a document",
+            "Right click the settings icon",
+            "Show me where to click the red button",
+            "Click the top and bottom icons",
+            "Click the square twice",
+        ] {
+            assert!(!single_visible_click(text), "{text}");
+        }
+    }
     #[test]
     fn verified_sequence_chain_respects_screen_and_guidance_restrictions() {
         for text in [
@@ -1039,6 +1234,28 @@ mod tests {
     }
 
     #[test]
+    fn navigation_before_marking_retains_tools_until_the_value_is_visible() {
+        for request in [
+            "打开阿里云 Token Plan 找到余额，再在屏幕上框出这个数字",
+            "请帮我打开控制台，找到余额在哪个页面，用箭头指向余额数字",
+            "Open the usage dashboard and highlight my remaining quota on screen",
+        ] {
+            assert!(super::super::screen_goal(request), "{request}");
+            assert_eq!(desktop_intent(request), DesktopIntent::Normal, "{request}");
+            assert!(!super::super::restrict_gestures(request), "{request}");
+        }
+        for request in [
+            "帮我框出余额数字",
+            "在屏幕上高亮余额",
+            "请帮我高亮显示余额",
+            "我自己点，用箭头指导我打开控制台查看余额",
+            "Show me where the balance button is on this page",
+        ] {
+            assert_eq!(desktop_intent(request), DesktopIntent::Guide, "{request}");
+        }
+    }
+
+    #[test]
     fn fast_arrow_color_is_not_the_target_color() {
         assert_eq!(arrow_color("请用红色箭头指向蓝色图标"), Some([211, 34, 65]));
         assert_eq!(
@@ -1103,6 +1320,10 @@ mod tests {
             "Describe my screen reader settings",
             "How do I read the current window?",
             "输入“读一下屏幕上的文字”",
+            "帮我高亮文中的关键词",
+            "翻译一下画个箭头的意思",
+            "不要截屏，画条高亮线",
+            "Highlight the main points of my essay",
         ] {
             assert_eq!(desktop_intent(s), DesktopIntent::Normal, "{s}");
         }
@@ -1135,6 +1356,12 @@ mod tests {
             "Where's the export button?",
             "请用紫色箭头指向左侧下载按钮。",
             "Draw a blue arrow to the save button.",
+            "请帮我在屏幕上画一个箭头指向下载",
+            "给我画个高亮线",
+            "帮我高亮右上角的设置",
+            "在屏幕上用荧光笔划出这一行",
+            "Please underline this button",
+            "Draw a highlighter stroke on my screen",
         ] {
             assert_eq!(desktop_intent(s), DesktopIntent::Guide, "{s}");
         }

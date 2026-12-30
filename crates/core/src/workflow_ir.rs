@@ -474,13 +474,64 @@ impl WorkflowIr {
         }
         let status = data["status"].as_str().unwrap_or_default();
         let switched = matches!(status, REUSED | "window_switched");
+        let native_activation = match action {
+            "switch_app" => Some("existing_window"),
+            "activate_installed" => Some("installed_application"),
+            _ => None,
+        };
+        // A verified compound search takes a new baseline after focusing
+        // the field or typing. It still has to start at the exact source
+        // frame and end at a strictly newer, receiver-bound observation.
+        let search = status == "submitted"
+            && data["browserSearchVerified"] == true
+            && crate::live_analysis::control_session::combined_query(&args)
+            && args["frame"].as_u64().is_some_and(|source| {
+                source > 0
+                    && data["baselineFrame"]
+                        .as_u64()
+                        .zip(frame)
+                        .is_some_and(|(baseline, next)| source <= baseline && baseline < next)
+            });
         let bound = observed
             && evidence["delivery"] == "delivered"
             && evidence["effectObserved"] == true
             && evidence["uncertain"] == false
             && data["inputEpochMatched"] == true
             && frame.is_some_and(|n| matched_view(status, n, data))
-            && if switched {
+            && if let Some(path) = native_activation {
+                // The typed Windows adapter does not dispatch open_app. It
+                // consumes one bound source frame and verifies a distinct
+                // foreground receiver after the switch or registered launch.
+                // An observation-only control bar has no input receiver, so
+                // sameReceiver can be null. foregroundChanged must still be true.
+                status == REUSED
+                    && args.as_object().is_some_and(|fields| fields.len() == 2)
+                    && data["activationPath"] == path
+                    && data["appForegroundVerified"] == true
+                    && data["foregroundVerified"] == true
+                    && data["foregroundChanged"] == true
+                    && matches!(
+                        data.get("sameReceiver"),
+                        Some(Value::Bool(false) | Value::Null)
+                    )
+                    && data["fullDesktop"] == true
+                    && data["cropped"] == false
+                    && data["sameView"] == true
+                    && args["frame"]
+                        .as_u64()
+                        .zip(frame)
+                        .is_some_and(|(source, next)| {
+                            source > 0
+                                && source < next
+                                && data["sourceFrame"] == source
+                                && data["baselineFrame"] == source
+                        })
+                    && evidence["effectVerified"] == true
+                    && evidence["verifiedEffect"] == "foreground_changed_or_activated"
+                    && evidence["viewCheck"] == "verified_foreground"
+                    && !tool_result_effect_may_have_occurred(artifacts)
+                    && !artifacts.is_some_and(|a| a["actionOutcomeUnknown"] == true)
+            } else if switched {
                 evidence["effectVerified"] == true
                     && ((status == REUSED && action == "open_app")
                         || (status == "window_switched"
@@ -488,7 +539,7 @@ impl WorkflowIr {
             } else {
                 args["frame"].is_u64()
                     && data["sourceFrame"] == args["frame"]
-                    && data["baselineFrame"] == args["frame"]
+                    && (data["baselineFrame"] == args["frame"] || search)
             };
         self.record_gate("desktop-observation",bound,if bound{
             "The post-input view is bound to the Fast action, receiver and physical input epoch."
@@ -556,6 +607,28 @@ impl WorkflowIr {
                         && gate.required
                         && gate.passed != Some(true)
                 }))
+    }
+
+    /// An ordinary tab needs a separate, pixel-bearing observation after an
+    /// interaction. Recovery, terminal closure and multi-target reconciliation
+    /// have their own evidence requirements and cannot use this shortcut.
+    pub(crate) fn browser_session_gate_passed(&self) -> Option<bool> {
+        if self.has_pending_local_targets()
+            || self.checkpoint.browser_recovery_active
+            || self
+                .completion_contract
+                .browser_terminal_closure_evidence
+                .is_required()
+        {
+            return None;
+        }
+        self.verification_gates
+            .iter()
+            .find(|gate| {
+                gate.kind == VerificationGateKind::BrowserSessionObservation
+                    && self.completion_gate_is_enforced(gate)
+            })?
+            .passed
     }
 
     pub(crate) fn has_pending_local_targets(&self) -> bool {
@@ -825,6 +898,30 @@ impl WorkflowIr {
     /// Build the first Nexus reconnaissance wave from the validated DAG.
     /// Workers are deliberately read-only: file mutations remain owned by the
     /// parent agent or an explicitly isolated patch workspace.
+    /// Scope only the host-generated wave to the worker registry. Explicit
+    /// model requests still go through strict preflight and may not widen
+    /// the user's allowlist. An empty intersection stays explicitly empty.
+    pub fn scoped_reconnaissance_batch(
+        &self,
+        user_objective: &str,
+        batch_schema: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        let mut args = self.reconnaissance_batch_arguments(user_objective)?;
+        let scope = batch_schema
+            .pointer("/properties/tasks/items/properties/allowed_tools")
+            .unwrap_or(&serde_json::Value::Null);
+        let offered = scope
+            .pointer("/items/enum")
+            .and_then(serde_json::Value::as_array);
+        let maximum = scope["maxItems"].as_u64().unwrap_or(u64::MAX);
+        for task in args["tasks"].as_array_mut()? {
+            let tools = task["allowed_tools"].as_array_mut()?;
+            tools.retain(|name| offered.is_some_and(|names| names.contains(name)));
+            tools.truncate(usize::try_from(maximum).unwrap_or(usize::MAX));
+        }
+        Some(args)
+    }
+
     pub fn reconnaissance_batch_arguments(
         &self,
         user_objective: &str,
@@ -840,6 +937,9 @@ impl WorkflowIr {
         }
 
         const READ_ONLY_TOOLS: &[&str] = &[
+            "list_dir",
+            "get_document_info",
+            "compare_documents",
             "code_intelligence",
             "glob_files",
             "search_files",
@@ -863,10 +963,10 @@ impl WorkflowIr {
                 serde_json::json!({
                     "id": node.id,
                     "task": format!("{} Do not edit files; return independent findings for the parent agent.", node.title),
-                    "role": "independent repository reconnaissance specialist",
+                    "role_id": if node.model_policy == ModelRoutingClass::IndependentReviewer { "critic" } else { "researcher" },
                     "model_policy": &node.model_policy,
                     "context": format!("Parent objective: {user_objective}"),
-                    "expected_output": "A structured evidence report with claims, evidence, files touched, tests, and uncertainties.",
+                    "expected_output": "Return the strongest evidence for this assignment, its concrete source, uncertainties and the next check for the parent. Do not duplicate the sibling's assignment.",
                     "acceptance_criteria": [
                         "Separate verified observations from inference.",
                         "Cite concrete files, symbols, commands, or sources.",
@@ -3206,6 +3306,8 @@ pub fn compile_workflow_ir(
 ) -> Result<WorkflowIr, String> {
     let parallel_recon = (nexus_enabled || profile.profile.is_ultra())
         && plan.steps.len() > 1
+        && plan.delegation.max_workers >= 2
+        && profile.max_calls_per_turn.is_none_or(|calls| calls >= 2)
         && plan_supports_parallel_reconnaissance(plan);
     let retry_policy = WorkflowRetryPolicy {
         max_attempts: profile.retry_limit.saturating_add(1),
@@ -3213,14 +3315,13 @@ pub fn compile_workflow_ir(
     };
     let mut nodes = Vec::new();
     if parallel_recon {
-        for (id, title) in [
-            (
-                "runtime-recon-surface",
-                "Map the relevant files, symbols, sources, and constraints without editing.",
-            ),
+        let (surface, risk, tools) = reconnaissance_scope(plan);
+        for (id, title, model_policy) in [
+            ("runtime-recon-surface", surface, ModelRoutingClass::Fast),
             (
                 "runtime-recon-risk",
-                "Independently inspect likely failure modes, risks, and verification strategy without editing.",
+                risk,
+                ModelRoutingClass::IndependentReviewer,
             ),
         ] {
             nodes.push(WorkflowNode {
@@ -3231,18 +3332,8 @@ pub fn compile_workflow_ir(
                 title: title.to_string(),
                 dependencies: Vec::new(),
                 parallel_group: Some("reconnaissance".to_string()),
-                model_policy: ModelRoutingClass::Fast,
-                allowed_tools: vec![
-                    "code_intelligence".to_string(),
-                    "glob_files".to_string(),
-                    "search_files".to_string(),
-                    "read_file".to_string(),
-                    "read_files".to_string(),
-                    "search_knowledge_base".to_string(),
-                    "retrieve_evidence".to_string(),
-                    "web_search".to_string(),
-                    "fetch_url".to_string(),
-                ],
+                model_policy,
+                allowed_tools: tools.clone(),
                 isolation: WorkflowIsolation::SharedReadOnly,
                 write_scope: Vec::new(),
                 retry_policy: retry_policy.clone(),
@@ -3590,6 +3681,51 @@ fn tool_may_mutate_workspace(tool: &str) -> bool {
     )
 }
 
+// Shape automatic tasks from their source policy. The parent registry
+// narrows these recommendations again when the worker is admitted.
+fn reconnaissance_scope(plan: &AgentTaskPlan) -> (&'static str, &'static str, Vec<String>) {
+    let mut tools = Vec::new();
+    let pair = match plan.route_kind.as_str() {
+        "WebLookup" => (
+            "Locate first-party sources that directly answer the question. Report URLs, dates and the supported claims.",
+            "Look independently for contradicting evidence, scope differences and superseded information. Cite the sources that could change the answer.",
+        ),
+        "KnowledgeRetrieval" | "CollectionFocused" => (
+            "Find the strongest passages in the selected sources. Return exact document and chunk references.",
+            "Check the selected sources independently for conflicting versions, exceptions and missing evidence. Return the conflicting references.",
+        ),
+        "FileOperation" => {
+            tools.extend(["list_dir", "read_file", "read_files", "get_document_info", "compare_documents", "glob_files", "search_files"]);
+            (
+                "Inspect the requested files and map the content and structure the parent must preserve.",
+                "Independently check the requested deliverable against file formats and constraints. Identify likely losses and concrete acceptance checks.",
+            )
+        },
+        _ => {
+            tools.extend(["code_intelligence", "glob_files", "search_files", "read_file", "read_files", "list_dir"]);
+            (
+                "Trace the relevant entry points, symbols and dependencies. Cite the smallest set of files that explains current behavior.",
+                "Trace a failure path independently. Identify conflicting assumptions, existing regression tests and a concrete test that could falsify the proposed change.",
+            )
+        },
+    };
+    if matches!(
+        plan.route_kind.as_str(),
+        "KnowledgeRetrieval" | "CollectionFocused"
+    ) || plan.source_scope_count > 0
+    {
+        tools.extend(["search_knowledge_base", "retrieve_evidence"]);
+    }
+    if plan.evidence_policy.allow_web {
+        tools.extend(["web_search", "fetch_url"]);
+    }
+    (
+        pair.0,
+        pair.1,
+        tools.into_iter().map(String::from).collect(),
+    )
+}
+
 fn plan_supports_parallel_reconnaissance(plan: &AgentTaskPlan) -> bool {
     match plan.delegation.mode {
         DelegationMode::Disabled => false,
@@ -3715,6 +3851,85 @@ mod tests {
     }
 
     #[test]
+    fn explicit_parallel_requests_bypass_length_heuristics_but_respect_disabled_routes() {
+        let wave = |prompt: &str, route: &str| {
+            let plan = build_task_plan(TaskPlanningInput::for_route(prompt, route, false, 0));
+            compile_workflow_ir(&plan, &profile(), true)
+                .unwrap()
+                .reconnaissance_batch_arguments(prompt)
+        };
+        assert!(wave("用子代理并行检查代码", "CodebaseOperation").is_some());
+        assert!(wave("用子代理并行点击按钮", "InteractionOperation").is_none());
+        assert!(wave(
+            "Check multiple modules and investigate this regression. No subagents.",
+            "CodebaseOperation"
+        )
+        .is_none());
+        let long = format!("{}，不要使用子智能体", "比较所有模块，检查细节".repeat(30));
+        assert!(wave(&long, "CodebaseOperation").is_none());
+    }
+
+    #[test]
+    fn automatic_reconnaissance_intersects_the_host_allowlist_before_preflight() {
+        let workflow = compile_workflow_ir(&plan(), &profile(), true).unwrap();
+        for (allowed, expected) in [
+            (
+                serde_json::json!({"items":{"enum":["read_file","run_shell"]}}),
+                serde_json::json!(["read_file"]),
+            ),
+            (serde_json::json!({"maxItems":0}), serde_json::json!([])),
+            (
+                serde_json::json!({"items":{"enum":["run_shell"]}}),
+                serde_json::json!([]),
+            ),
+        ] {
+            let schema = serde_json::json!({"properties":{"tasks":{"items":{"properties":{"allowed_tools":allowed}}}}});
+            let wave = workflow
+                .scoped_reconnaissance_batch("Investigate", &schema)
+                .unwrap();
+            for task in wave["tasks"].as_array().unwrap() {
+                assert_eq!(task["allowed_tools"], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_workers_use_only_the_requested_sources_and_their_own_roles() {
+        for (kind, included, forbidden) in [
+            ("WebLookup", "web_search", "read_file"),
+            ("KnowledgeRetrieval", "retrieve_evidence", "read_file"),
+            ("CodebaseOperation", "code_intelligence", "web_search"),
+            ("FileOperation", "get_document_info", "web_search"),
+        ] {
+            let mut plan = build_task_plan(TaskPlanningInput::for_route(
+                "Investigate multiple sources and compare the evidence",
+                kind,
+                kind == "KnowledgeRetrieval",
+                0,
+            ));
+            plan.delegation.mode = DelegationMode::Recommended;
+            let workflow = compile_workflow_ir(&plan, &profile(), true).unwrap();
+            let batch = workflow
+                .reconnaissance_batch_arguments(&plan.objective)
+                .unwrap();
+            let tasks = batch["tasks"].as_array().unwrap();
+            assert_eq!(tasks.len(), 2);
+            assert_ne!(tasks[0]["role_id"], tasks[1]["role_id"]);
+            for task in tasks {
+                let tools = task["allowed_tools"].as_array().unwrap();
+                assert!(tools.iter().any(|t| t == included), "{kind}: {tools:?}");
+                assert!(!tools.iter().any(|t| t == forbidden), "{kind}: {tools:?}");
+            }
+            let mut limited = profile();
+            limited.max_calls_per_turn = Some(1);
+            let workflow = compile_workflow_ir(&plan, &limited, true).unwrap();
+            assert!(workflow
+                .reconnaissance_batch_arguments(&plan.objective)
+                .is_none());
+        }
+    }
+
+    #[test]
     fn compiler_builds_a_valid_parallel_dag_with_gates() {
         let workflow = compile_workflow_ir(&plan(), &profile(), true).unwrap();
         assert!(workflow.validate().is_ok());
@@ -3739,11 +3954,10 @@ mod tests {
                 .all(|task| task.get("timeout_secs").is_none()),
             "controller reconnaissance must not invent a worker wall-clock deadline"
         );
-        assert!(args["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|task| task["model_policy"] == "fast"));
+        assert_eq!(args["tasks"][0]["role_id"], "researcher");
+        assert_eq!(args["tasks"][0]["model_policy"], "fast");
+        assert_eq!(args["tasks"][1]["role_id"], "critic");
+        assert_eq!(args["tasks"][1]["model_policy"], "independentReviewer");
         assert!(args["tasks"].as_array().unwrap().iter().all(|task| {
             !task["allowed_tools"]
                 .as_array()
@@ -5352,6 +5566,173 @@ mod tests {
                 workflow.completion_allowed(),
                 "read-only browser action `{action}` must not invalidate a fresh observation"
             );
+        }
+    }
+
+    #[test]
+    fn page_search_intermediate_baseline_requires_verified_submission_and_fresh_receiver() {
+        use serde_json::json;
+        let plan = interaction_plan("Capture this app window, click Search, then verify it");
+        let mut receipt = json!({"data":{"frame":24,"sourceFrame":20,"baselineFrame":23,
+            "captureMs":8,"sameReceiver":true,"inputEpochMatched":true,"status":"submitted",
+            "browserSearchVerified":true,"evidence":{"delivery":"delivered","effectObserved":true,"uncertain":false}}});
+        let accepted = |args: &serde_json::Value, receipt: &serde_json::Value| {
+            let mut ir = compile_workflow_ir(&plan, &balanced_profile(), false).unwrap();
+            ir.observe_fast_desktop(&args.to_string(), false, Some(receipt));
+            ir.completion_allowed()
+        };
+        let args =
+            json!({"action":"click","frame":20,"x":300,"y":150,"text":"query","submit":true});
+        assert!(accepted(&args, &receipt));
+        assert!(accepted(
+            &json!({"action":"type","frame":20,"text":"query","submit":true}),
+            &receipt
+        ));
+        for key in [
+            "sourceFrame",
+            "baselineFrame",
+            "sameReceiver",
+            "inputEpochMatched",
+            "status",
+            "browserSearchVerified",
+            "captureMs",
+        ] {
+            let mut missing = receipt.clone();
+            missing["data"][key] = serde_json::Value::Null;
+            assert!(!accepted(&args, &missing), "{key}");
+        }
+        for baseline in [19, 24, 25] {
+            let mut stale = receipt.clone();
+            stale["data"]["baselineFrame"] = json!(baseline);
+            assert!(!accepted(&args, &stale));
+        }
+        assert!(!accepted(
+            &json!({"action":"press","frame":20,"key_sequence":"enter"}),
+            &receipt
+        ));
+        assert!(!accepted(
+            &json!({"action":"click","frame":20,"x":300,"y":150}),
+            &receipt
+        ));
+        receipt["data"]["evidence"]["uncertain"] = json!(true);
+        assert!(!accepted(&args, &receipt));
+    }
+
+    #[test]
+    fn fast_desktop_workflow_binds_native_activation_to_a_verified_foreground_transition() {
+        use crate::live_analysis::control_session::{readback_evidence, View, REUSED};
+        use serde_json::{json, Value};
+
+        let plan = interaction_plan("Capture this app window, click Save, then verify it");
+        let make = || compile_workflow_ir(&plan, &balanced_profile(), false).unwrap();
+        let accepts = |args: &Value, receipt: &Value, error: bool| {
+            let mut state = make();
+            state.observe_fast_desktop(&args.to_string(), error, Some(receipt));
+            state.completion_allowed()
+        };
+        for (action, path) in [
+            ("switch_app", "existing_window"),
+            ("activate_installed", "installed_application"),
+        ] {
+            let args = json!({"action":action,"frame":7});
+            let mut data = json!({
+                "frame":8,"sourceFrame":7,"baselineFrame":7,"captureMs":8,
+                "status":REUSED,"activationPath":path,"appForegroundVerified":true,
+                "foregroundVerified":true,"foregroundChanged":true,"inputEpochMatched":true,
+                "sameReceiver":false,"sameView":true,"fullDesktop":true,"cropped":false
+            });
+            // Use the adapter's actual proof generator. Identical pixels
+            // across different native windows are not identity evidence.
+            let view = View {
+                number: 8,
+                jpeg: String::new(),
+                changed: false,
+            };
+            let proof = readback_evidence(REUSED, Some(7), &view, &data, false);
+            data["evidence"] = proof;
+            let receipt = json!({"data":data});
+            assert!(accepts(&args, &receipt, false), "{action}");
+            let mut from_panel = receipt.clone();
+            from_panel["data"]["sameReceiver"] = Value::Null;
+            assert!(accepts(&args, &from_panel, false));
+            assert!(!accepts(&args, &receipt, true));
+            assert!(!accepts(
+                &json!({"action":action,"frame":6}),
+                &receipt,
+                false
+            ));
+            assert!(!accepts(
+                &json!({"action":action,"frame":7,"app":"other"}),
+                &receipt,
+                false
+            ));
+
+            for (key, bad) in [
+                (
+                    "/data/activationPath",
+                    json!(if action == "switch_app" {
+                        "installed_application"
+                    } else {
+                        "existing_window"
+                    }),
+                ),
+                ("/data/activationPath", json!("visible_icon")),
+                ("/data/appForegroundVerified", json!(false)),
+                ("/data/foregroundVerified", json!(false)),
+                ("/data/foregroundChanged", json!(false)),
+                ("/data/foregroundChanged", Value::Null),
+                ("/data/sameReceiver", json!(true)),
+                ("/data/sameView", json!(false)),
+                ("/data/fullDesktop", json!(false)),
+                ("/data/cropped", json!(true)),
+                ("/data/frame", json!(7)),
+                ("/data/sourceFrame", json!(6)),
+                ("/data/baselineFrame", json!(6)),
+                ("/data/captureMs", Value::Null),
+                ("/data/inputEpochMatched", json!(false)),
+                ("/data/evidence/uncertain", json!(true)),
+                ("/data/evidence/effectObserved", json!(false)),
+                ("/data/evidence/effectVerified", json!(false)),
+                ("/data/evidence/verifiedEffect", Value::Null),
+                ("/data/evidence/viewCheck", json!("inspect_view")),
+            ] {
+                let mut broken = receipt.clone();
+                *broken.pointer_mut(key).unwrap() = bad;
+                assert!(!accepts(&args, &broken, false), "{action} {key}");
+            }
+            let mut uncertain = receipt.clone();
+            uncertain["sideEffect"] = json!("may_have_occurred");
+            assert!(!accepts(&args, &uncertain, false));
+            let mut same = receipt.clone();
+            same["data"]["sameReceiver"] = json!(true);
+            same["data"]["foregroundChanged"] = json!(false);
+            same["data"]["status"] = json!("input_delivered");
+            // An ordinary same-window readback cannot substitute for an
+            // activation, even after a second successful inspection.
+            let mut state = make();
+            state.observe_fast_desktop(&args.to_string(), false, Some(&same));
+            state.observe_fast_desktop(
+                r#"{"action":"observe"}"#,
+                false,
+                Some(
+                    &json!({"data":{"frame":9,"captureMs":3,"status":"inspection",
+                    "evidence":{"delivery":"not_sent"}}}),
+                ),
+            );
+            assert!(!state.completion_allowed());
+
+            let mut pending = make();
+            pending.observe_tool_result_with_arguments(
+                "original",
+                "computer_control",
+                Some(r#"{"action":"invoke","window_id":42,"observation_id":"before"}"#),
+                false,
+                Some(&json!({"artifacts":{"kind":"computerControl"},
+                    "data":{"windowId":42,"inputDelivered":true,"targetVerified":true}})),
+                "Sent to the original window.",
+            );
+            pending.observe_fast_desktop(&args.to_string(), false, Some(&receipt));
+            assert!(!pending.completion_allowed());
         }
     }
 

@@ -29,10 +29,14 @@ async fn frame(
 }
 
 impl WslRelay {
-    pub(super) async fn start(state: BridgeState) -> Result<Self> {
+    pub(super) async fn start(state: BridgeState, distribution: Option<&str>) -> Result<Self> {
         let system = std::env::var_os("SystemRoot")
             .ok_or_else(|| error("Windows system root unavailable"))?;
-        let mut child = Command::new(PathBuf::from(&system).join("System32/wsl.exe"))
+        let mut cmd = Command::new(PathBuf::from(&system).join("System32/wsl.exe"));
+        if let Some(name) = distribution {
+            cmd.args(["--distribution", name]);
+        }
+        let mut child = cmd
             .args([
                 "--cd",
                 "/",

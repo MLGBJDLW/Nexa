@@ -249,8 +249,8 @@ pub async fn discover_shells() -> ShellDiscovery {
     result
 }
 
-#[cfg(any(windows, test))]
-fn parse_wsl_distributions(bytes: &[u8]) -> Vec<String> {
+/// Parse a quiet WSL inventory without starting any distribution.
+pub fn parse_wsl_distributions(bytes: &[u8]) -> Vec<String> {
     let text = if bytes.starts_with(&[0xff, 0xfe])
         || bytes.iter().skip(1).step_by(2).take(16).any(|b| *b == 0)
     {

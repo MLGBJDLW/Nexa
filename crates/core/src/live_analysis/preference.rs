@@ -59,7 +59,8 @@ fn voice_account_config(
         |host| format!("{label} · {host}"),
     );
     Ok(serde_json::from_value(serde_json::json!({
-        "id":id,"name":name,"provider":provider,"model":account.protocol.default_model(),"baseUrl":account.base_url,
+        "id":id,"name":name,"provider":provider,
+        "model":account.protocol.default_model_for_connection(account.base_url.as_deref()),"baseUrl":account.base_url,
         "apiKey":key,"isDefault":false,"createdAt":"","updatedAt":""
     }))?)
 }
@@ -233,6 +234,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn qwen_omni_default_matches_the_saved_host_without_overriding_a_choice() {
+        use crate::live_analysis::NativeLiveConfig;
+        let db = Database::open_memory().unwrap();
+        let protocol = NativeLiveProtocol::QwenRealtime;
+        let workspace_model = "qwen3.8-omni-flash-realtime";
+        let legacy_model = "qwen3.5-omni-flash-realtime";
+        for (host, workspace) in [
+            ("ws-demo.cn-beijing.maas.aliyuncs.com", true),
+            ("ws-demo.ap-southeast-1.maas.aliyuncs.com", true),
+            ("dashscope.aliyuncs.com", false),
+            ("dashscope-intl.aliyuncs.com", false),
+        ] {
+            let base = format!("https://{host}/compatible-mode/v1");
+            let id = db
+                .save_voice_account(protocol, Some(base.clone()), "fixture")
+                .unwrap();
+            let account = db.get_live_connection(&id).unwrap();
+            let expected = if workspace {
+                workspace_model
+            } else {
+                legacy_model
+            };
+            assert_eq!(account.model, expected);
+            let catalog = NativeLiveProtocol::duplex_catalog(
+                crate::llm::ProviderType::AlibabaModelStudio,
+                Some(&base),
+                true,
+            );
+            assert_eq!(catalog[&protocol][0], expected);
+            assert_eq!(catalog[&protocol].contains(&workspace_model), workspace);
+            let config = NativeLiveConfig {
+                protocol,
+                model: workspace_model.into(),
+                api_key: account.api_key,
+                base_url: protocol.connection_endpoint(Some(&base), None).unwrap(),
+            };
+            let request = config.request();
+            if workspace {
+                let request = request.unwrap();
+                assert_eq!(request.uri().host(), Some(host));
+                assert_eq!(
+                    request.uri().query(),
+                    Some("model=qwen3.8-omni-flash-realtime")
+                );
+                let mut setup = config.setup("voice", true, true);
+                crate::live_analysis::voice_input::configure_recognizer(
+                    protocol,
+                    &mut setup,
+                    "external-asr",
+                );
+                assert_eq!(
+                    setup["session"]["input_audio_transcription"]["model"],
+                    "qwen3-asr-flash-realtime"
+                );
+                assert_eq!(setup["session"]["turn_detection"]["type"], "semantic_vad");
+            } else {
+                assert!(request.is_err());
+            }
+            let saved = DuplexPreference {
+                connection_id: id,
+                protocol,
+                model: legacy_model.into(),
+                voice: None,
+            };
+            db.save_duplex_preference(&saved).unwrap();
+            assert_eq!(db.load_duplex_preference().unwrap(), Some(saved));
+        }
+    }
+
+    #[test]
     fn dedicated_accounts_preserve_authority_and_stay_out_of_text_routes() {
         let db = Database::open_memory().unwrap();
         let protocol = NativeLiveProtocol::QwenRealtime;
@@ -254,6 +325,7 @@ mod tests {
         let saved = db.dedicated_voice_connections().unwrap().pop().unwrap();
         assert_eq!(saved.api_key, key);
         assert_eq!(saved.base_url, base);
+        assert_eq!(saved.model, choice.model);
         let raw: String = db
             .conn()
             .query_row("SELECT value FROM app_config WHERE key=?1", [&id], |r| {

@@ -7,6 +7,10 @@
 | [UX quality bar](UX_QUALITY_BAR.md) | Interaction, presentation, accessibility, and acceptance |
 | [Internationalization](I18N_GUIDELINES.md) | Namespace JSON, generated files, and locale review |
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
+| [编排系统研究与取舍](ORCHESTRATION_STUDY.zh-CN.md) | T3 Code、Nexus、顾问与执行分工、ACP 身份和任务恢复 |
+| [Nexa Mode 从当前界面接手任务](SCREEN_AGENT_RECOVERY.zh-CN.md) | 模糊目标、已有页签、跨应用控件定位、已填检索词和真实界面闭环测试 |
+| [Nexa Mode、Computer Use 与 Chat 的 API 延迟对照](INTERACTIVE_LATENCY.zh-CN.md) | 各供应商的通用路径、实测、失败案例与复跑方法 |
+| [六条 API 路由与实时语音回归](API_CONTROL_REVIEW.zh-CN.md) | 单击与独立回读、供应商实测、百炼思考档位和 OpenRouter 双工兼容 |
 | [Nexa Mode and mobile acceptance, December 29](R7_VALIDATION.zh-CN.md) | Local checks, controls, workflows, comparison results and remaining hardware tests |
 | [Duplex voice and catalog coverage, December 29](R7_DUPLEX_MODELS.zh-CN.md) | Shared source, protocol identity, regional voices, upgrades and exclusions |
 | [Text, reasoning, agent and decision models, December 29](R7_TEXT_MODELS.md) | Per-provider inventory, account limits, retired IDs, structured output and ACP launch pins |

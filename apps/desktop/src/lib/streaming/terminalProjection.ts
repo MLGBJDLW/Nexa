@@ -13,6 +13,7 @@ import type { StreamToolEntities } from './toolEntities';
 
 export interface StreamTerminalProjectionState {
   _tools?: StreamToolEntities;
+  controlReply?: string | null;
   pendingApprovals?: unknown[];
   isStreaming: boolean;
   waitingForSubagents?: boolean;
@@ -129,6 +130,7 @@ export function applyStreamResetProjection(
   reason: string,
   options: { clearTools?: boolean; discardSample?: boolean } = {},
 ): void {
+  if (state.controlReply !== undefined) state.controlReply = null;
   state.streamText = '';
   state.thinkingText = '';
   state.isThinking = false;
@@ -184,6 +186,9 @@ export function applyTerminalProjection(
     errorMessage?: string | null;
   },
 ): void {
+  // A cancelled launch cannot be resurrected by a late completion. A
+  // completed snapshot alone can precede the real terminal message.
+  if (state.controlReply !== undefined && input.toolStatus !== 'done') state.controlReply = undefined;
   state.isStreaming = false;
   state.pendingApprovals = [];
   state.isThinking = false;

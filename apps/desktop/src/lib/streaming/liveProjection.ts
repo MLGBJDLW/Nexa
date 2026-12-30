@@ -167,6 +167,14 @@ export function applyDoneEvent(
   const finalReply = input.messageTruncated === true && state.streamText.trim()
     ? state.streamText
     : doneText ?? state.streamText;
+  // Chat intentionally keeps partial output on interruption. A control-bar
+  // caption needs the successful terminal message, not a retained draft.
+  // Only explicit transport truncation can make the streamed text authoritative.
+  if (state.controlReply !== undefined) {
+    state.controlReply = input.status === 'completed'
+      ? input.messageTruncated === true ? finalReply : doneText
+      : undefined;
+  }
   const hasFinalRound = finalThinking.trim() || finalReply.trim();
   if (hasFinalRound) {
     replaceTerminalReplyTrace(state, finalReply);

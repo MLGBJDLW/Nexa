@@ -158,6 +158,13 @@
     }
     return null;
   };
+  // Toggle state must come from this button's explicit ARIA value. A
+  // changed page, focus, CSS class or checkbox state is not a button state.
+  const pressedAttribute = (el) => {
+    if (roleOf(el) !== 'button') return undefined;
+    const state = el.getAttribute('aria-pressed');
+    return state === 'true' ? true : state === 'false' ? false : undefined;
+  };
   const checkedStateMatches = (el, input) => {
     if (typeof input.checked !== 'boolean') throw new Error('set_checked requires a boolean checked state');
     if (!el || !enabledOf(el)) throw new Error('set_checked requires an enabled target');
@@ -320,6 +327,36 @@
     }
     return { x, y };
   };
+  const pressedOf = (el, bounds) => {
+    const state = pressedAttribute(el);
+    if (state === undefined) return undefined;
+    // A DOM flag behind a modal is not a visible result. Never scroll,
+    // focus or move an overlay just to make an observation pass.
+    try {
+      const owner = el.ownerDocument;
+      const visibility = { opacityProperty: true, visibilityProperty: true };
+      if (!el.isConnected || !owner?.defaultView || bounds.width <= 0 || bounds.height <= 0
+          || el.checkVisibility?.(visibility) === false) return undefined;
+      for (let win = owner.defaultView; win !== window.top; ) {
+        const frame = win.frameElement;
+        if (!frame?.isConnected || frame.checkVisibility?.(visibility) === false) return undefined;
+        win = frame.ownerDocument.defaultView;
+      }
+      const center = viewportPoint({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
+      // Strict conversion checks each containing frame for a covering hit.
+      const local = pointInOwnerDocument(el, center);
+      const hit = deepElementFromPoint(owner, local.x, local.y);
+      if (!hit || !composedContains(el, hit)) return undefined;
+      // Labels and icons belong to their button. A separate interactive
+      // descendant at its centre has its own owner.
+      for (let child = hit; child !== el; child = composedParent(child)) {
+        if (child.matches('button,a[href],input,textarea,select,iframe,[role="button"]')) return undefined;
+      }
+      return state;
+    } catch (_) {
+      return undefined;
+    }
+  };
   const frameLimitationsOf = (rootList) => {
     const frames = [];
     let unavailableCount = 0;
@@ -343,6 +380,7 @@
     const name = textOf(el);
     const navigationTarget = navigationTargetOf(el);
     const value = valueOf(el);
+    const pressed = pressedOf(el, rect);
     return {
       ref,
       tag: String(el.tagName || '').toLowerCase(),
@@ -354,6 +392,7 @@
       value: value === null ? null : value.slice(0, 2000),
       valueTruncated: value === null ? null : value.length > 2000,
       checked: checkedOf(el),
+      ...(pressed === undefined ? {} : { pressed }),
       options: el.tagName === 'SELECT' ? Array.prototype.slice.call(el.options, 0, Math.min(100, optionBudget)).map(option => ({ value: option.value.slice(0, 512), label: option.label.slice(0, 240), selected: option.selected, enabled: !option.matches(':disabled') })) : null,
       optionCount: el.tagName === 'SELECT' ? el.options.length : null,
       selectedValues: el.tagName === 'SELECT' ? Array.prototype.slice.call(el.selectedOptions, 0, 101).map(option => option.value.slice(0, 512)) : null,
@@ -461,6 +500,7 @@
         element.type || '',
         element.disabled ? 'disabled' : 'enabled',
         String(checkedOf(element)),
+        String(pressedAttribute(element)),
         element.type === 'file' ? `${element.files?.length || 0}:${Array.from(element.files || []).slice(0, 20).map(file => `${file.name}:${file.size}`).join('|')}` : '',
         enabledOf(element) ? 'enabled' : 'disabled',
         Number.isInteger(element.selectedIndex) ? String(element.selectedIndex) : '',
@@ -560,7 +600,8 @@
       element.getAttribute('data-row-id'), element.getAttribute('data-item-id'),
       element.getAttribute('data-key'), element.getAttribute('aria-label'),
       contextual ? targetContextFingerprint(element, cache.context) : '', contextual ? enabledOf(element) : '',
-      contextual ? checkedOf(element) : '', contextual ? hashText(valueOf(element) || '') : ''].join('|'));
+      contextual ? checkedOf(element) : '', contextual ? pressedAttribute(element) : '',
+      contextual ? hashText(valueOf(element) || '') : ''].join('|'));
     cache.stamps.set(element, stamp);
     return stamp;
   };
@@ -620,7 +661,18 @@
   };
   // A settle probe is a witness, never a new actionable observation. In
   // particular it must not clear refs or replace a concurrent capture's grid.
-  const probeAction = (options = {}) => {
+  const matchedFormControl = (id, selected) => {
+    const form = id && presentation?.id === id && presentation.form;
+    if (!form || document.readyState !== 'complete' || document.hidden
+        || form.url !== location.href || form.epoch !== runtime.userEpoch
+        || !form.el.isConnected || runtime.refs.get(form.ref) !== form.el
+        || !selected.includes(form.el) || !enabledOf(form.el)) return false;
+    if (!form.options) return checkedOf(form.el) === form.checked;
+    return form.el.selectedOptions.length === form.options.length
+      && form.options.every(({ option, value }) =>
+        option.selected && option.value === value && option.closest('select') === form.el);
+  };
+  const probeAction = (options = {}, formId = null) => {
     const { query, offset } = selectionOf(options);
     const rootList = roots();
     const selected = matchingElements(rootList, query).slice(offset, offset + 300);
@@ -628,6 +680,7 @@
     return {
       url: location.href, userEpoch: runtime.userEpoch,
       domFingerprint: domFingerprintOf(interaction, observedTextOf(rootList)),
+      ...(formId ? { formMatched: matchedFormControl(formId, selected) } : {}),
     };
   };
   runtime.observe = (options = {}, captureCoordinates = true, witnessOnly = false) => {
@@ -825,6 +878,7 @@
   };
   const cancelPresentation = (id) => {
     if (!presentation || presentation.id !== id) return false;
+    presentation.form = null;
     presentation.releaseCursor?.();
     presentation.status = 'cancelled';
     presentation.finished = false;
@@ -854,6 +908,7 @@
     const current = presentation;
     if (current?.id !== id || current.status !== 'arrived') return false;
     current.finished = true;
+    current.form = null;
     current.animation = null;
     current.dragEvents?.abort();
     current.dragEvents = null;
@@ -1260,6 +1315,15 @@
     if (input.pointerAppearance) runtime.setPointerAppearance(input.pointerAppearance);
     if (presentation) cancelPresentation(presentation.id);
     const current = presentation = { id: String(input.presentationId || ''), status: 'arrived', guide, fast: !!input.fastFeedback };
+    // Keep the form witness in this document only. A settle probe receives
+    // just the operation ID and cannot send selected values to another page.
+    if (input.shortGlide && (input.action === 'set_checked' || input.action === 'select')) {
+      current.form = {
+        el, ref: input.targetRef, url: location.href, epoch: runtime.userEpoch, checked: input.checked,
+        options: input.action === 'select'
+          ? requestedSelectOptions(el, input).map(option => ({ option, value: option.value })) : null,
+      };
+    }
     let durationMs = 0;
     if ((input.showCursor || input.systemPointer) && ['move','hover','highlight','click','double_click','drag','scroll','set_checked','select','type','press','upload_files'].includes(input.action)) {
       const element = el;
@@ -1416,7 +1480,7 @@
             { duration: 620, iterations: 3, easing: 'ease-in-out' });
         } else if (!guide && at && !input.systemPointer && !reduced && !document.hidden && cursor.animate && (dx || dy)) {
           const distance = Math.hypot(dx, dy);
-          durationMs = current.fast
+          durationMs = current.fast || input.shortGlide
             ? Math.round(Math.min(145, Math.max(60, 55 + 25 * Math.log2(1 + distance / 85))))
             : Math.min(320, 140 + distance * .18);
           current.status = 'pending';

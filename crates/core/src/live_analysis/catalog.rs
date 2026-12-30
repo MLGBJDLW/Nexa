@@ -19,6 +19,7 @@ pub(super) struct Route {
     pub provider: String,
     pub account_label: String,
     pub default_model: String,
+    pub workspace_default_model: Option<String>,
     pub models: Vec<Model>,
     pub service_model: Option<String>,
     pub translator: Option<String>,
@@ -37,6 +38,9 @@ pub(super) struct Profile {
     voice_set: String,
     voice_sets_by_host: BTreeMap<String, String>,
     pub frames: bool,
+    pub text_input: Option<bool>,
+    pub fast_control: bool,
+    pub continuous: bool,
     pub function_tools: bool,
     pub delegation: bool,
     pub custom_voice: bool,
@@ -121,6 +125,7 @@ mod tests {
         use NativeLiveProtocol::*;
         let protocols = [
             OpenAiRealtime,
+            OpenRouterRealtime,
             GeminiLive,
             QwenRealtime,
             QwenAudioLive,
@@ -132,6 +137,9 @@ mod tests {
             let route = protocol.route();
             let mut seen = std::collections::HashSet::new();
             assert!(protocol.profile(&route.default_model).is_some());
+            if let Some(preferred) = &route.workspace_default_model {
+                assert!(protocol.profile(preferred).unwrap().workspace_only);
+            }
             for model in &route.models {
                 assert!(seen.insert(&model.id));
                 let profile = protocol.profile(&model.id).unwrap();

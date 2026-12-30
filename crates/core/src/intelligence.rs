@@ -300,6 +300,7 @@ fn promote_next_pending_step(plan: &mut AgentTaskPlan) -> bool {
 
 pub fn build_task_plan(input: TaskPlanningInput<'_>) -> AgentTaskPlan {
     let normalized_route = normalize_route(input.requirements.route.as_str());
+    let preference = worker_preference(input.user_query);
     let objective = clamp_objective(input.user_query);
     let interaction_requirements = input.requirements.interaction;
 
@@ -314,9 +315,63 @@ pub fn build_task_plan(input: TaskPlanningInput<'_>) -> AgentTaskPlan {
         "SourceManagement" => source_management_plan(input, objective),
         _ => direct_response_plan(input, objective),
     };
+    if preference == Some(false) {
+        plan.delegation.mode = DelegationMode::Disabled;
+        plan.delegation.max_workers = 0;
+        plan.delegation.judge_required = false;
+        plan.delegation.trigger_conditions.clear();
+    } else if preference == Some(true) && plan.delegation.mode == DelegationMode::Optional {
+        plan.delegation.mode = DelegationMode::Recommended;
+    }
     plan.interaction_requirements = interaction_requirements;
     apply_interaction_requirements(&mut plan);
     plan
+}
+
+/// Honor an explicit request before truncating a planning summary. A request
+/// for help does not enable delegation on a control or otherwise disabled turn.
+pub fn worker_preference(query: &str) -> Option<bool> {
+    let lower = query.to_ascii_lowercase();
+    if [
+        "不要委派",
+        "不要派出子",
+        "不要使用子代理",
+        "不要用子代理",
+        "不要使用子智能体",
+        "不要用子智能体",
+        "不使用子智能体",
+        "不使用子代理",
+        "不要并行委派",
+        "不要开子代理",
+        "no subagents",
+        "no sub-agents",
+        "without subagents",
+        "do not delegate",
+        "don't delegate",
+        "don't use subagents",
+        "do not use subagents",
+        "do not spawn agents",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+    {
+        return Some(false);
+    }
+    [
+        "派出子代理",
+        "派出子智能体",
+        "用子代理并行",
+        "用子智能体并行",
+        "并行委派",
+        "分头调研",
+        "use subagents",
+        "use sub-agents",
+        "spawn subagents",
+        "delegate in parallel",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+    .then_some(true)
 }
 
 fn apply_interaction_requirements(plan: &mut AgentTaskPlan) {

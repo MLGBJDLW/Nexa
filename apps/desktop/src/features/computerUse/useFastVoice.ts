@@ -84,6 +84,8 @@ export function useFastVoice(options:{
     window.clearTimeout(capture.warningTimer);
     window.clearTimeout(capture.delayTimer);
     if(capture.updates) capture.updates.onmessage=()=>{};
+    // Closing revokes the host relay too. A speech candidate alone never
+    // takes this path, even while the previous launch is awaiting its ID.
     if(capture.sharedAgent)input.current();
     setSpeech(undefined);
     setHint(undefined);
@@ -107,6 +109,9 @@ export function useFastVoice(options:{
     const {choice,owner,enabled,ensureConversation,onError}=options;
     if (!enabled || !choice || active.current) return;
     const capture:Capture={id,abort:new AbortController(),meter:captureMeter(setLevels)};
+    // Receipts may be delivered late after another command. Hold only
+    // opaque tickets for this capture, never the words or microphone data.
+    const tickets = new Set<string>();
     const updates=new Channel<Feedback>();
     capture.updates=updates;
     const clearWarning=()=>{
@@ -146,9 +151,13 @@ export function useFastVoice(options:{
         return;
       }
       if(event.kind==='interrupt'||event.kind==='command'||event.kind==='refined'){
+        if(!capture.sharedAgent)return;
+        if(event.kind==='command'){
+          if(!event.ticket || tickets.has(event.ticket))return;
+          tickets.add(event.ticket);
+        }
         setHint(undefined);
         setInputStage(undefined);
-        if(!capture.sharedAgent)return;
         clearWarning();
         capture.hasAnswer=false;
         capture.warned=false;

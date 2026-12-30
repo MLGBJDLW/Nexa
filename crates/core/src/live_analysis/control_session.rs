@@ -133,6 +133,7 @@ pub fn close_label(label: &str) -> bool {
 pub const SUBMITTED: &str =
     "Text verified and Enter delivered once. Inspect the resulting view. Do not submit again.";
 pub const NO_EDITOR: &str = "focus_not_confirmed";
+const SEARCH_FOCUS_ONLY: &str = "search_focus_only";
 pub const SWITCHED: &str = "Alt+Tab changed the foreground. Verify the intended app and content in the new view before further input.";
 pub const TAB_SENT: &str = "Tab shortcut delivered. Check the active tab and visible contents before continuing. Do not replay a close to test it.";
 
@@ -525,7 +526,7 @@ enum BrowserFollowup {
 }
 
 impl BrowserFollowup {
-    fn requested(words: &str) -> Option<Self> {
+    fn requested(words: &str, screen_goal: bool) -> Option<Self> {
         let request = lookup_request_text(words);
         if sensitive_words(request) || submission_label(request) {
             return None;
@@ -534,6 +535,19 @@ impl BrowserFollowup {
             regex::Regex::new(r#"(?i)(?:https?://|www\.)[^\s"'<>，。！？；、]+|搜|查找|查一下|查查|查询|查詢|检索|檢索|\b(?:search|find|look\s+up)\s+"#)
                 .expect("browser navigation in user request")
         });
+        // The remaining work can be a visible result, e.g. a quota to read
+        // and outline. No specific navigation verb is required after it.
+        // An explicit URL still binds the verified query to that exact URL.
+        if screen_goal {
+            let address = QUERY.find_iter(request).find(|m| {
+                m.as_str().contains("://") || m.as_str().to_ascii_lowercase().starts_with("www.")
+            });
+            return Some(address.map_or(Self::Search, |m| {
+                Self::Address(blake3::hash(
+                    m.as_str().trim_end_matches(['.', ',', ';']).as_bytes(),
+                ))
+            }));
+        }
         let query = QUERY.find(request)?;
         let rest = request[query.end()..].to_lowercase();
         if ![
@@ -622,6 +636,9 @@ pub struct View {
 #[derive(Default)]
 pub(crate) struct Sequence {
     epoch: u64,
+    // Typed and voice requests share begin(). Neither a missing transcript
+    // nor a later copy of the original speech may replace an existing scope.
+    request_bound: bool,
     count: u8,
     minimum_frame: Option<u64>,
     stalled: u8,
@@ -654,6 +671,13 @@ pub(crate) struct Sequence {
     draft_only: bool,
     return_after_lookup: bool,
     browser_followup: Option<BrowserFollowup>,
+    screen_goal: bool,
+    lookup_scope: crate::nexa_mode::LookupScope,
+    lookup_query: Option<String>,
+    site_reached: bool,
+    searched_site: bool,
+    searched_term: Option<blake3::Hash>,
+    reply_only: bool,
     searched: bool,
     pending: Option<u8>,
     pub request_response: bool,
@@ -676,6 +700,9 @@ pub(crate) struct Step {
     batch_effects: Vec<BatchEffect>,
     enter: bool,
     lookup: bool,
+    site_query: bool,
+    screen_goal: bool,
+    reply_after_guide: bool,
     local_write: bool,
     closing: bool,
     clicked_at: Option<(u64, u64)>,
@@ -870,13 +897,38 @@ pub(crate) fn switches_window(args: &Value) -> bool {
 }
 
 impl Sequence {
+    /// The host supplies this only after validating the destination view.
+    /// A model-supplied URL, a search completion or the query text alone
+    /// cannot authorize the on-site term.
+    pub(crate) fn set_site_reached(&mut self, reached: bool) {
+        self.site_reached = reached;
+    }
+
+    fn site_query(&self, args: &Value) -> bool {
+        self.site_reached
+            && !self.searched_site
+            && self
+                .lookup_query
+                .as_deref()
+                .and_then(crate::nexa_mode::browser_search_terms)
+                .and_then(|plan| plan.on_site)
+                .is_some_and(|term| {
+                    args["text"] == term
+                        && Some(blake3::hash(term.as_bytes())) != self.searched_term
+                })
+    }
+
     pub(crate) fn for_request(words: &str) -> Self {
         let mut sequence = Self::default();
-        sequence.bind_request(words);
+        sequence.bind_initial_request(words);
         sequence
     }
 
-    fn bind_request(&mut self, words: &str) {
+    pub(crate) fn bind_initial_request(&mut self, words: &str) {
+        if self.count != 0 || self.request_bound || words.trim().is_empty() {
+            return;
+        }
+        self.request_bound = true;
         self.allowed_closes = close_limit(words);
         self.closing = close_request(words).is_some()
             || ["关闭", "关掉", "close tab", "close the", "close window"]
@@ -885,14 +937,13 @@ impl Sequence {
         self.create_requested = self.closing && asks_for_new_tab_after_close(words);
         self.draft_only = draft_only(words);
         self.return_after_lookup = lookup_and_return(words);
-        self.browser_followup = BrowserFollowup::requested(words);
+        let goal = crate::nexa_mode::ScreenGoal::parse(lookup_request_text(words));
+        self.screen_goal = goal.is_some();
+        self.lookup_scope = goal.as_ref().map(|g| g.scope()).unwrap_or_default();
+        self.lookup_query = (self.lookup_scope == crate::nexa_mode::LookupScope::Search)
+            .then(|| lookup_request_text(words).to_owned());
+        self.browser_followup = BrowserFollowup::requested(words, self.screen_goal);
         self.sending = !self.draft_only && (sensitive_words(words) || submission_label(words));
-    }
-
-    pub(crate) fn bind_initial_request(&mut self, words: &str) {
-        if self.count == 0 && self.allowed_closes == 0 {
-            self.bind_request(words);
-        }
     }
 
     fn lookup(&self, args: &Value) -> bool {
@@ -958,7 +1009,12 @@ impl Sequence {
     }
 
     pub(crate) fn refine_request(&mut self, words: &str) {
+        if words.trim().is_empty() {
+            return;
+        }
+        self.request_bound = true;
         self.refine();
+        self.site_reached = false;
         if explicit_send(words) {
             self.draft_only = false;
             self.sending = true;
@@ -968,9 +1024,22 @@ impl Sequence {
         }
         self.return_after_lookup |=
             lookup_and_return(words) || (self.draft_only && lookup_requested(words));
-        if let Some(next) = BrowserFollowup::requested(words) {
+        let next_goal = crate::nexa_mode::ScreenGoal::parse(lookup_request_text(words));
+        let screen_goal = next_goal.is_some();
+        if let Some(goal) = &next_goal {
+            self.lookup_scope = self.lookup_scope.intersect(goal.scope());
+        }
+        self.lookup_query = next_goal
+            .as_ref()
+            .filter(|goal| {
+                self.lookup_scope == crate::nexa_mode::LookupScope::Search
+                    && goal.scope() == crate::nexa_mode::LookupScope::Search
+            })
+            .map(|goal| goal.query().to_owned());
+        if let Some(next) = BrowserFollowup::requested(words, screen_goal) {
             self.browser_followup = Some(next);
         }
+        self.screen_goal |= screen_goal;
     }
 
     pub(crate) fn can_refine(&self) -> bool {
@@ -979,7 +1048,7 @@ impl Sequence {
 
     pub(crate) fn delivery_limits(&self) -> Value {
         json!({"submitted": self.submitted, "closes": self.closes,
-            "closesRemaining": self.allowed_closes.saturating_sub(self.closes)})
+            "closesRemaining": self.allowed_closes.max(1).saturating_sub(self.closes)})
     }
 
     /// The reservation is taken before approval and dispatch. Only that
@@ -1030,6 +1099,23 @@ impl Sequence {
             ) && self.remaining() > 0;
         };
         let outcome = match data["status"].as_str() {
+            Some("input_delivered")
+                if step.gesture == "click"
+                    && step.text.is_some()
+                    && data["searchInput"] == "focus_only"
+                    && data["textSent"] == false
+                    && data["submitSent"] == false
+                    && data["sameReceiver"] == true
+                    && data["inputEpochMatched"] == true
+                    && data["evidence"]["delivery"] == "delivered"
+                    && data["evidence"]["uncertain"] == false
+                    && data["evidence"]["effectObserved"] == true
+                    && data["sourceFrame"].as_u64() == step.frame
+                    && data["baselineFrame"].as_u64() == step.frame
+                    && step.frame.is_some_and(|n| n < number) =>
+            {
+                SEARCH_FOCUS_ONLY
+            }
             Some("inspection") => INSPECTED,
             Some("hover_withheld") => HOVER_WITHHELD,
             Some("window_switched") if data["evidence"]["effectVerified"] == true => SWITCHED,
@@ -1037,6 +1123,11 @@ impl Sequence {
             Some("tab_shortcut_delivered") => TAB_SENT,
             Some("submitted")
                 if data["browserSearchVerified"] == true
+                    && (!step.screen_goal || (data["sameReceiver"] == true
+                        && data["inputEpochMatched"] == true
+                        && data["evidence"]["uncertain"] == false
+                        && data["sourceFrame"].as_u64().is_some()
+                        && data["baselineFrame"].as_u64().is_some()))
                     && data["inputEpochMatched"] != false
                     && data["sameReceiver"] != false
                     && data["evidence"]["uncertain"] != true
@@ -1091,9 +1182,22 @@ impl Sequence {
 
     pub fn accepts(&self, name: &str, args: &Value) -> bool {
         if name != "computer_use"
+            || self.reply_only
             || self.pending.is_some()
             || self.count >= LIMIT
             || !super::fast_control::valid_proposal(args)
+        {
+            return false;
+        }
+        if self.lookup_scope.restricted()
+            && (!self.lookup_scope.permits_at(
+                args,
+                args["frame"].as_u64(),
+                self.lookup_query.as_deref().unwrap_or_default(),
+                self.site_reached,
+            ) || (self.lookup_scope == crate::nexa_mode::LookupScope::Scroll
+                && args["action"] == "scroll"
+                && self.completed.contains(&"scroll")))
         {
             return false;
         }
@@ -1132,7 +1236,9 @@ impl Sequence {
         // focused-search-field checks. Never substitute a bare Enter.
         if submission(args)
             && ((self.draft_only && !self.lookup(args))
-                || (self.searched && (args["intent"] != "submit" || !self.sending)))
+                || (self.searched
+                    && (args["intent"] != "submit" || !self.sending)
+                    && !(combined_query(args) && self.site_query(args))))
         {
             return false;
         }
@@ -1210,7 +1316,9 @@ impl Sequence {
         args: &mut Value,
         speech: &mut Option<(String, String)>,
     ) -> Step {
-        self.bind_initial_request(speech.as_ref().map_or("", |(_, words)| words));
+        if let Some((_, words)) = speech.as_ref() {
+            self.bind_initial_request(words);
+        }
         let shape = signature(args);
         self.repeats = if !self.last_changed && self.previous == Some(shape) {
             self.repeats.saturating_add(1)
@@ -1273,6 +1381,9 @@ impl Sequence {
             },
             enter: self.commits(args),
             lookup: self.lookup(args),
+            site_query: self.site_query(args),
+            screen_goal: self.screen_goal,
+            reply_after_guide: false,
             local_write: args["intent"] == "local_save",
             closing: self.closes(args),
             clicked_at: if args["action"] == "click" {
@@ -1349,13 +1460,15 @@ impl Sequence {
         if outcome.is_ok()
             && !matches!(
                 outcome.as_deref(),
-                Ok(HOVER_WITHHELD | INSPECTED | NOT_FOUND)
+                Ok(HOVER_WITHHELD | INSPECTED | NOT_FOUND | SEARCH_FOCUS_ONLY)
             )
         {
             if step.lookup && outcome.as_deref() == Ok(SUBMITTED) {
                 // The browser verified the query and delivered Enter exactly
                 // once. This is not permission to submit the original draft.
                 self.searched = true;
+                self.searched_site |= step.site_query;
+                self.searched_term = step.text;
             } else {
                 self.submitted |=
                     step.enter || matches!(outcome.as_deref(), Ok(SUBMITTED | BUTTON_SUBMITTED));
@@ -1375,6 +1488,9 @@ impl Sequence {
         if outcome.as_deref().ok() == Some(HOVER_WITHHELD) {
             self.withheld = self.previous;
             self.completed.push("move");
+        } else if outcome.as_deref().ok() == Some(SEARCH_FOCUS_ONLY) {
+            self.withheld = self.previous;
+            self.completed.push("click");
         } else if !stale && !missed && !inspect && outcome.as_deref().ok() != Some(HIGHLIGHTED) {
             if step.window_switch {
                 self.switch_unconfirmed = !switched;
@@ -1389,7 +1505,7 @@ impl Sequence {
                 {
                     self.closes.saturating_add(1)
                 } else {
-                    self.allowed_closes
+                    self.allowed_closes.max(1)
                 };
             }
             self.completed.push(step.operation);
@@ -1408,6 +1524,7 @@ impl Sequence {
             return false;
         }
         self.minimum_frame = Some(view.number);
+        self.reply_only = step.reply_after_guide;
         self.active = true;
         self.request_response = true;
         true
@@ -1415,6 +1532,65 @@ impl Sequence {
 }
 
 impl Step {
+    /// In a native voice turn, an early more=false is advisory for a
+    /// lookup. Only a new, owner-bound host observation can reopen it.
+    /// The ordinary response, cancellation and budget gates still apply.
+    pub(super) fn live_goal_readback(
+        &mut self,
+        result: &Result<String, String>,
+        view: &View,
+        metadata: Option<&Value>,
+    ) {
+        if !self.screen_goal || !self.fresh(view) || self.closing || self.local_write {
+            return;
+        }
+        let (Ok(outcome), Some(meta)) = (result.as_deref(), metadata) else {
+            return;
+        };
+        if outcome == HIGHLIGHTED && self.gesture == "highlight" && meta["frame"] == view.number {
+            // Deliver the requested spoken result without allowing another
+            // gesture on the caller's behalf after the final mark.
+            self.reply_after_guide = true;
+            self.more = true;
+            return;
+        }
+        if self.enter || matches!(outcome, SUBMITTED | BUTTON_SUBMITTED) {
+            if self.lookup && outcome == SUBMITTED && self.bound_query(view, meta) {
+                self.more = true;
+            }
+            return;
+        }
+        if self.more
+            || !matches!(
+                self.gesture.as_str(),
+                "click" | "scroll" | "switch_app" | "press" | "move"
+            )
+        {
+            return;
+        }
+        let status = receipt_status(Ok(outcome), self.text.is_some(), self.enter, self.intent);
+        let proof = readback_evidence(status, self.frame, view, meta, self.gesture == "click");
+        if proof["effectObserved"] == true
+            && proof["uncertain"] == false
+            && (view.changed || proof["effectVerified"] == true)
+        {
+            self.more = true;
+        }
+    }
+
+    pub(super) fn bound_query(&self, view: &View, meta: &Value) -> bool {
+        meta["backend"] == "desktop_gdi"
+            && matched_view("submitted", view.number, meta)
+            && self
+                .frame
+                .zip(meta["baselineFrame"].as_u64())
+                .is_some_and(|(source, baseline)| source <= baseline)
+    }
+
+    pub(super) fn requires_query_proof(&self, outcome: &Result<String, String>) -> bool {
+        self.screen_goal && self.lookup && outcome.as_deref() == Ok(SUBMITTED)
+    }
+
     /// Store only fixed host vocabulary and numeric timing in the existing
     /// bounded session history. No provider call IDs, labels or field values.
     pub fn diagnostic(
@@ -1478,6 +1654,8 @@ impl Step {
             "No fresh view is available. Stop. Do not claim success or repeat any part of this input."
         } else if !advance {
             "Stop. Never repeat this input. Wait for a new user request."
+        } else if self.reply_after_guide {
+            "The requested mark was shown. Reply with [REPLY] and the result visible on the screen, including the value and unit if requested. No further actions."
         } else if status == "hover_withheld" {
             "Only the pointer moved. The click was withheld. Do not replay it. Inspect the new view and wait if the user is in control."
         } else if self.lookup && result.as_deref() == Ok(SUBMITTED) {
@@ -1522,7 +1700,7 @@ impl Step {
             "executionMs":self.execution_ms,
             "readbackMs":self.execution_ms.map(|t|(self.started.elapsed().as_millis() as u64).saturating_sub(t)),
             "nextFrame":view.map(|v|v.number),"screenChanged":view.map(|v|v.changed),
-            "stepsRemaining":if advance {LIMIT-self.index}else{0},"next":next});
+            "stepsRemaining":if advance && !self.reply_after_guide {LIMIT-self.index}else{0},"next":next});
         let click = self.gesture == "click"
             && ((self.text.is_none() && !self.enter) || status == NO_EDITOR);
         result["evidence"] = match view.zip(metadata.as_ref()) {
@@ -1534,6 +1712,8 @@ impl Step {
         }
         result["decision"] = json!(if !advance {
             "stop"
+        } else if self.reply_after_guide {
+            "report_only"
         } else if matches!(status, "stale_no_input" | NOT_FOUND | NO_EDITOR) {
             "replan"
         } else {
@@ -1565,6 +1745,7 @@ pub(super) fn supports_steps(protocol: NativeLiveProtocol) -> bool {
     matches!(
         protocol,
         NativeLiveProtocol::OpenAiRealtime
+            | NativeLiveProtocol::OpenRouterRealtime
             | NativeLiveProtocol::GeminiLive
             | NativeLiveProtocol::QwenRealtime
     )
@@ -1615,6 +1796,366 @@ mod tests {
             assert!(explicit_send(words), "{words}");
             assert!(!draft_only(words));
         }
+    }
+
+    #[test]
+    fn screen_goal_voice_and_typed_lookups_never_turn_a_read_into_submission() {
+        let click = json!({"action":"click","x":260,"y":380,"frame":5});
+        let scroll = json!({"action":"scroll","frame":5,"x":260,"y":380,"scroll_y":2});
+        let search = json!({"action":"type","frame":5,"text":"发票","submit":true});
+        let bare_enter = json!({"action":"press","frame":5,"key_sequence":"enter"});
+        for words in ["列出当前表格", "滚动查看更多", "查一下这个标签页的订单状态"]
+        {
+            let seq = Sequence::for_request(words);
+            assert!(seq.accepts("computer_use", &json!({"action":"observe"})));
+            assert!(!seq.accepts("computer_use", &search), "{words}");
+            assert!(!seq.accepts("computer_use", &bare_enter), "{words}");
+            assert_eq!(
+                seq.accepts("computer_use", &scroll),
+                words != "列出当前表格",
+                "{words}"
+            );
+            assert_eq!(
+                seq.accepts("computer_use", &click),
+                words.starts_with('查'),
+                "{words}"
+            );
+        }
+        let mut seq = Sequence::for_request("在当前页用搜索框搜索发票");
+        assert!(seq.accepts("computer_use", &search));
+        assert!(!seq.accepts("computer_use", &bare_enter));
+        assert!(!seq.accepts(
+            "computer_use",
+            &json!({"action":"type","frame":5,"text":"private field","submit":true})
+        ));
+        seq.refine_request("换个目标");
+        assert!(!seq.accepts("computer_use", &search));
+        seq.refine_request("在当前页搜索明细");
+        assert!(!seq.accepts("computer_use", &search));
+        assert!(seq.accepts(
+            "computer_use",
+            &json!({"action":"type","frame":6,"text":"明细","submit":true})
+        ));
+    }
+
+    #[test]
+    fn page_search_first_observation_keeps_typed_voice_and_corrected_permissions() {
+        let observe = |seq: &mut Sequence, mut speech: Option<(String, String)>| {
+            let mut args = json!({"action":"observe"});
+            assert!(seq.accepts("computer_use", &args));
+            let step = seq.begin("computer_use", &mut args, &mut speech);
+            assert!(seq.finish_desktop(
+                &step,
+                &json!({"status":"inspection","frame":30,
+                "captureMs":5,"evidence":{"delivery":"not_sent","uncertain":false}}),
+                false
+            ));
+        };
+        let words = "在当前页用搜索框搜索发票";
+        let original = json!({"action":"type","frame":30,"text":"发票","submit":true});
+        let replacement = json!({"action":"type","frame":30,"text":"明细","submit":true});
+        let enter = json!({"action":"press","frame":30,"key_sequence":"enter"});
+        let mut typed = Sequence::for_request(words);
+        typed.bind_initial_request("");
+        typed.refine_request("   ");
+        observe(&mut typed, None);
+        assert!(typed.accepts("computer_use", &original));
+        assert!(!typed.accepts("computer_use", &replacement));
+        assert!(!typed.accepts("computer_use", &enter));
+        let mut spoken = Sequence::default();
+        spoken.bind_initial_request("  ");
+        observe(&mut spoken, Some(("asr".into(), words.into())));
+        assert!(spoken.accepts("computer_use", &original));
+        assert!(!spoken.accepts("computer_use", &replacement));
+        assert!(!spoken.accepts("computer_use", &enter));
+        let mut corrected = Sequence::for_request(words);
+        corrected.refine_request("在当前页搜索明细");
+        observe(&mut corrected, Some(("asr".into(), words.into())));
+        assert!(!corrected.accepts("computer_use", &original));
+        assert!(corrected.accepts("computer_use", &replacement));
+        assert!(!corrected.accepts("computer_use", &enter));
+        let mut draft = Sequence::for_request("只起草一条回复");
+        observe(&mut draft, None);
+        assert!(!draft.accepts("computer_use", &enter));
+        draft.reset();
+        draft.bind_initial_request("关闭两个标签页");
+        assert_eq!(draft.allowed_closes, 2);
+        assert!(!draft.draft_only);
+    }
+
+    #[test]
+    fn page_search_requires_a_host_verified_site_and_never_replays_a_stage() {
+        let words = "我在 Bing 搜索框已经输入了百炼，帮我打开官网，然后站内搜索 Token Plan";
+        let first =
+            json!({"action":"click","frame":31,"x":350,"y":165,"text":"百炼","submit":true});
+        let second = json!({"action":"type","frame":34,"text":"Token Plan","submit":true});
+        let other = json!({"action":"type","frame":34,"text":"other","submit":true});
+        let enter = json!({"action":"press","frame":34,"key_sequence":"enter"});
+        let mut seq = Sequence::for_request(words);
+        let observation = seq.begin("computer_use", &mut json!({"action":"observe"}), &mut None);
+        assert!(seq.finish_desktop(
+            &observation,
+            &json!({"status":"inspection","frame":31,
+            "captureMs":5,"evidence":{"delivery":"not_sent","uncertain":false}}),
+            false
+        ));
+        assert!(seq.accepts("computer_use", &first));
+        for forbidden in [&second, &other, &enter] {
+            assert!(!seq.accepts("computer_use", forbidden));
+        }
+        let step = seq.begin("computer_use", &mut first.clone(), &mut None);
+        let mut receipt = json!({"frame":33,"sourceFrame":31,"baselineFrame":32,
+            "status":"submitted","browserSearchVerified":true,"screenChanged":true,
+            "searchInput":"reused","textSent":false,"submitSent":true,"sameReceiver":true,
+            "inputEpochMatched":true,"evidence":{"uncertain":false,"effectObserved":true,"delivery":"delivered"}});
+        assert!(seq.finish_desktop(&step, &receipt, false));
+        let mut nav = json!({"action":"click","frame":33,"x":370,"y":338});
+        assert!(seq.accepts("computer_use", &nav));
+        let link = seq.begin("computer_use", &mut nav, &mut None);
+        assert!(seq.finish_desktop(&link,&json!({"frame":34,"sourceFrame":33,"baselineFrame":33,
+            "status":"input_delivered","screenChanged":true,"sameReceiver":true,"inputEpochMatched":true,
+            "evidence":{"uncertain":false,"effectObserved":true,"delivery":"delivered"}}),false));
+        let repeat = json!({"action":"type","frame":34,"text":"百炼","submit":true});
+        for forbidden in [&repeat, &second, &other, &enter] {
+            assert!(!seq.accepts("computer_use", forbidden));
+        }
+        seq.set_site_reached(true);
+        assert!(seq.accepts("computer_use", &second));
+        let mut stale = second.clone();
+        stale["frame"] = json!(33);
+        for forbidden in [&repeat, &stale, &other, &enter] {
+            assert!(!seq.accepts("computer_use", forbidden));
+        }
+        seq.set_site_reached(false);
+        assert!(!seq.accepts("computer_use", &second));
+        seq.set_site_reached(true);
+        let step = seq.begin("computer_use", &mut second.clone(), &mut None);
+        receipt["frame"] = json!(36);
+        receipt["sourceFrame"] = json!(34);
+        receipt["baselineFrame"] = json!(35);
+        receipt["searchInput"] = json!("typed");
+        receipt["textSent"] = json!(true);
+        assert!(seq.finish_desktop(&step, &receipt, false));
+        for mut forbidden in [repeat, second.clone(), other, enter] {
+            forbidden["frame"] = json!(36);
+            assert!(!seq.accepts("computer_use", &forbidden));
+        }
+        // The initial view can already show results or the destination.
+        let mut direct = Sequence::for_request(words);
+        direct.set_site_reached(true);
+        assert!(direct.accepts("computer_use", &second));
+        assert!(!direct.accepts("computer_use", &first));
+        direct.refine_request("换一个目标");
+        assert!(!direct.accepts("computer_use", &second));
+    }
+
+    #[test]
+    fn page_search_focus_only_can_replan_on_fresh_evidence_without_replaying_the_click() {
+        let words = "我在 Bing 搜索框已经输入了百炼，帮我打开官网，然后站内搜索 Token Plan";
+        let click =
+            json!({"action":"click","frame":31,"x":350,"y":165,"text":"百炼","submit":true});
+        let query = json!({"action":"type","frame":32,"text":"百炼","submit":true});
+        let receipt = json!({"frame":32,"sourceFrame":31,"baselineFrame":31,"status":"input_delivered",
+            "screenChanged":false,"sameReceiver":true,"inputEpochMatched":true,
+            "evidence":{"uncertain":false,"effectObserved":true,"delivery":"delivered"},
+            "searchInput":"focus_only","textSent":false,"submitSent":false});
+        let check = |data: &Value| {
+            let mut seq = Sequence::for_request(words);
+            let step = seq.begin("computer_use", &mut click.clone(), &mut None);
+            assert!(seq.finish_desktop(&step, data, false));
+            seq
+        };
+        let seq = check(&receipt);
+        assert!(seq.accepts("computer_use", &query));
+        assert!(!seq.accepts(
+            "computer_use",
+            &json!({"action":"type","frame":31,"text":"百炼","submit":true})
+        ));
+        let mut fresh_click = click.clone();
+        fresh_click["frame"] = json!(32);
+        assert!(!seq.accepts("computer_use", &fresh_click));
+        for key in [
+            "sourceFrame",
+            "baselineFrame",
+            "sameReceiver",
+            "inputEpochMatched",
+            "evidence",
+            "searchInput",
+            "textSent",
+            "submitSent",
+        ] {
+            let mut missing = receipt.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(!check(&missing).accepts("computer_use", &query), "{key}");
+        }
+        let mut uncertain = receipt.clone();
+        uncertain["evidence"]["uncertain"] = json!(true);
+        assert!(!check(&uncertain).accepts("computer_use", &query));
+    }
+
+    #[test]
+    fn screen_goal_continues_only_a_bound_browser_lookup() {
+        for words in [
+            "打开阿里云 Token Plan 查剩余额度并框选",
+            "查下阿里云 Token Plan，框出剩余额度",
+            "Open my dashboard and check the remaining quota",
+        ] {
+            let mut seq = Sequence::for_request(words);
+            let mut query = json!({"action":"type","frame":31,"text":"Alibaba Cloud Token Plan","submit":true,"more":false});
+            assert!(seq.accepts("computer_use", &query));
+            let step = seq.begin("computer_use", &mut query, &mut None);
+            let receipt = json!({"frame":33,"sourceFrame":31,"baselineFrame":32,"status":"submitted",
+                "browserSearchVerified":true,"screenChanged":true,"sameReceiver":true,
+                "inputEpochMatched":true,"evidence":{"uncertain":false}});
+            assert!(seq.finish_desktop(&step, &receipt, false));
+            assert!(
+                seq.accepts(
+                    "computer_use",
+                    &json!({"action":"click","frame":33,"x":400,"y":230})
+                ),
+                "{words}"
+            );
+            query["frame"] = json!(33);
+            assert!(!seq.accepts("computer_use", &query));
+            assert!(!seq.accepts(
+                "computer_use",
+                &json!({"action":"press","frame":33,"key_sequence":"enter"})
+            ));
+            assert!(!seq.accepts(
+                "computer_use",
+                &json!({"action":"click","frame":33,"x":400,"y":230,"intent":"submit"})
+            ));
+
+            for missing in [
+                "browserSearchVerified",
+                "sameReceiver",
+                "inputEpochMatched",
+                "sourceFrame",
+                "baselineFrame",
+                "evidence",
+            ] {
+                let mut seq = Sequence::for_request(words);
+                query["frame"] = json!(31);
+                let step = seq.begin("computer_use", &mut query, &mut None);
+                let mut incomplete = receipt.clone();
+                incomplete.as_object_mut().unwrap().remove(missing);
+                assert!(seq.finish_desktop(&step, &incomplete, false));
+                assert!(!seq.can_refine(), "{missing}");
+                assert!(!seq.accepts(
+                    "computer_use",
+                    &json!({"action":"click","frame":33,"x":400,"y":230})
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn screen_goal_live_advances_on_fresh_navigation_then_only_reports_the_mark() {
+        let mut seq = Sequence::for_request("打开阿里云 Token Plan 查剩余额度并框选");
+        let mut frame = 11;
+        for (mut args, status) in [
+            (
+                json!({"action":"press","key_sequence":"ctrl+l"}),
+                "delivered",
+            ),
+            (
+                json!({"action":"type","text":"Alibaba Cloud Token Plan","submit":true}),
+                SUBMITTED,
+            ),
+            (json!({"action":"click","x":110,"y":380}), "delivered"),
+            (
+                json!({"action":"highlight","x":650,"y":362,"highlight_style":"box"}),
+                HIGHLIGHTED,
+            ),
+        ] {
+            args["frame"] = json!(frame);
+            args["more"] = json!(false);
+            assert!(seq.accepts("computer_use", &args), "{args}");
+            let mut step = seq.begin("computer_use", &mut args, &mut None);
+            assert!(!step.more);
+            let meta = json!({"frame":frame+1,"baselineFrame":frame,"backend":"desktop_gdi",
+                "inputEpochMatched":true,"sameReceiver":true});
+            frame += 1;
+            let view = View {
+                number: frame,
+                jpeg: String::new(),
+                changed: true,
+            };
+            let result = Ok(status.to_owned());
+            step.live_goal_readback(&result, &view, Some(&meta));
+            assert!(step.more, "{args}");
+            assert!(seq.advance(&step, &result, &view));
+            if status == HIGHLIGHTED {
+                let report: Value =
+                    serde_json::from_str(&step.receipt(&result, Some(&view), true, Some(meta)))
+                        .unwrap();
+                assert_eq!(report["stepsRemaining"], 0);
+                assert_eq!(report["decision"], "report_only");
+                assert!(report["next"].as_str().unwrap().contains("[REPLY]"));
+                assert!(seq.request_response);
+            }
+        }
+        assert!(!seq.accepts(
+            "computer_use",
+            &json!({"action":"click","frame":frame,"x":1,"y":2})
+        ));
+        assert!(!seq.accepts(
+            "computer_use",
+            &json!({"action":"highlight","frame":frame,"x":650,"y":362})
+        ));
+        seq.reset();
+        assert!(seq.accepts(
+            "computer_use",
+            &json!({"action":"click","frame":frame,"x":1,"y":2})
+        ));
+    }
+
+    #[test]
+    fn screen_goal_live_does_not_override_unconfirmed_navigation_or_an_explicit_limit() {
+        let words = "打开阿里云 Token Plan 查剩余额度并框选";
+        let proof = json!({"frame":20,"baselineFrame":19,"backend":"desktop_gdi",
+            "inputEpochMatched":true,"sameReceiver":true});
+        for (request, changed, status, mut meta) in [
+            ("点一下按钮", true, "delivered", proof.clone()),
+            (
+                "只告诉我怎么打开控制台查剩余额度",
+                true,
+                "delivered",
+                proof.clone(),
+            ),
+            (
+                "打开控制台查剩余额度然后支付",
+                true,
+                "delivered",
+                proof.clone(),
+            ),
+            (words, false, "delivered", proof.clone()),
+            (words, true, BUTTON_SUBMITTED, proof.clone()),
+            (words, true, "delivered", Value::Null),
+            (words, true, "lost", proof.clone()),
+        ] {
+            let mut seq = Sequence::for_request(request);
+            let mut args = json!({"action":"click","frame":19,"x":100,"y":200,"more":false});
+            let mut step = seq.begin("computer_use", &mut args, &mut None);
+            let view = View {
+                number: 20,
+                jpeg: String::new(),
+                changed,
+            };
+            if status == "lost" {
+                meta["sameReceiver"] = json!(false);
+            }
+            let result = Ok(status.to_owned());
+            step.live_goal_readback(&result, &view, Some(&meta));
+            assert!(!step.more, "{request} {status}");
+            assert!(!seq.advance(&step, &result, &view));
+        }
+        let address = "Open https://example.org/Account and check the remaining quota.";
+        let seq = Sequence::for_request(address);
+        let query = |text: &str| json!({"action":"type","frame":19,"text":text,"submit":true});
+        assert!(seq.lookup(&query("https://example.org/Account")));
+        assert!(!seq.lookup(&query("https://example.org/account")));
+        assert!(!seq.lookup(&query("unrelated query")));
     }
 
     #[test]

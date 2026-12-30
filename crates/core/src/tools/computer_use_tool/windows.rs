@@ -1658,6 +1658,7 @@ fn visit_controls(
         .map_err(|error| platform_error("open the control-view walker", error))?;
     let deadline = Instant::now() + Duration::from_secs(2);
     walk_controls(
+        automation,
         &walker,
         root,
         request,
@@ -1668,6 +1669,7 @@ fn visit_controls(
 }
 
 fn walk_controls(
+    automation: &IUIAutomation,
     walker: &windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
     root: &IUIAutomationElement,
     request: &IUIAutomationCacheRequest,
@@ -1677,6 +1679,17 @@ fn walk_controls(
 ) -> Result<bool, CoreError> {
     if !valid() {
         return Ok(false);
+    }
+    // A filtered walker flattens all nodes excluded by its condition. If
+    // that includes the starting HWND, "next sibling" can leave the HWND.
+    // Refuse that view before requesting even the first child.
+    let anchored = unsafe { walker.NormalizeElement(root) }
+        .and_then(|normalized| unsafe { automation.CompareElements(root, &normalized) })
+        .is_ok_and(|same| same.as_bool());
+    if !anchored || !valid() {
+        return Err(invalid(
+            "The control view is not rooted at the requested window.",
+        ));
     }
     let mut next = walk_neighbor(unsafe { walker.GetFirstChildElementBuildCache(root, request) })?;
     let mut parents = Vec::new();
@@ -1737,7 +1750,7 @@ pub(super) fn named_button_center(
     }
     let mut hit = None;
     let walker = unsafe { automation.ControlViewWalker() }.ok()?;
-    let complete = walk_controls(&walker, &root, request, 192, &valid, |node| {
+    let complete = walk_controls(automation, &walker, &root, request, 192, &valid, |node| {
         if !valid() {
             return Err(invalid("Local guide lookup expired."));
         }
@@ -4088,6 +4101,7 @@ pub(super) fn shell_shortcut(
 fn send_key_steps(
     window: &WindowSnapshot,
     args: &ControlArgs,
+    form_field: Option<editor::FormField>,
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
     let thread_id = unsafe { GetWindowThreadProcessId(hwnd(window.id), None) };
@@ -4149,6 +4163,18 @@ fn send_key_steps(
         }
         check_shortcut_conflicts(keys)?;
         ensure_target_foreground(window)?;
+        if let Some(field) = form_field {
+            if steps.len() != 1 || keys.as_slice() != [VK_RETURN] || !field.search_matches(true) {
+                return Err(invalid(
+                    "The verified search field changed. Enter was withheld.",
+                ));
+            }
+            // The UIA check can outlast a focus change or physical keypress.
+            ensure_target_foreground(window)?;
+            check_shortcut_conflicts(keys)?;
+            tracker.check_input_target()?;
+            tracker.ensure_running()?;
+        }
         // KeyTips are access characters. A composing IME can consume an
         // ordinary virtual H/B before a WPF Ribbon receives its text event.
         let pairs = if let Some(unit) = key_tip {
@@ -5851,7 +5877,7 @@ pub(super) fn control_window(
                 observed.elements.iter().find(|e| e.focused && !e.password),
                 PointerGlyph::Key,
             );
-            commit_tracker.result(send_key_steps(&current, args, commit_tracker))?;
+            commit_tracker.result(send_key_steps(&current, args, form_field, commit_tracker))?;
             format!("Sent an approved key sequence to window {}.", current.id)
         }
     };

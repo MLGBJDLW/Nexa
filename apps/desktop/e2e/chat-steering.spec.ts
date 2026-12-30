@@ -192,7 +192,7 @@ test.beforeEach(async ({ page }) => {
           content: 'Persisted retry prompt',
           toolCallId: null,
           toolCalls: [],
-          artifacts: null,
+          artifacts: localStorage.getItem('e2e-broken-worker') ? {workerRoutes:{review:{model:'stale'}}} : null,
           tokenCount: 0,
           createdAt: nowIso,
           sortOrder: 0,
@@ -855,6 +855,19 @@ test('a late Stop acknowledgement leaves the replacement task running in the sam
   await expect(stop).toHaveCount(0);
 });
 
+test('a damaged worker route cannot silently fall back on retry or delete the original reply', async ({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem('e2e-steering-retry','1');
+    localStorage.setItem('e2e-broken-worker','1');
+  });
+  await page.goto('/chat/conv-steering');
+  await expect(page.getByText('Persisted answer before retry.')).toBeVisible();
+  await page.getByRole('button',{name:'Retry'}).first().click();
+  await expect(page.getByText('Connection changed. Select again.')).toBeVisible();
+  expect(await page.evaluate(()=>(window as any).__STEERING_E2E__.chatCalls)).toBe(0);
+  await expect(page.getByText('Persisted answer before retry.')).toBeVisible();
+});
+
 test('restores the persisted reply suffix when a retry launch is rejected', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('e2e-steering-retry', '1');
@@ -1159,6 +1172,34 @@ test('Fast keeps intermediate attempts and routine final receipts off the deskto
   }
 });
 
+for (const status of ['cancelled', 'timed_out', 'paused', 'empty'] as const) {
+  test(`Fast caption never promotes an unfinished reply after ${status}`, async ({ page }) => {
+    await page.goto('/chat/conv-steering');
+    await page.getByTestId('open-computer-use-panel').click();
+    const bar = page.getByTestId('computer-use-panel');
+    const reply = page.getByTestId('fast-pointer-reply');
+    await bar.getByRole('textbox').fill('Inspect the reading theme');
+    await bar.getByRole('textbox').press('Enter');
+    const stop = bar.getByRole('button', { name: 'Stop current action' });
+    await expect(stop).toBeVisible();
+    await page.evaluate(() => {
+      const send = (payload: object) => (window as any).__EMIT_AGENT_PROGRESS__('agent://run-event',
+        { conversationId: 'fast-control-test', ...payload });
+      send({ type: 'thinking', content: 'Private thought' });
+      send({ type: 'controllerStatus', code: 'control_task_continuation', content: 'Internal guidance' });
+      send({ type: 'textDelta', delta: 'A provisional reply.' });
+    });
+    await expect(reply).toHaveCount(0);
+    await page.evaluate(status => (window as any).__EMIT_AGENT_PROGRESS__('agent://run-event', {
+      conversationId: 'fast-control-test', type: 'done', status: status === 'empty' ? 'completed' : status,
+      message: { role: 'assistant', content: status === 'empty' ? '' : 'Abandoned sample.' },
+    }), status);
+    await expect(stop).toHaveCount(0);
+    await expect(reply).toHaveCount(0);
+    await expect(bar).not.toContainText(/Private thought|Internal guidance|provisional reply|Abandoned sample/);
+  });
+}
+
 test('Fast answer-only stream can show a complete sentence and Stop retires it',async({page})=>{
   await page.goto('/chat/conv-steering');
   await page.getByTestId('open-computer-use-panel').click();
@@ -1323,7 +1364,7 @@ test('Fast control access fences voice tickets and project IDs across surface ch
 
 if (process.env.NEXA_PAIRED_WORKFLOW === '1') registerWorkflowTrials(test);
 
-for (const outcome of ['manual','direct','complete','cancel','nativeClose','rotate','resume','retry','rebind'] as const) {
+for (const outcome of ['manual','direct','complete','cancel','nativeClose','rotate','resume','retry','rebind','lookup'] as const) {
   test('Fast interactive workflow requires approval and follows the native scheduler to '+outcome, async ({page})=>{
     await page.addInitScript(()=>localStorage.setItem('e2e-title-once','1'));
     if(outcome==='rebind')await page.addInitScript(()=>{
@@ -1357,8 +1398,10 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
           state.commands.push(c);
           if(c.workspace!=='fast-control-test'||c.owner!==state.view.owner||c.epoch!==state.view.data.epoch)
             throw new Error('workflow binding lost');
-          if(c.action==='approve'&&c.approved)return {id,state:'queued',remaining:3,ticket:'first'};
+          if(c.action==='approve'&&c.approved)return {id,state:'queued',remaining:3,ticket:'first',
+            ...(ending==='cancel' && {matchedSteps:0,totalSteps:2})};
           if(c.id!==id)throw new Error('wrong grant');
+          if(c.action==='progress'&&ending==='cancel')return {id,state:'running',remaining:3,matchedSteps:1,totalSteps:2};
           if(ending==='rebind'){
             if(c.action==='rebind'&&c.approved&&c.message==='from-checkpoint')return {id,state:'ready',remaining:1,ticket:'fresh'};
             if(c.action==='poll')return {id,state:'done',remaining:1};
@@ -1385,6 +1428,14 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
     await page.getByTestId('open-computer-use-panel').click();
     const bar=page.getByTestId('computer-use-panel');
     const editor=bar.getByRole('textbox');
+    const openTaskPanel=async()=>{
+      await bar.locator('.cu-avatar').click({button:'right'});
+      await bar.getByTestId('fast-task-tools').click();
+      await expect(bar.getByTestId('fast-task-controls')).toBeVisible();
+    };
+    await expect(bar.locator('.cu-bar .lucide-workflow')).toHaveCount(0);
+    await expect(bar.getByTestId('fast-task-tools')).toHaveCount(0);
+    await expect(bar.getByTestId('fast-task-controls')).toHaveCount(0);
     if(outcome==='rebind'){
       await bar.getByRole('button',{name:'Continue previous task'}).click();
       await expect(editor).toHaveValue(/scroll down/);
@@ -1397,19 +1448,45 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
       expect(requests[0]).toMatchObject({conversationId:'fast-control-test',message:'continue',userArtifacts:{computerUseWorkflowTicket:'fresh'}});
       expect(JSON.stringify(requests)).not.toContain('from-checkpoint');
       return;
+    }else if(outcome==='lookup'){
+      const objective='打开阿里云控制台，找到 Token Plan，查看剩余额度并用方框标出数字';
+      await openTaskPanel();
+      await bar.getByTestId('fast-task-opt-in').check();
+      await editor.fill(objective);
+      await editor.press('Enter');
+      await expect(bar.getByTestId('fast-lookup-hint')).toContainText('may switch windows');
+      await expect(bar.getByTestId('fast-task-confirm')).toHaveCount(0);
+      expect(await page.evaluate(()=>(window as any).__controlTask.requests)).toEqual([]);
+      await bar.getByTestId('fast-lookup-send').click();
+      await expect.poll(()=>page.evaluate(()=>(window as any).__controlTask.requests.length)).toBe(1);
+      const [request]=await page.evaluate(()=>(window as any).__controlTask.requests);
+      expect(request).toMatchObject({conversationId:'fast-control-test',message:objective,
+        userArtifacts:{kind:'fastComputerUse',computerUseFast:true}});
+      expect(request.userArtifacts.computerUseWorkflowTicket).toBeUndefined();
+      expect(await page.evaluate(()=>(window as any).__controlTask.commands)).toEqual([]);
+      return;
     }else if(outcome==='direct'){
       await editor.fill('click History; click Send');
       await expect(bar.getByTestId('fast-task-direct')).toHaveCount(0);
+      await editor.fill('先点历史记录再点五月再向下滚动');
+      await expect(bar.getByTestId('fast-task-controls')).toHaveCount(0);
+      await editor.fill('点击历史记录，然后等我确认');
+      await expect(bar.getByTestId('fast-task-direct')).toHaveCount(0);
       await editor.fill('click History; scroll down');
+      await expect(bar.getByTestId('fast-task-controls')).toHaveCount(0);
+      await openTaskPanel();
       await expect(bar.getByTestId('fast-task-direct')).toBeVisible();
       expect(await page.evaluate(()=>(window as any).__controlTask.commands)).toEqual([]);
       await bar.getByTestId('fast-task-direct').click();
     }else{
-      await bar.getByTestId('fast-task-tools').click();
-      const opt=bar.getByTestId('fast-task-opt-in');
-      await expect(opt).not.toBeChecked();
-      if(outcome!=='manual')await opt.check();
+      if(outcome!=='manual'){
+        await openTaskPanel();
+        const opt=bar.getByTestId('fast-task-opt-in');
+        await expect(opt).not.toBeChecked();
+        await opt.check();
+      }
       await editor.fill('click History; scroll down');
+      if(outcome==='manual')await expect(bar.getByTestId('fast-task-controls')).toHaveCount(0);
       await editor.press('Enter');
     }
     if(outcome==='manual'){
@@ -1450,11 +1527,13 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
       expect((await read()).requests).toHaveLength(1);
     }else if(outcome==='cancel'){
       const status=bar.getByTestId('fast-task-status');
+      await expect(status).toContainText('1/2');
+      expect((await read()).requests).toHaveLength(1);
       await status.getByRole('button',{name:/pause/i}).click();
       await expect(status.getByRole('button',{name:/resume/i})).toBeVisible();
       await status.getByRole('button',{name:/stop/i}).click();
       await expect.poll(async()=>(await read()).state).toBe('cancelled');
-      expect((await read()).commands).toEqual(['approve','pause','cancel']);
+      expect((await read()).commands.filter((command:string)=>command!=='progress')).toEqual(['approve','pause','cancel']);
       expect((await read()).requests).toHaveLength(1);
     }else{
       if(outcome==='retry'||outcome==='resume'){
@@ -2030,6 +2109,52 @@ test('Fast local math can paint while the desktop workspace is being created, an
 
 // Mirror the native panel channel. A drawing operation may edit its
 // display-local scene only. It never submits or steers an agent request.
+test('Fast desktop annotation receipts expose a scoped eraser without reopening the tool menu',async({page})=>{
+  await page.goto('/chat/conv-steering');
+  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
+  await page.evaluate(async()=>{
+    const w=window as any;
+    w.isTauri=true;
+    Object.defineProperty(navigator,'platform',{configurable:true,value:'Win32'});
+    const path='/e2e/fixtures/control-workflow-panel.tsx';
+    const render=(await import(/* @vite-ignore */ path)).panelRenderer();
+    const host=w.__TAURI_INTERNALS__;
+    const invoke=host.invoke;
+    const state=w.__mark={post:null as any,view:null as any,cleared:false};
+    host.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='sync_computer_use_panel_cmd'){
+        if(args.actions)state.post=args.actions.onmessage;
+        state.view=args.view;render(state.view,state.post);
+        return true;
+      }
+      if(cmd==='fit_computer_use_panel_cmd')return;
+      if(cmd==='annotation_panel_cmd')return {enabled:true,displays:[{index:0,count:1,ids:['amount']}]};
+      if(cmd==='dismiss_computer_use_guides_cmd' && args.drawings){
+        state.cleared=args.owner===state.view.owner && args.epoch===state.view.data.epoch &&
+          args.conversationId==='fast-control-test';
+        return;
+      }
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  await panel.getByRole('textbox').fill('Check my account and box the remaining balance on screen');
+  await panel.getByRole('textbox').press('Enter');
+  await expect(panel.getByRole('button',{name:'Stop current action'})).toBeVisible();
+  await page.evaluate(()=>{
+    const send=(payload:object)=>(window as any).__EMIT_AGENT_PROGRESS__('agent://run-event',{conversationId:'fast-control-test',...payload});
+    const run={callId:'mark',toolName:'computer_use',arguments:'{"action":"annotate","target":{"kind":"desktop"},"editCount":1}',
+      capabilities:{inputStreaming:'none',renderKind:'generic',readOnly:true,destructive:false,concurrencySafe:false,interruptBehavior:'block',resourceKeys:[]}};
+    send({type:'toolCallStart',...run});
+    send({type:'toolCallResult',...run,isError:false,content:'ok',artifacts:{data:{status:'guide_shown',frame:9,drawingCount:1}}});
+  });
+  await page.waitForFunction(()=>(window as any).__mark.view?.data.annotations?.displays[0].count===1);
+  await panel.locator('.cu-button:has(.lucide-eraser)').click();
+  await page.waitForFunction(()=>(window as any).__mark.cleared && !(window as any).__mark.view.data.annotations);
+  await expect(panel.getByTestId('fast-task-controls')).toHaveCount(0);
+});
+
 test('Fast drawing controls target the selected display without replaying gestures',async({page})=>{
   await page.addInitScript(()=>localStorage.setItem('e2e-title-once','1'));
   await page.goto('/chat/conv-steering');
@@ -2067,6 +2192,7 @@ test('Fast drawing controls target the selected display without replaying gestur
   await editor.fill('Draw a guide around the visible control');
   await editor.press('Enter');
   await expect(editor).toHaveValue('');
+  await panel.locator('.cu-avatar').press('Shift+F10');
   await panel.getByTestId('fast-task-tools').click();
   const controls=panel.getByTestId('fast-task-controls');
   const second=controls.locator('.cu-task-row').filter({hasText:'Display 2'});

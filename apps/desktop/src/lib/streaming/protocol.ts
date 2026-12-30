@@ -127,6 +127,8 @@ export interface TurnTiming {
 
 export interface StreamState {
   fastAnswerOnly?: boolean;
+  /** Private control-bar launches await a confirmed final answer. Other streams omit this. */
+  controlReply?: string | null;
   waitingForSubagents?: boolean;
   /** Runtime-assigned identity available as soon as launch is acknowledged. */
   turnHandle: AgentTurnHandle | null;

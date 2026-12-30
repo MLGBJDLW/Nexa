@@ -52,6 +52,7 @@ pub use resource_access::{
     resource_summary_for_skill, SkillResourceAccessError, SkillResourceSummary,
 };
 pub use scanner::scan_skill_content;
+pub(crate) use selector::select_active_skills;
 pub use selector::{
     get_active_skills_for_query, get_active_skills_for_query_with_pinned,
     get_available_skills_for_query, get_available_skills_for_query_with_pinned, get_turn_skills,

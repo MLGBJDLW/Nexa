@@ -170,6 +170,8 @@ pub struct ActiveAgentTurn {
     pub event_outbox: Arc<AgentRunEventOutbox>,
     pub orchestrator_run_id: Option<String>,
     pub frontend_paint_recorded: AtomicBool,
+    /// Only desktop API chat launches collect a rendered-answer measurement.
+    pub api_answer_paint_recorded: Option<AtomicBool>,
 }
 
 impl ActiveAgentTurn {
@@ -456,7 +458,7 @@ impl AgentSessionManager {
         true
     }
 
-    /// Claim the one frontend-paint metric allowed for an active turn.
+    /// Claim each frontend-paint milestone once for an active turn.
     ///
     /// The identity check prevents a delayed frame from a previous turn from
     /// writing telemetry into a newer turn for the same conversation.
@@ -465,6 +467,7 @@ impl AgentSessionManager {
         session_id: &str,
         run_id: &str,
         turn_id: &str,
+        stage: TurnLaunchStage,
     ) -> bool {
         let active = self.active.lock().await;
         let Some(turn) = active.get(session_id) else {
@@ -473,10 +476,17 @@ impl AgentSessionManager {
         if turn.handle.run_id != run_id || turn.handle.turn_id != turn_id {
             return false;
         }
-        if turn.frontend_paint_recorded.swap(true, Ordering::SeqCst) {
-            return false;
-        }
-        true
+        let recorded = match stage {
+            TurnLaunchStage::FrontendFirstPaintMs => &turn.frontend_paint_recorded,
+            TurnLaunchStage::FrontendFirstAnswerPaintMs if !turn.cancel_token.is_cancelled() => {
+                let Some(recorded) = &turn.api_answer_paint_recorded else {
+                    return false;
+                };
+                recorded
+            }
+            _ => return false,
+        };
+        !recorded.swap(true, Ordering::SeqCst)
     }
 
     /// Returns `None` only while another runtime operation holds the manager.
@@ -487,6 +497,59 @@ impl AgentSessionManager {
             });
             !active.values().any(|turn| !turn.is_finished())
         })
+    }
+}
+
+/// An explicit assignment refers to one saved connection and one model.
+/// The host mints the binding from the saved endpoint or ACP launch profile.
+/// No provider credentials, launch arguments or arbitrary URLs cross here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkerRoute {
+    pub connection_id: String,
+    pub provider: String,
+    pub provider_endpoint_id: Option<String>,
+    pub model: String,
+    pub binding: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkerRoutes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub general: Option<WorkerRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research: Option<WorkerRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<WorkerRoute>,
+}
+
+impl WorkerRoutes {
+    pub fn assigned(&self) -> impl Iterator<Item = (&'static str, &WorkerRoute)> {
+        [
+            ("general", &self.general),
+            ("research", &self.research),
+            ("review", &self.review),
+        ]
+        .into_iter()
+        .filter_map(|(name, route)| route.as_ref().map(|route| (name, route)))
+    }
+
+    pub fn valid(&self) -> bool {
+        self.assigned().next().is_some()
+            && self.assigned().all(|(_, route)| {
+                route.binding.len() == 64
+                    && route.binding.bytes().all(|b| b.is_ascii_hexdigit())
+                    && [&route.connection_id, &route.provider, &route.model]
+                        .into_iter()
+                        .chain(route.provider_endpoint_id.as_ref())
+                        .all(|v| {
+                            !v.is_empty()
+                                && v.len() <= 4096
+                                && v.trim() == v
+                                && !v.chars().any(char::is_control)
+                        })
+            })
     }
 }
 
@@ -538,6 +601,8 @@ pub struct StartTurnRequest {
     pub moa_preset: MoaPresetId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moa_roles: Option<crate::mixture_of_agents::MoaRoleModels>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_routes: Option<WorkerRoutes>,
     #[serde(default)]
     pub orchestration_profile: OrchestrationProfile,
     #[serde(default)]
@@ -832,10 +897,11 @@ pub enum TurnLaunchStage {
     FirstSseByteMs,
     FirstVisibleTokenMs,
     FrontendFirstPaintMs,
+    FrontendFirstAnswerPaintMs,
 }
 
 impl TurnLaunchStage {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::LaunchAckMs,
         Self::HistoryLoadMs,
         Self::ContextBuildMs,
@@ -848,6 +914,7 @@ impl TurnLaunchStage {
         Self::FirstSseByteMs,
         Self::FirstVisibleTokenMs,
         Self::FrontendFirstPaintMs,
+        Self::FrontendFirstAnswerPaintMs,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -864,6 +931,7 @@ impl TurnLaunchStage {
             Self::FirstSseByteMs => "first_sse_byte_ms",
             Self::FirstVisibleTokenMs => "first_visible_token_ms",
             Self::FrontendFirstPaintMs => "frontend_first_paint_ms",
+            Self::FrontendFirstAnswerPaintMs => "frontend_first_answer_paint_ms",
         }
     }
 }
@@ -1174,6 +1242,7 @@ mod tests {
                 "first_sse_byte_ms",
                 "first_visible_token_ms",
                 "frontend_first_paint_ms",
+                "frontend_first_answer_paint_ms",
             ]
         );
     }
@@ -1227,9 +1296,16 @@ mod tests {
                 event_outbox: test_outbox("run-1").await,
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
+                api_answer_paint_recorded: None,
             })
             .await;
 
+        let answer = TurnLaunchStage::FrontendFirstAnswerPaintMs;
+        assert!(
+            !manager
+                .claim_frontend_paint_metric("session-1", "run-1", "turn-1", answer)
+                .await
+        );
         let second_cancel = CancellationToken::new();
         let (second_tx, mut second_rx) = tokio::sync::mpsc::unbounded_channel();
         let readiness = SteeringReadiness::starting();
@@ -1243,6 +1319,7 @@ mod tests {
                 event_outbox: test_outbox("run-2").await,
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
+                api_answer_paint_recorded: Some(AtomicBool::new(false)),
             })
             .await;
 
@@ -1285,20 +1362,55 @@ mod tests {
         assert!(manager.steer("session-1", "too late").await.is_err());
         assert!(
             !manager
-                .claim_frontend_paint_metric("session-1", "run-1", "turn-1")
+                .claim_frontend_paint_metric(
+                    "session-1",
+                    "run-1",
+                    "turn-1",
+                    TurnLaunchStage::FrontendFirstPaintMs
+                )
                 .await
         );
         assert!(
             manager
-                .claim_frontend_paint_metric("session-1", "run-2", "turn-2")
+                .claim_frontend_paint_metric(
+                    "session-1",
+                    "run-2",
+                    "turn-2",
+                    TurnLaunchStage::FrontendFirstPaintMs
+                )
                 .await
         );
         assert!(
             !manager
-                .claim_frontend_paint_metric("session-1", "run-2", "turn-2")
+                .claim_frontend_paint_metric(
+                    "session-1",
+                    "run-2",
+                    "turn-2",
+                    TurnLaunchStage::FrontendFirstPaintMs
+                )
                 .await
         );
 
+        assert!(
+            !manager
+                .claim_frontend_paint_metric("session-1", "run-1", "turn-1", answer)
+                .await
+        );
+        assert!(
+            !manager
+                .claim_frontend_paint_metric("session-1", "run-2", "turn-1", answer)
+                .await
+        );
+        assert!(
+            manager
+                .claim_frontend_paint_metric("session-1", "run-2", "turn-2", answer)
+                .await
+        );
+        assert!(
+            !manager
+                .claim_frontend_paint_metric("session-1", "run-2", "turn-2", answer)
+                .await
+        );
         let active = manager.take("session-1").await.expect("active turn");
         active.cancel();
         active.abort();
@@ -1320,6 +1432,7 @@ mod tests {
                 event_outbox: Arc::clone(&outbox),
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
+                api_answer_paint_recorded: None,
             })
             .await;
         tokio::task::yield_now().await;
@@ -1343,6 +1456,7 @@ mod tests {
                 event_outbox: test_outbox("retry").await,
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
+                api_answer_paint_recorded: None,
             })
             .await;
         manager.restore_if_vacant(retained).await;

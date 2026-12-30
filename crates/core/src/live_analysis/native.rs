@@ -1,6 +1,7 @@
 use super::{
     control_session::{self, Step, View},
     fast_control::SentView,
+    fast_speech::{self, Evidence},
     gemini_duplex::{self, Interaction},
     protocol::{self, Decoder, NativeEvent},
     socket::{connect, LinkError, Socket},
@@ -16,6 +17,85 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "meeting_tail.rs"]
 mod meeting_tail;
+
+/// Keep an incomplete noise tag local until it is a caption or actual
+/// words. An earlier item cannot fill in the prefix of a later command.
+#[derive(Default)]
+struct ControlInput {
+    onset: Option<String>,
+    responding_at_onset: bool,
+    prefix: Option<(String, String)>,
+    retired: std::collections::VecDeque<String>,
+}
+
+impl ControlInput {
+    fn onset(&mut self, packet: &Value, responding: bool) {
+        if packet["type"] == "input_audio_buffer.speech_started" {
+            self.responding_at_onset = responding;
+            self.onset = packet["item_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .map(|s| format!("input:{s}"));
+        }
+    }
+
+    fn replaces_response(&mut self, id: &str) -> bool {
+        // Never cancel a successor that started while ASR was still
+        // transcribing. The original response is invalid only once an
+        // actual phrase has arrived for the corresponding onset.
+        self.onset.as_deref() == Some(id) && std::mem::take(&mut self.responding_at_onset)
+    }
+
+    fn retire(&mut self, id: &str) {
+        if self.retired.len() >= 32 {
+            self.retired.pop_front();
+        }
+        if id.len() <= 262 {
+            self.retired.push_back(id.to_owned());
+        }
+        self.onset = None;
+        self.prefix = None;
+    }
+
+    fn accept(
+        &mut self,
+        id: &str,
+        text: &mut String,
+        append: bool,
+        complete: bool,
+        current: bool,
+    ) -> bool {
+        if self.retired.iter().any(|v| v == id) {
+            return false;
+        }
+        if current && append {
+            // Never strip a caption inside a real command, e.g. a user
+            // dictating "type [noise]". Filtering is for onset only.
+            return true;
+        }
+        if let Some((item, prefix)) = self.prefix.take() {
+            if append && item == id {
+                text.insert_str(0, &prefix);
+            }
+        }
+        match fast_speech::evidence(text, complete) {
+            Evidence::Ambient => false,
+            Evidence::Empty => {
+                if !complete
+                    && append
+                    && id.len() <= 262
+                    && text.len() <= 128
+                    && !text.trim().is_empty()
+                {
+                    self.prefix = Some((id.to_owned(), text.clone()));
+                }
+                // A terminal marker can seal only its own existing entry.
+                complete && current && text.trim().is_empty()
+            }
+            _ => true,
+        }
+    }
+}
 
 struct HostCall {
     id: String,
@@ -403,7 +483,7 @@ pub(super) async fn run(
     let socket = tokio::select! {
         biased;
         _ = session.cancel.cancelled() => return Ok(()),
-        result = initial_link(options.input_only,||connect(&config)) => result?,
+        result = initial_link(options.input_only,||super::socket::connect_for(&config,super::openrouter::transcribe(&options))) => result?,
     };
     run_socket(
         session,
@@ -423,6 +503,12 @@ pub(super) async fn handshake(
     decoder: &mut Decoder,
     setup: Value,
 ) -> Result<(), LinkError> {
+    decoder.configure_router(config);
+    let requires_router_asr = config.protocol == NativeLiveProtocol::OpenRouterRealtime
+        && super::openrouter::correlated(&config.model)
+        && setup
+            .pointer("/session/audio/input/transcription/model")
+            .is_some();
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut setup = Some(protocol::client_event(config.protocol, setup));
         if !config.protocol.requires_microphone()
@@ -434,6 +520,11 @@ pub(super) async fn handshake(
         }
         loop {
             let value = receive(socket, config).await?;
+            if requires_router_asr && value["type"] == "error"
+                && value["error"]["code"] == "session_option_ignored"
+            {
+                return Err(LinkError::from("OpenRouter did not apply all required voice settings. Caller transcription and input control remain disabled."));
+            }
             if value["type"] == "session.created" {
                 if let Some(setup) = setup.take() {
                     send(socket, setup).await.map_err(LinkError::interrupted)?;
@@ -475,7 +566,12 @@ impl NativeLiveConfig {
         definitions: Option<&[crate::llm::ToolDefinition]>,
     ) -> Value {
         let mut value = self.setup(instructions, voice, tools && definitions.is_none());
-        if let Some(definitions) = definitions.filter(|d| tools && !d.is_empty()) {
+        if let Some(definitions) = definitions.filter(|d| {
+            tools
+                && !d.is_empty()
+                && (self.protocol != NativeLiveProtocol::OpenRouterRealtime
+                    || self.protocol.supports_function_tools(&self.model))
+        }) {
             let key = if self.protocol == NativeLiveProtocol::GeminiLive {
                 "setup"
             } else {
@@ -501,16 +597,17 @@ impl NativeLiveConfig {
             return Err("This model requires a translation meeting".into());
         }
         self.protocol.validate_voice(&self.model, voice)?;
+        // This check verifies configuration only. It sends no caller audio
+        // and cannot dispatch a tool, so do not restrict its upstream for ASR.
         let mut socket = connect(self).await?;
         if self.gemini_duplex() {
             gemini_duplex::test_handshake(&mut socket, self, voice, definitions).await?;
-        } else if self.protocol == NativeLiveProtocol::OpenAiRealtime
-            && self.protocol.is_voice_only(&self.model)
-        {
+        } else if self.uses_gpt_live() {
             super::gpt_live::test_handshake(&mut socket, self, voice).await?;
         } else {
             let mut setup =
                 self.setup_functions("Voice configuration check", true, true, Some(definitions));
+            super::openrouter::configure_transcription(self, &mut setup, false);
             self.protocol.apply_voice(&self.model, &mut setup, voice);
             handshake(&mut socket, self, &mut Decoder::new(true), setup).await?;
         }
@@ -555,9 +652,7 @@ pub(super) async fn run_socket(
         return super::translation::run(session, config, &options, Some(socket), input, reconnect)
             .await;
     }
-    if config.protocol == NativeLiveProtocol::OpenAiRealtime
-        && config.protocol.is_voice_only(&config.model)
-    {
+    if config.uses_gpt_live() {
         return super::gpt_live::run(session, config, &options, socket, input).await;
     }
     let voice = options.voice_conversation;
@@ -647,6 +742,7 @@ pub(super) async fn run_socket(
             .unwrap_or_else(|| super::observation_instructions(&options.purpose))
     };
     let mut decoder = Decoder::new(voice && !fast);
+    let mut control_input = ControlInput::default();
     let mut draft = meeting_tail::Draft::new(options.meeting.as_ref());
     let mut interaction = session.gemini_duplex.then(Interaction::default);
     let gemini_resume =
@@ -669,6 +765,11 @@ pub(super) async fn run_socket(
             voice,
             options.chat_tools,
             definitions.as_deref(),
+        );
+        super::openrouter::configure_transcription(
+            config,
+            &mut setup,
+            super::openrouter::transcribe(&options),
         );
         if fast {
             super::fast_control::configure(config.protocol, &mut setup);
@@ -739,13 +840,17 @@ pub(super) async fn run_socket(
     let truncate_prefix = format!("truncate_{control_id}_");
     let mut active_response_id: Option<String> = None;
     let qwen_live = config.protocol == NativeLiveProtocol::QwenAudioLive;
-    let response_control = matches!(
-        config.protocol,
-        NativeLiveProtocol::OpenAiRealtime
-            | NativeLiveProtocol::GrokVoice
-            | NativeLiveProtocol::StepRealtime
-            | NativeLiveProtocol::QwenRealtime
-    );
+    let router = config.protocol == NativeLiveProtocol::OpenRouterRealtime;
+    let router_google = config.router_google();
+    let router_openai = router && super::openrouter::correlated(&config.model);
+    let response_control = (router && !router_google)
+        || matches!(
+            config.protocol,
+            NativeLiveProtocol::OpenAiRealtime
+                | NativeLiveProtocol::GrokVoice
+                | NativeLiveProtocol::StepRealtime
+                | NativeLiveProtocol::QwenRealtime
+        );
     let mut captions = ContinuousCaptions::default();
     let mut speech_revision = 0u64;
     let mut delegated_revision = 0u64;
@@ -765,6 +870,11 @@ pub(super) async fn run_socket(
         let mut used_prefetch = false;
         let mut outbound = Vec::new();
         tokio::select! {
+            _ = session.cancel.cancelled(), if router && options.meeting.is_none() => {
+                host_calls.abort_all();
+                let _ = tokio::time::timeout(Duration::from_secs(2), sink.close()).await;
+                return Ok(());
+            }
             _ = session.cancel.cancelled(), if options.meeting.is_some() => break,
             _ = session.cancel.cancelled(), if continuous && !closing => {
                 // Drain captions, never pending side effects. The per-call
@@ -819,6 +929,7 @@ pub(super) async fn run_socket(
                         write_failed = false;
                         resume_count += 1;
                         turns.interrupt(session);
+                        control_input = ControlInput::default();
                         if fast {
                             // A proposal waiting for its transcript is not in
                             // turns.calls yet. Neither it nor buffered speech
@@ -875,10 +986,26 @@ pub(super) async fn run_socket(
                     }
                     let events = match interaction.as_mut() {
                         Some(state) => state.parse(&value),
+                        None if host.is_some() => {
+                            control_input.onset(&value, responding);
+                            if router_google {
+                                decoder.parse(config.protocol,&value)
+                            } else {
+                                decoder.parse_control(config.protocol,&value)
+                            }
+                        }
                         None => decoder.parse(config.protocol, &value),
                     };
                     let mut events = std::collections::VecDeque::from(events);
-                    while let Some(event) = events.pop_front() {
+                    while let Some(mut event) = events.pop_front() {
+                        if host.is_some() {
+                            if let NativeEvent::Entry {id,role:"user",text,append,complete}= &mut event {
+                                if !control_input.accept(id,text,*append,*complete,turns.request_id.as_deref()==Some(id.as_str())) {
+                                    if *complete { pending_transcripts=pending_transcripts.saturating_sub(1); }
+                                    continue;
+                                }
+                            }
+                        }
                         if fast && (closing || pending_text.is_some() || session.cancel.is_cancelled()) && matches!(event,NativeEvent::Entry{role:"assistant",..}){continue;}
                         let event = if fast {
                             // Bind the proposal to this turn. An explicit
@@ -907,6 +1034,20 @@ pub(super) async fn run_socket(
                                 return Ok(());
                             }
                             NativeEvent::ContinuousCaption {role,text,end_ms} => {
+                                if host.is_some() && role=="user" {
+                                    match fast_speech::evidence(&text,true) {
+                                        Evidence::Ambient | Evidence::Empty => continue,
+                                        Evidence::Stop | Evidence::Unclear => {
+                                            turns.interrupt(session);
+                                            delegated_revision = speech_revision;
+                                            captions.finish(session);
+                                            captions.role="";
+                                            captions.id.clear();
+                                            continue;
+                                        }
+                                        Evidence::Words => {}
+                                    }
+                                }
                                 captions.append(session, role, &text);
                                 if role == "user" && !text.trim().is_empty() {
                                     turns.heard(session, &captions.id);
@@ -1070,19 +1211,42 @@ pub(super) async fn run_socket(
                                 }
                                 // Gemini also closes the user side of model-only turns.
                                 // An empty completion must not replace the caller's request.
-                                let late_transcription = response_control && turns.typed();
+                                let late_transcription = response_control && turns.typed() && control_input.onset.as_ref()!=Some(&id);
+                                let replacement = role=="user" && response_control && !fast && responding
+                                    && !text.trim().is_empty() && pending_text.is_none()
+                                    && turns.request_id.as_ref().is_some_and(|old|old!=&id)
+                                    && control_input.replaces_response(&id);
+                                if replacement {
+                                    decoder.revoke_response();
+                                    outbound.push(cancel_response(config.protocol,&cancel_prefix,active_response_id.as_deref()));
+                                    if voice && active_audio_item.take().is_some() {
+                                        session.update(|_|LiveEventKind::PlaybackInterrupted);
+                                    }
+                                }
+                                if role=="user" && complete && control_input.onset.as_ref()==Some(&id){
+                                    control_input.onset=None;
+                                }
                                 if role == "user" && (!text.trim().is_empty() || !append) && !late_transcription && pending_text.is_none()
                                     && (!fast || turns.calls.is_empty()) {
                                     turns.heard(session, &id);
                                 }
                                 draft.entry(session, &id, role, &text, append, complete);
-                                if fast && role == "user" && !turns.typed() {
+                                if host.is_some() && role == "user" && !late_transcription && pending_text.is_none() {
                                     if let Some((_,words)) = session.user_request(&id) {
-                                        if matches!(super::fast_speech::classify(&words),super::fast_speech::Intent::Stop) {
+                                        if matches!(fast_speech::evidence(&words,complete), Evidence::Stop | Evidence::Unclear) {
+                                            control_input.retire(&id);
                                             floor.revoke();
                                             turns.interrupt(session);
-                    if fast {if let Some(bridge)=host {bridge.finish_control_turn().await;}}
-                                        } else if turns.request_id.as_deref()==Some(id.as_str()) {
+                                            needs_response=false;
+                                            if responding && response_control && !replacement {
+                                                decoder.revoke_response();
+                                                outbound.push(cancel_response(config.protocol,&cancel_prefix,active_response_id.as_deref()));
+                                            }
+                                            if voice && active_audio_item.take().is_some() {
+                                                session.update(|_|LiveEventKind::PlaybackInterrupted);
+                                            }
+                                            if fast {if let Some(bridge)=host {bridge.finish_control_turn().await;}}
+                                        } else if fast && turns.request_id.as_deref()==Some(id.as_str()) {
                                             if let Some(bridge) = host {
                                                 if floor.recognized(&words) {
                                                     bridge.fast_status(super::fast_control::SpeechStatus::Understanding);
@@ -1093,6 +1257,7 @@ pub(super) async fn run_socket(
                                 }
                             }
                             NativeEvent::Started => {
+                                control_input.responding_at_onset=false;
                                 session.transport(|t|t.response_starts+=1);
                                 responding = true;
                                 response_started = Instant::now();
@@ -1144,6 +1309,7 @@ pub(super) async fn run_socket(
                                 }
                             }
                             NativeEvent::TurnComplete => {
+                                control_input.responding_at_onset=false;
                                 draft.finish_turn(session, config.protocol, &value);
                                 let newer = frames.borrow().as_ref().is_some_and(|f| f.sequence > frame_sequence);
                                 if buffered_image && prefetched.take().is_some() && !closing {
@@ -1202,6 +1368,7 @@ pub(super) async fn run_socket(
                     // text or prompt a fresh reply over the next user turn.
                     if interaction.is_some() || !turns.background_runs.contains(&id) { continue; }
                     if state.terminal() { turns.background_runs.remove(&id); }
+                    if router && !super::openrouter::accepts_text(&config.model) { continue; }
                     let mut packet = protocol::text(config.protocol, &notice);
                     if qwen_live {
                         packet = serde_json::json!({"type":"session.commentary.append","content":notice});
@@ -1234,7 +1401,7 @@ pub(super) async fn run_socket(
                         }
                     }
                     let receipt = if result.is_ok() { "completed" } else { "failed" };
-                    if let Some(step)=step {
+                    if let Some(mut step)=step {
                         let metadata=view.as_ref()
                             .filter(|_| current && !floor.superseded)
                             .and_then(|v|host.and_then(|h|h.control_view_metadata(v.number)))
@@ -1247,7 +1414,12 @@ pub(super) async fn run_socket(
                         // A successful OS call alone cannot authorize another
                         // input into an unrelated window. Keep the fresh image
                         // for review, end the action lease on unbound changes.
+                        if let Some(v) = view.as_ref() {
+                            step.live_goal_readback(&result, v, metadata.as_ref());
+                        }
                         let lost_receiver = result.is_ok() && match step.gesture.as_str() {
+                            _ if step.requires_query_proof(&result) => !metadata.as_ref().zip(view.as_ref())
+                                .is_some_and(|(m,v)| step.bound_query(v,m)),
                             "click" => metadata.as_ref().zip(view.as_ref()).is_some_and(|(m,v)|
                                 m["backend"]=="desktop_gdi" &&
                                 super::control_session::readback_evidence(
@@ -1304,8 +1476,8 @@ pub(super) async fn run_socket(
                                     outbound.push(Interaction::frame(&frame));
                                 } else {
                                     let frame_id=uuid::Uuid::new_v4().simple().to_string();
-                                    outbound.extend(protocol::frame(config.protocol,&frame,&frame_id));
-                                    if config.protocol==NativeLiveProtocol::OpenAiRealtime {
+                                    outbound.extend(config.frame_event(&frame,&frame_id));
+                                    if config.protocol==NativeLiveProtocol::OpenAiRealtime || router_openai {
                                         if let Some(old)=previous_frame_id.replace(frame_id) {
                                             outbound.push(serde_json::json!({"type":"conversation.item.delete","item_id":old}));
                                         }
@@ -1359,7 +1531,7 @@ pub(super) async fn run_socket(
                     } else {
                         // Keep all real speech already sent. Unlike a typed
                         // correction, do not clear or replace its audio.
-                        outbound.extend(protocol::frame(config.protocol, &frame, ""));
+                        outbound.extend(config.frame_event(&frame, ""));
                         outbound.push(floor.commit());
                         pending_audio_bytes = 0;
                         awaiting_commit = true;
@@ -1457,7 +1629,7 @@ pub(super) async fn run_socket(
                             outbound.push(cancel_response(config.protocol, &cancel_prefix, active_response_id.as_deref()));
                         }
                     }
-                    if matches!(config.protocol,NativeLiveProtocol::OpenAiRealtime|NativeLiveProtocol::GrokVoice) {
+                    if config.supports_truncate() {
                         let mut truncate = serde_json::json!({"type":"conversation.item.truncate","item_id":item_id,"content_index":content_index,"audio_end_ms":audio_end_ms});
                         if playback_overrun {
                             let id = format!("{truncate_prefix}{}", uuid::Uuid::new_v4().simple());
@@ -1472,12 +1644,14 @@ pub(super) async fn run_socket(
                 }
                 Some(Input::Typed(turn)) => {
                     if turn.accepted.is_closed() || session.cancel.is_cancelled() { continue; }
+                    control_input.onset=None;
+                    control_input.prefix=None;
                     prefetched = None;
                     let requested = Instant::now();
                     turns.interrupt(session);
                     if fast {if let Some(bridge)=host {bridge.finish_control_turn().await;}}
                     if fast {
-                        if config.protocol == NativeLiveProtocol::OpenAiRealtime && pending_audio_bytes != 0 {
+                        if (config.protocol == NativeLiveProtocol::OpenAiRealtime || router_openai) && pending_audio_bytes != 0 {
                             outbound.push(serde_json::json!({"type":"input_audio_buffer.clear"}));
                             pending_audio_bytes = 0;
                         }
@@ -1582,9 +1756,9 @@ pub(super) async fn run_socket(
                         if interaction.is_some() {
                             outbound.push(Interaction::frame(&frame));
                         } else {
-                            outbound.extend(protocol::frame(config.protocol, &frame, &id));
+                            outbound.extend(config.frame_event(&frame, &id));
                         }
-                        if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+                        if config.protocol == NativeLiveProtocol::OpenAiRealtime || router_openai {
                             if let Some(previous) = previous_frame_id.replace(id) { outbound.push(serde_json::json!({"type":"conversation.item.delete","item_id":previous})); }
                         }
                         outgoing_frame = Some(frame.stamp());
@@ -1607,7 +1781,9 @@ pub(super) async fn run_socket(
                 turns.request_id = Some(id);
                 turns.follow_up = false;
                 needs_response = false;
-                if response_control {
+                if response_control
+                    || (router_google && super::openrouter::accepts_text(&config.model))
+                {
                     // Keep the negotiated modalities. Gemini and Qwen Audio
                     // Live trigger their own replies on user text.
                     outbound.push(serde_json::json!({"type":"response.create"}));
@@ -1712,9 +1888,10 @@ pub(super) async fn run_socket(
             if session.cancel.is_cancelled() && !closing && fast {
                 return Ok(());
             }
-            let gemini_video = config.protocol == NativeLiveProtocol::GeminiLive
-                && (value.pointer("/realtimeInput/video").is_some()
-                    || value["event_type"] == "input.video.append");
+            let gemini_video = (router_google && value["type"] == "input_video_buffer.append")
+                || config.protocol == NativeLiveProtocol::GeminiLive
+                    && (value.pointer("/realtimeInput/video").is_some()
+                        || value["event_type"] == "input.video.append");
             let sent = tokio::time::timeout(
                 Duration::from_secs(5),
                 sink.send(Message::Text(value.to_string().into())),
@@ -1884,6 +2061,99 @@ mod function_schema_tests {
 #[cfg(test)]
 mod desktop_frame_tests {
     use super::*;
+    #[test]
+    fn speech_gate_caption_chain_holds_append_fragments_only_for_the_same_item() {
+        let mut guard = ControlInput::default();
+        for fragment in ["[noi", "se] ", "【键", "盘声】", " (typing)"] {
+            assert!(!guard.accept("x", &mut fragment.to_owned(), true, false, false));
+        }
+        let mut correction = " 不对，改成周五".to_owned();
+        assert!(guard.accept("x", &mut correction, true, false, false));
+        assert_eq!(correction, "[noise] 【键盘声】 (typing) 不对，改成周五");
+        assert!(!guard.accept("y", &mut "[noise] [k".to_owned(), true, false, false));
+        let mut stop = "Стоп".to_owned();
+        assert!(guard.accept("z", &mut stop, true, true, false));
+        assert_eq!(stop, "Стоп");
+        assert_eq!(fast_speech::evidence(&stop, true), Evidence::Stop);
+    }
+
+    #[test]
+    fn speech_gate_native_partial_caption_cannot_supersede_or_resurrect_a_request() {
+        let mut guard = ControlInput::default();
+        let mut accept = |id: &str, words: &str, append: bool, complete: bool| {
+            guard.accept(id, &mut words.to_owned(), append, complete, false)
+        };
+        assert!(!accept("new", "[noi", true, false));
+        assert!(!accept("new", "se]", true, false));
+        assert!(!accept("new", "", false, true));
+        assert!(!accept("a", "（键", true, false));
+        assert!(accept("b", "不要点这个", true, false));
+        assert!(accept("b", "停", false, true));
+        guard.retire("b");
+        assert!(!guard.accept("b", &mut "打开".to_owned(), false, true, false));
+        assert!(guard.accept("c", &mut "改成周五".to_owned(), false, true, false));
+        assert!(guard.accept("c", &mut "[noise]".to_owned(), true, false, true));
+    }
+
+    #[test]
+    fn speech_gate_barge_in_retires_only_the_response_that_preceded_the_new_phrase() {
+        let mut guard = ControlInput::default();
+        let packet = serde_json::json!({"type":"input_audio_buffer.speech_started","item_id":"u"});
+        guard.onset(&packet, true);
+        assert!(!guard.replaces_response("input:old"));
+        assert!(guard.replaces_response("input:u"));
+        assert!(!guard.replaces_response("input:u"));
+        guard.onset(&packet, false);
+        assert!(!guard.replaces_response("input:u"));
+        guard.onset(&packet, true);
+        guard.responding_at_onset = false; // fresh response ahead of ASR
+        assert!(!guard.replaces_response("input:u"));
+    }
+
+    #[test]
+    fn speech_gate_native_provider_onset_alone_preserves_pending_responses_and_audio() {
+        use serde_json::json;
+        for protocol in [
+            NativeLiveProtocol::OpenAiRealtime,
+            NativeLiveProtocol::QwenRealtime,
+            NativeLiveProtocol::StepRealtime,
+            NativeLiveProtocol::GrokVoice,
+        ] {
+            for cancelled in [true, false] {
+                let mut d = Decoder::new(true);
+                d.parse_control(
+                    protocol,
+                    &json!({"type":"response.created","response":{"id":"r"}}),
+                );
+                d.parse_control(protocol,&json!({"type":"response.function_call_arguments.done","response_id":"r","call_id":"c","name":"computer_use","arguments":"{}"}));
+                let onset = json!({"type":"input_audio_buffer.speech_started","item_id":"sound"});
+                assert!(d.parse_control(protocol, &onset).is_empty());
+                let audio=d.parse_control(protocol,&json!({"type":"response.audio.delta","item_id":"a","response_id":"r","delta":"AQACAA=="}));
+                assert!(matches!(
+                    audio.as_slice(),
+                    [NativeEvent::OutputAudio { .. }]
+                ));
+                if cancelled {
+                    d.revoke_response();
+                }
+                let done = d.parse_control(
+                    protocol,
+                    &json!({"type":"response.done","response":{"id":"r","status":"completed"}}),
+                );
+                assert_eq!(
+                    done.iter()
+                        .any(|ev| matches!(ev, NativeEvent::ToolCall { .. })),
+                    !cancelled
+                );
+            }
+        }
+        let mut gemini = Decoder::new(true);
+        let events = gemini.parse_control(
+            NativeLiveProtocol::GeminiLive,
+            &json!({"serverContent":{"interrupted":true}}),
+        );
+        assert!(matches!(events.as_slice(), [NativeEvent::Interrupted]));
+    }
     #[tokio::test]
     async fn fast_initial_link_retries_only_transient_pre_audio_failures_once() {
         for (speech, transient, recover, count) in [

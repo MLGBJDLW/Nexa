@@ -1,4 +1,8 @@
 {
+  "voiceTools": "語音工具",
+  "voiceToolsHint": "僅允許本次通話在所選聊天中使用工具。部分模型需要語音轉錄權限。",
+  "chooseToolsChat": "選擇要使用工具的聊天",
+  "noTypedTurns": "此模型不支援在通話中輸入文字。",
   "recommendedVoiceModel": "建議升級",
   "voiceSunset": "{date} 停止服務",
   "typeMessage": "輸入訊息",
@@ -15,6 +19,8 @@
   "waterScene.moonpool": "月下幽潭",
   "standaloneVoice": "獨立語音工作階段",
   "workspaceId": "工作區 ID",
+  "workspaceModelHint": "使用 {model} 需填入百煉工作區 ID 和對應金鑰。留空 ID 可繼續使用一般區域位址。",
+  "workspaceInvalid": "請確認工作區 ID 或網址正確，並與所選區域一致。",
   "dedicatedKey": "專用語音金鑰",
   "localTools": "本機工具",
   "audioOnly": "僅音訊",

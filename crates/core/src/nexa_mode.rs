@@ -2,11 +2,19 @@ use crate::{conversation::ConversationMessage, llm::Role};
 mod correction;
 pub mod hybrid;
 pub use correction::{named_target_correction, PausedSample, VoiceCorrection};
+mod literal_navigation;
 mod quick_answer;
+pub(crate) use literal_navigation::LiteralNavigation;
 mod request;
+mod screen_goal;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(crate) use request::arrow_color;
-pub(crate) use request::{desktop_intent, DesktopIntent};
+pub(crate) use request::{desktop_intent, single_visible_click, DesktopIntent};
+pub use screen_goal::screen_goal;
+pub(crate) use screen_goal::{
+    browser_search_terms, locate_entry, Followup as ScreenFollowup, LookupOutcome,
+    Review as ScreenReview, Scope as LookupScope, ScreenGoal,
+};
 
 /// The tool gate below also enforces this restriction. Keep only schema
 /// fields supplied by the current adapter, never add a missing capability.
@@ -215,6 +223,7 @@ pub fn simple_fact_question(text: &str) -> bool {
     .unwrap_or(&lower)
     .trim();
     if !request::plain_question(s)
+        || screen_goal(s)
         || [
             "我的",
             "我刚",
@@ -357,7 +366,8 @@ pub fn recent_control_dialogue(
 }
 
 pub(crate) fn answer_only(words: &str) -> bool {
-    let words = words.trim().to_lowercase();
+    let request = crate::control_history::task::request_body(words);
+    let words = request.trim().to_lowercase();
     let explicit = [
         "只回答",
         "只需回答",
@@ -378,7 +388,15 @@ pub(crate) fn answer_only(words: &str) -> bool {
     ]
     .iter()
     .any(|p| words.starts_with(p));
-    if explicit || request::plain_question(&words) || quick_reply(&words).is_some() {
+    if explicit {
+        return true;
+    }
+    // "What is ...?" can request a live readout. Never answer an account
+    // lookup from the model's prior knowledge or a cached quick answer.
+    if screen_goal(&words) {
+        return false;
+    }
+    if request::plain_question(&words) || quick_reply(&words).is_some() {
         return true;
     }
     // ASR can omit the question mark and alternate between simplified,
@@ -438,6 +456,13 @@ const NAVIGATION: &str = include_str!("../prompts/nexa_mode/skills/navigation/SK
 const VERIFICATION: &str = include_str!("../prompts/nexa_mode/skills/verification/SKILL.md");
 const VOICE: &str = include_str!("../prompts/fast_visual_live.md");
 
+pub(crate) const CLICK: &str = concat!(
+    include_str!("../prompts/nexa_mode/core.md"),
+    "\n",
+    include_str!("../prompts/nexa_mode/skills/verification/SKILL.md"),
+    "\nThe caller requests one left click. Use the latest FRAME and normalized x,y from 0 to 1000 over the entire image including the label. Click only a clear match. Never click the frame label, a sensitive or protected control, or a different target. Do not submit, pay, close or type. If ambiguous ask for clarification. A click receipt with a new image already provides the next view. Inspect it now. Delivery alone does not prove the requested effect. Never repeat a possibly delivered click. Report the observed result briefly in the user's language.",
+);
+
 pub const TEXT: &str = concat!(
     include_str!("../prompts/nexa_mode/core.md"),
     "\n",
@@ -454,7 +479,7 @@ pub const TEXT: &str = concat!(
 
 pub fn live(browser_only: bool, steps: bool, preferences: &str) -> String {
     let mut parts = vec![CORE, CONVERSATION];
-    parts.push("Use the controls offered now. A polite request phrased as a question still asks you to act. Answer informational questions directly. A prior reply about a mode or a missing capability does not determine the current tool scope.");
+    parts.push("Use the controls offered now, even if previously unavailable. Act on polite requests. Answer informational questions directly.");
     if !browser_only {
         parts.extend([DRAFTING, NAVIGATION]);
     }
@@ -463,6 +488,9 @@ pub fn live(browser_only: bool, steps: bool, preferences: &str) -> String {
         parts.push("Only the selected browser tab is shared. Use only the advertised gestures on visible targets in that tab. No desktop keyboard, other tabs or OS actions are available.");
     } else {
         parts.push("For corrections, inspect the visible draft first. Editing hints never authorize submission.");
+    }
+    if steps {
+        parts.push("For a lookup keep more=true past the landing page until the requested value is visible. Inspect loading pages. If asked to outline the value, use highlight_style=box when offered. Then report.");
     }
     if steps && browser_only {
         parts.push("Use more=true only for remaining requested actions and more=false on the last step. Inspect the new FRAME and receipt after each action. A stale_no_input receipt permits replanning on the new image. Never replay an uncertain action or act after a host stop.");
@@ -483,6 +511,28 @@ pub fn live(browser_only: bool, steps: bool, preferences: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_readouts_stay_on_the_interactive_route() {
+        for request in [
+            "帮我查看阿里云 Token Plan 还剩多少，框出余额",
+            "打开控制台，查看套餐余量，在数字旁画个箭头",
+            "Open the account dashboard and check the remaining credits",
+            "How many credits are left on my plan? Check my account.",
+            "What is the remaining quota on the Token Plan dashboard?",
+        ] {
+            assert!(screen_goal(request), "{request}");
+            assert!(!simple_fact_question(request), "{request}");
+            assert!(!restrict_gestures(request), "{request}");
+        }
+        for request in [
+            "只回答，打开浏览器后怎么查套餐余额",
+            "Just answer how to check my remaining credits",
+            "只看当前页面，不要操作",
+        ] {
+            assert!(restrict_gestures(request), "{request}");
+        }
+    }
+
     #[test]
     fn profiles_share_skills_but_do_not_advertise_unavailable_actions() {
         let full = live(false, true, "");

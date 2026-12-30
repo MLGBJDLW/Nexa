@@ -114,7 +114,7 @@ function beginReplayProjection(
   runEvents: AgentRunEvent[],
   taskEvents: AgentTaskRunEvent[],
 ): DurableReplayProjectionState {
-  const state = createDefaultState();
+  const state = createDefaultState(taskRun.conversationId);
   state.isStreaming = taskRunIsActive(taskRun);
   state.taskRun = taskRun;
   state.turnTiming = turnTimingFromTaskRun(taskRun, runEvents);

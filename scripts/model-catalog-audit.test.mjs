@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { inspectDuplexCatalog } from './duplex-catalog.mjs';
 import duplexCatalog from '../shared/duplex-provider-presets.json' with { type: 'json' };
+import routerLive from '../eval/api-latency-2026-12-30/openrouter-realtime.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { isChatModelId } from '../shared/chat-model-ids.mjs';
 import agents from '../shared/external-agent-presets.json' with { type: 'json' };
@@ -780,6 +781,29 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
 {
   const checked = inspectDuplexCatalog(duplexCatalog, textPresets);
   assert.deepEqual(checked.errors, []);
+  // The account-scoped /api/alpha/realtime/models snapshot contains STT
+  // and TTS endpoints as well. Neither one-way mode is a conversation.
+  const router = duplexCatalog.protocols.find(p => p.id === 'openRouterRealtime');
+  const conversations = routerLive.filter(m => m.inputs.includes('audio') && m.outputs.includes('audio'));
+  assert.deepEqual(router.models.map(m => m.id).sort(), conversations.map(m => m.id).sort());
+  for (const row of conversations) {
+    const profile = duplexCatalog.profiles[router.models.find(m => m.id === row.id).profile];
+    assert.equal(profile.frames, row.inputs.includes('image') || row.inputs.includes('video'), row.id);
+    assert.equal(profile.textInput !== false, row.inputs.includes('text'), row.id);
+    assert.equal(profile.functionTools, row.functions, row.id);
+    assert.equal(profile.wire, row.events.includes('gpt_live') ? 'gptLive' : 'realtime', row.id);
+  }
+  for (const badOrigin of ['https://example.org/v1', 'https://openrouter.ai/v1', 'https://openrouter.ai/api/v1/other']) {
+    const altered = structuredClone(duplexCatalog);
+    altered.protocols.find(route => route.id === router.id).accountBases = [badOrigin];
+    assert.ok(inspectDuplexCatalog(altered, textPresets).errors.some(s => s.includes('invalid OpenRouter account')));
+  }
+  assert.equal(checked.routes.find(route => route.protocol === 'qwenRealtime').workspaceDefaultModel, 'qwen3.8-omni-flash-realtime');
+  for (const id of ['nonexistent', 'qwen3.5-omni-flash-realtime']) {
+    const invalid = structuredClone(duplexCatalog);
+    invalid.protocols.find(route => route.id === 'qwenRealtime').workspaceDefaultModel = id;
+    assert.ok(inspectDuplexCatalog(invalid, textPresets).errors.some(error => error.includes('invalid workspace default')));
+  }
   const identities = new Set();
   for (const route of duplexCatalog.protocols) {
     for (const id of [...route.models.map(row => row.id), route.translator, route.serviceModel].filter(Boolean)) {
@@ -819,7 +843,6 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
   }
 }
 
-process.stdout.write('model catalog audit fixtures passed\n');
 
 // December 30: scope-specific non-chat IDs and verified distribution pins.
 for (const id of ['muse-realtime-voice-1.0','glm-realtime','glm-realtime-flash','glm-realtime-air','amazon.nova-2-5-sonic','amazon.nova-2-sonic-v1:0','decision-models/baseten-bison-latest']) {
@@ -832,3 +855,5 @@ for(const [id,version] of [['kimchi','1.71.0'],['nova','1.1.72']]) {
   if(id==='nova') assert.deepEqual(row.args,['--yes','@compass-ai/nova@1.1.72','acp']);
   else assert.equal(Object.values(row.distribution.binary).length,5);
 }
+
+process.stdout.write('model catalog audit fixtures passed\n');

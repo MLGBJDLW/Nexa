@@ -11,7 +11,7 @@
       (() => {
         // The native overlay can be shown while its renderer is still loading.
         // Keep its first paint transparent, even if startup preferences fail.
-        if (/^\/(desktop-control-status|fast-pointer-reply)\/?$/.test(location.pathname)) {
+        if (/^\/(desktop-control-status|fast-pointer-reply|fast-drawing)\/?$/.test(location.pathname)) {
           document.documentElement.dataset.controlOverlay = 'true';
           return;
         }

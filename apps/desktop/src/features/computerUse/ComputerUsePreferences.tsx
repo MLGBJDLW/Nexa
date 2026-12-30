@@ -193,7 +193,7 @@ export function ComputerUsePreferences({connections}: {connections: AgentConfig[
     <div className="flex items-start gap-2 text-text-secondary" data-testid="fast-noise-protection">
       <AudioLines size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden/>
       <div><p className="text-sm font-medium">{t('settings.noiseProtection')}</p>
-        <p className="mt-1 text-xs leading-5 text-text-tertiary">{t('settings.noiseProtectionHint')}</p>
+        <p className="mt-1 text-xs leading-5 text-text-tertiary">{t('settings.fastListeningHint')}</p>
       </div>
     </div>
     <ComputerShortcutSetting/>

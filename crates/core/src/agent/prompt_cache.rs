@@ -423,7 +423,7 @@ pub(super) fn snapshot_from_metrics(
             .messages
             .iter()
             .find(|message| message.role == Role::System)
-            .map_or_else(|| hash_text(""), |message| message.text_hash),
+            .map_or_else(|| hash_text(""), |message| message.fingerprint.text_hash),
         tool_schema_hash: metrics.tools.hash,
         tool_count: metrics.tools.names.len(),
         tool_names: metrics.tools.names.clone(),

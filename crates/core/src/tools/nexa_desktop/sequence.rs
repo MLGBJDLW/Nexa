@@ -151,7 +151,7 @@ pub(super) fn preview(camera: &Desktop, args: &Value) -> Result<String, CoreErro
     ))
 }
 
-fn verified_readback(source: u64, action: &str, data: &Value) -> Option<u64> {
+pub(super) fn verified_readback(source: u64, action: &str, data: &Value) -> Option<u64> {
     let next = data["frame"].as_u64()?;
     let evidence = &data["evidence"];
     let dispatch = &data["pointerDispatch"];

@@ -86,11 +86,12 @@ pub(super) fn methods(initialized: &Value) -> Result<Vec<AuthMethod>> {
 }
 
 pub(crate) enum Authentication {
-    Connected(Catalog),
+    Connected(Catalog, String),
     Terminal {
         plan: LaunchPlan,
         cwd: String,
         label: String,
+        login: nexa_core::external_agent::AcpSignIn,
     },
 }
 
@@ -138,17 +139,76 @@ pub(crate) async fn authenticate(
             plan,
             cwd: resolved.working_directory,
             label: preset.name.clone(),
+            login: db.begin_acp_sign_in(provider)?,
         });
     }
+    let login = db.begin_acp_sign_in(provider)?;
     wire.request("authenticate", json!({"methodId":method.id}))
         .await?;
+    // The RPC changed the CLI identity even if the following discovery
+    // fails. A failed initialize or a rejected RPC did not acknowledge it.
+    let revision = login.rotate()?;
     // This was an explicit choice. A successful RPC is not yet a session, and
     // discovery must not replay either this method or the old saved method.
     resolved.authentication_method = None;
     let servers = super::mcp::selected(db, &resolved.mcp_server_ids)?;
     catalog(&mut wire, &resolved, model, &servers, initialized)
         .await
-        .map(Authentication::Connected)
+        .map(|catalog| Authentication::Connected(catalog, revision))
+}
+
+/// Returns None only when a real session is necessary. An authentication
+/// challenge or an explicitly empty list never falls through to new sessions.
+pub(super) async fn picker_snapshot(
+    wire: &mut Wire,
+    launch: &ExternalAgentLaunch,
+    model: Option<&str>,
+    initialized: &Initialization,
+) -> Result<Option<Vec<super::catalog::Model>>> {
+    if !initialized.session_options {
+        return Ok(None);
+    }
+    let guest_cwd = super::worker::protocol_cwd(launch)?;
+    let cwd = guest_cwd.as_str();
+    let mut options = initialized.options(wire, cwd).await?;
+    if options.is_none() {
+        if let Some(method) = launch.authentication_method.as_deref().and_then(|id| {
+            initialized
+                .auth_methods
+                .iter()
+                .find(|method| method.kind == "agent" && method.id == id)
+        }) {
+            wire.request("authenticate", json!({"methodId":method.id}))
+                .await?;
+            options = initialized.options(wire, cwd).await?;
+        }
+    }
+    let options = options.ok_or_else(|| {
+        error("Sign in to this external agent from Settings, then refresh the model list.")
+    })?;
+    if super::config::needs_session(&options, launch) {
+        return Ok(None);
+    }
+    let (current, mut models) = match super::config::models(&options) {
+        Some((_, current, models)) => (current, models),
+        // An options snapshot cannot attest to any unlisted model, even
+        // when the adapter lets new sessions use an implicit default.
+        None => return Ok(Some(vec![])),
+    };
+    if let Some(thought) = options.iter().find(|o| super::config::is_thought(o)) {
+        if let Some(active) = models.iter_mut().find(|m| m.id == current) {
+            active.reasoning_efforts = thought.options.iter().map(|o| o.value.clone()).collect();
+        }
+    }
+    // Keep a valid user selection first without assigning another model's
+    // reasoning levels or reviving a formerly available model.
+    if let Some(index) = model
+        .and_then(|id| models.iter().position(|m| m.id == id))
+        .or_else(|| models.iter().position(|m| m.id == current))
+    {
+        models[..=index].rotate_right(1);
+    }
+    Ok(Some(models))
 }
 
 pub(super) async fn catalog(
@@ -161,10 +221,11 @@ pub(super) async fn catalog(
     let auth_methods = initialized.auth_methods.clone();
     let result = Session::create_authenticated(
         wire,
-        &launch.working_directory,
+        &super::worker::protocol_cwd(launch)?,
         servers,
         initialized,
         launch.authentication_method.as_deref(),
+        None,
     )
     .await;
     let mut session = match result {

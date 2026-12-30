@@ -86,7 +86,7 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> Option<bool> {
 // Do not request the Value pattern, document text or selection here.
 // UIA's property filter runs in the provider. Limit the returned metadata
 // and fail closed on a broken browser provider or ambiguous form.
-pub(super) fn sensitive_field_hint(value: &str) -> bool {
+pub(in crate::tools::computer_use_tool) fn sensitive_field_hint(value: &str) -> bool {
     let compact: String = value
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -345,7 +345,7 @@ pub(in crate::tools) fn verify_browser_edit_focus(
     expected: Receiver,
     point: Option<(i32, i32)>,
 ) -> Result<bool, String> {
-    verify(expected, point, None, false)
+    verify(expected, point, None, FieldCheck::Edit)
 }
 
 /// A compound search must not populate a chat box, comment or other generic
@@ -354,7 +354,7 @@ pub(in crate::tools) fn verify_browser_search_focus(
     expected: Receiver,
     point: Option<(i32, i32)>,
 ) -> Result<bool, String> {
-    verify(expected, point, None, true)
+    verify(expected, point, None, FieldCheck::Search)
 }
 
 /// Compare a single approved query in memory. Do not return field contents
@@ -366,14 +366,52 @@ pub(in crate::tools) fn verify_browser_query(
     if query.is_empty() || query.len() > 4096 || query.contains(['\r', '\n']) {
         return Err(MISMATCH.into());
     }
-    verify(expected, None, Some(query), true)
+    verify(expected, None, Some(query), FieldCheck::Search)
+}
+
+#[derive(Clone, Copy)]
+enum FieldCheck {
+    Edit,
+    Search,
+    Lookup { local: bool, submit: bool },
+}
+
+impl FieldCheck {
+    fn inspect(self, browser: bool) -> Result<bool, String> {
+        match self {
+            // Preserve the standard editor path for an explicitly requested
+            // draft. A lookup never inherits its non-browser exemption.
+            Self::Edit | Self::Search => Ok(browser),
+            Self::Lookup { submit: true, .. } if !browser => Err(NOT_SEARCH.into()),
+            Self::Lookup { .. } => Ok(true),
+        }
+    }
+
+    fn local(self) -> bool {
+        matches!(self, Self::Lookup { local: true, .. })
+    }
+}
+
+/// A lookup may type in a named foreground search field. Only the browser
+/// adapter can independently confirm a combined query before Enter.
+pub(in crate::tools) fn verify_lookup_field(
+    expected: Receiver,
+    point: Option<(i32, i32)>,
+    local: bool,
+    submit: bool,
+    query: Option<&str>,
+) -> Result<bool, String> {
+    if query.is_some_and(|s| s.is_empty() || s.len() > 4096 || s.contains(['\r', '\n'])) {
+        return Err(MISMATCH.into());
+    }
+    verify(expected, point, query, FieldCheck::Lookup { local, submit })
 }
 
 fn verify(
     expected: Receiver,
     point: Option<(i32, i32)>,
     query: Option<&str>,
-    search: bool,
+    check: FieldCheck,
 ) -> Result<bool, String> {
     let _dpi = PhysicalPixels::enter().map_err(|_| MOVED)?;
     if foreground_receiver() != Some(expected) {
@@ -387,8 +425,13 @@ fn verify(
     {
         return Err(MOVED.into());
     }
-    if !is_browser(&window) {
+    let browser = is_browser(&window);
+    if !check.inspect(browser)? {
         return Ok(false);
+    }
+    let search = !matches!(check, FieldCheck::Edit);
+    if matches!(check, FieldCheck::Lookup { .. }) && screen_protection(&window) != Some(false) {
+        return Err(PROTECTED.into());
     }
     let reason = if query.is_some() {
         MISMATCH
@@ -420,7 +463,15 @@ fn verify(
         if !accepts_text(&field, &window, point) {
             continue;
         }
-        if search && !is_search_field(&field) {
+        if !browser
+            && unsafe { field.CurrentProcessId() }
+                .ok()
+                .map(|pid| pid as u32)
+                != Some(expected.1)
+        {
+            return Err(MOVED.into());
+        }
+        if search && !is_search_field(&field, check.local()) {
             continue;
         }
         if query.is_some_and(|query| !matches_query(&field, query)) {
@@ -516,13 +567,58 @@ fn editable(role: UIA_CONTROLTYPE_ID, aria: &str, read_only: Option<bool>) -> bo
                 && read_only == Some(false))
 }
 
-fn is_search_field(field: &IUIAutomationElement) -> bool {
+fn location_bar(label: &str) -> bool {
+    let label = label.to_lowercase();
+    [
+        "address bar",
+        "address and search",
+        "location bar",
+        "omnibox",
+        "地址栏",
+        "地址和搜索",
+        "網址列",
+        "网址栏",
+    ]
+    .iter()
+    .any(|part| label.contains(part))
+}
+
+fn page_find_label(label: &str) -> bool {
+    matches!(
+        label.trim().to_lowercase().as_str(),
+        "查找"
+            | "在页面中查找"
+            | "在网页中查找"
+            | "在此页中查找"
+            | "在頁面中尋找"
+            | "find"
+            | "find in page"
+            | "find on page"
+            | "find on this page"
+    )
+}
+
+// Some assistants expose a single “Search or chat” editor. A search
+// label or ARIA role alone cannot establish where Enter sends its text.
+fn ambiguous_search(label: &str) -> bool {
+    let label = label.to_lowercase();
+    [
+        "聊天", "对话", "消息", "发送", "评论", "留言", "發送", "評論", "訊息",
+    ]
+    .iter()
+    .any(|part| label.contains(part))
+        || label.split(|c: char| !c.is_alphanumeric()).any(|word| {
+            matches!(
+                word,
+                "chat" | "message" | "send" | "reply" | "comment" | "compose"
+            )
+        })
+}
+
+fn is_search_field(field: &IUIAutomationElement, local: bool) -> bool {
     unsafe {
         if field.CachedControlType().ok() == Some(UIA_DocumentControlTypeId) {
             return false;
-        }
-        if field.CachedAriaRole().is_ok_and(|a| a == "searchbox") {
-            return true;
         }
         // Read the current field's label only after the password check.
         // Never fetch a tree, page title, document text or address.
@@ -531,15 +627,33 @@ fn is_search_field(field: &IUIAutomationElement) -> bool {
         {
             return false;
         }
-        field
+        let name = field
             .CurrentName()
-            .is_ok_and(|name| search_label(&name.to_string()))
-            || field
-                .CurrentHelpText()
-                .is_ok_and(|help| search_label(&help.to_string()))
-            || field
-                .CurrentAcceleratorKey()
-                .is_ok_and(|key| key.to_string().eq_ignore_ascii_case("ctrl+l"))
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let address = field
+            .CurrentAcceleratorKey()
+            .is_ok_and(|key| key.to_string().eq_ignore_ascii_case("ctrl+l"));
+        let help = field
+            .CurrentHelpText()
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        if sensitive_field_hint(&name)
+            || sensitive_field_hint(&help)
+            || local
+                && (address
+                    || location_bar(&name)
+                    || location_bar(&help)
+                    || ambiguous_search(&name)
+                    || ambiguous_search(&help))
+        {
+            return false;
+        }
+        field.CachedAriaRole().is_ok_and(|a| a == "searchbox")
+            || search_label(&name)
+            || search_label(&help)
+            || local && (page_find_label(&name) || page_find_label(&help))
+            || address
     }
 }
 
@@ -699,6 +813,73 @@ mod tests {
         assert!(!editable(UIA_ButtonControlTypeId, "button", None));
         assert!(!editable(UIA_EditControlTypeId, "textbox", Some(true)));
         assert!(!editable(UIA_ComboBoxControlTypeId, "combobox", None));
+    }
+
+    #[test]
+    fn page_search_excludes_dual_use_chat_and_search_editors() {
+        for text in [
+            "Search or chat",
+            "Search, send a message",
+            "搜索或发送消息",
+            "聊天与搜索",
+            "發送訊息",
+        ] {
+            assert!(ambiguous_search(text), "{text}");
+        }
+        for text in [
+            "Search",
+            "Search this site",
+            "Bing 搜索",
+            "查找",
+            "Search messages",
+        ] {
+            assert!(!ambiguous_search(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn screen_goal_editor_rejects_unverified_submit_and_avoids_the_address_bar() {
+        let navigation = FieldCheck::Lookup {
+            local: false,
+            submit: true,
+        };
+        let page = FieldCheck::Lookup {
+            local: true,
+            submit: true,
+        };
+        for check in [navigation, page] {
+            assert!(check.inspect(false).is_err());
+            assert!(check.inspect(true).unwrap());
+        }
+        assert!(FieldCheck::Lookup {
+            local: true,
+            submit: false
+        }
+        .inspect(false)
+        .unwrap());
+        assert!(!FieldCheck::Edit.inspect(false).unwrap());
+        assert!(page.local() && !navigation.local());
+        for name in [
+            "地址和搜索栏",
+            "Address and search bar",
+            "Omnibox",
+            "地址栏",
+        ] {
+            assert!(location_bar(name));
+        }
+        for name in ["Search", "搜索订单", "Search in this page"] {
+            assert!(!location_bar(name) && search_label(name));
+        }
+        assert!(page_find_label("在页面中查找") && page_find_label("Find on this page"));
+        for name in [
+            "聊天",
+            "Password",
+            "Message",
+            "验证码",
+            "What's on your mind?",
+        ] {
+            assert!(!page_find_label(name));
+        }
     }
 
     #[test]

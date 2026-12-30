@@ -30,10 +30,11 @@ export interface InternalStreamState extends StreamState {
   _frontendPaintReported: boolean;
 }
 
-export function createDefaultState(): InternalStreamState {
+export function createDefaultState(conversationId?: string): InternalStreamState {
   const tools = new StreamToolEntities();
   return {
     _tools: tools,
+    ...(conversationId?.startsWith('fast-control-') ? { controlReply: null } : {}),
     _terminalRunId: null,
     turnHandle: null,
     isStreaming: false,

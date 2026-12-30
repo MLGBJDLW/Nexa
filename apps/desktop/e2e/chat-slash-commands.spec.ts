@@ -118,7 +118,10 @@ test('IME confirmation cannot submit a draft and the compact composer fits narro
   const toolbar = page.getByTestId('chat-input-toolbar');
   expect(await toolbar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await page.getByTestId('chat-more-options').click();
+  await expect(page.getByTestId('chat-advanced-options').getByRole('button', {name:'多智能体编排器', exact:true})).toHaveCount(0);
   await page.getByRole('button', {name:'多智能体编排器', exact:true}).click();
+  await expect(page.getByTestId('chat-quality-profile')).toBeHidden();
+  await page.getByTestId('architecture-advanced').click();
   await expect(page.getByTestId('chat-quality-profile')).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByTestId('chat-more-options').click();
@@ -235,7 +238,19 @@ test.beforeEach(async ({ page }) => {
         case 'list_skills_cmd':
           return [];
         case 'list_agent_configs_cmd':
-          return [clone(defaultAgentConfig)];
+          return new URLSearchParams(location.search).has('workers') ? [
+            clone(defaultAgentConfig),
+            {...defaultAgentConfig, id:'acp-ready',name:'Project Hermes',provider:'hermes',model:'provider-default',isDefault:false},
+            {...defaultAgentConfig, id:'acp-locked',name:'Local Hermes',provider:'hermes',model:'other',isDefault:false},
+          ] : [clone(defaultAgentConfig)];
+        case 'worker_isolation_check_cmd':
+          return localStorage.getItem('e2e-worker-isolation') || 'ok';
+        case 'worker_route_catalog_cmd':
+          return [
+            {connectionId:'cfg-slash',provider:'open_ai',runtime:'api',binding:'a'.repeat(64)},
+            {connectionId:'acp-ready',provider:'hermes',runtime:'acp',binding:'b'.repeat(64),models:['review-v2','review-v3']},
+            {connectionId:'acp-locked',provider:'hermes',runtime:'acp',reason:'sandbox',models:[]},
+          ];
         case 'model_choices_cmd':
           return {connectionId:args.connectionId,discoverySucceeded:true,error:null,models:['design-model','analysis-model'].map(id=>({id,name:id,available:true,reasoning:null,vision:null}))};
         case 'get_model_context_window':
@@ -488,10 +503,10 @@ test('runtime slash commands share button state, preserve drafts, and configure 
   await expect(page.getByTestId('chat-nexus-dialog')).toBeHidden();
   await input.fill('/moa cross-model-code-review');
   await page.keyboard.press('Enter');
-  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Code Review');
+  await expect(page.getByTestId('architecture-active-preset')).toContainText('Code Review');
   await input.fill('/quality code-ultra');
   await page.keyboard.press('Enter');
-  await expect(page.getByTestId('chat-quality-profile-banner')).toContainText('Code Ultra');
+  await expect(page.getByTestId('chat-architecture')).toHaveAttribute('title', /Code Ultra/);
   await input.fill('/plan');
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('chat-plan-mode-banner')).toBeVisible();
@@ -501,8 +516,8 @@ test('runtime slash commands share button state, preserve drafts, and configure 
   expect(await page.evaluate(() => (window as unknown as { __slashAgentChatCalls__: unknown[] }).__slashAgentChatCalls__.length)).toBe(0);
   await page.reload();
   await expect(page.getByTestId('chat-nexus-mode-banner')).toBeVisible();
-  await expect(page.getByTestId('chat-moa-mode-banner')).toBeVisible();
-  await expect(page.getByTestId('chat-quality-profile-banner')).toContainText('Code Ultra');
+  await expect(page.getByTestId('architecture-active-preset')).toBeVisible();
+  await expect(page.getByTestId('chat-architecture')).toHaveAttribute('title', /Code Ultra/);
   await input.fill('Execute the requested work');
   await page.getByTestId('chat-send').click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __slashAgentChatCalls__: Array<Record<string, unknown>> }).__slashAgentChatCalls__[0])).toMatchObject({
@@ -514,11 +529,11 @@ test('runtime slash commands share button state, preserve drafts, and configure 
   await expect(page.getByTestId('chat-nexus-mode-banner')).toBeHidden();
   await input.fill('/moa off');
   await page.keyboard.press('Enter');
-  await expect(page.getByTestId('chat-moa-mode-banner')).toBeHidden();
+  await expect(page.getByTestId('architecture-active-preset')).toBeHidden();
   await input.fill('/quality deep Next draft');
   await page.keyboard.press('Enter');
   await expectDraft(input, 'Next draft');
-  await expect(page.getByTestId('chat-quality-profile-banner')).toContainText('Deep');
+  await expect(page.getByTestId('chat-architecture')).toContainText('Deep');
   expect(await page.evaluate(() => (window as unknown as { __slashAgentChatCalls__: unknown[] }).__slashAgentChatCalls__.length)).toBe(1);
 });
 
@@ -527,7 +542,7 @@ test('bare runtime commands and palette actions open the same pickers', async ({
   const input = page.getByTestId('chat-input-textarea');
   await input.fill('/moa');
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('option', { name: 'Fast Review', exact: true })).toBeVisible();
+  await expect(page.getByTestId('fleet-dock').getByRole('button', { name: 'Fast Review', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await input.fill('/quality');
   await page.keyboard.press('Enter');
@@ -536,6 +551,9 @@ test('bare runtime commands and palette actions open the same pickers', async ({
   await input.fill('Keep my draft');
   await page.keyboard.press('Control+Shift+P');
   const dialog = page.getByRole('dialog', { name: /command palette/i });
+  await dialog.getByRole('combobox').fill('moa');
+  await expect(dialog.getByRole('option', {name:'Multi-agent orchestrator',exact:true})).toHaveCount(1);
+  await expect(dialog.getByRole('option', {name:'Mixture of Agents'})).toHaveCount(0);
   await dialog.getByRole('combobox').fill('Nexus');
   await dialog.getByRole('option', { name: 'Nexus mode', exact: true }).click();
   await expect(page.getByTestId('chat-nexus-dialog')).toBeVisible();
@@ -644,7 +662,9 @@ test('a new chat keeps Nexus, advisor roles and quality through its first launch
   await page.getByTestId('chat-nexus-confirm').click();
   await page.getByTestId('chat-architecture').click();
   const menu = page.getByTestId('architecture-menu');
+  await menu.getByTestId('architecture-advanced').click();
   await selectNexaOption(menu.getByTestId('chat-quality-profile'), 'deep');
+  await menu.getByTestId('architecture-roles').click();
   await menu.getByTestId('architecture-role-analyst').click();
   await menu.locator('[data-model="analysis-model"]').click();
   await menu.getByTestId('architecture-apply').click();
@@ -659,12 +679,12 @@ test('a new chat keeps Nexus, advisor roles and quality through its first launch
   await expect(input).toHaveAttribute('data-draft-key', 'conv-slash');
   await expect.poll(submitted).toMatchObject(policy);
   await expect(page.getByTestId('chat-nexus-mode-banner')).toBeVisible();
-  await expect(page.getByTestId('chat-moa-mode-banner')).toBeVisible();
+  await expect(page.getByTestId('architecture-active-preset')).toBeVisible();
 
   await page.goto('/chat');
   await expect(input).toHaveAttribute('data-draft-key', '__new__');
   await expect(page.getByTestId('chat-nexus-mode-banner')).toHaveCount(0);
-  await expect(page.getByTestId('chat-moa-mode-banner')).toHaveCount(0);
+  await expect(page.getByTestId('architecture-active-preset')).toHaveCount(0);
   await page.goto('/chat/conv-slash');
   await expect(page.getByTestId('chat-nexus-mode-banner')).toBeVisible();
   await input.fill('Second task');
@@ -675,7 +695,7 @@ test('a new chat keeps Nexus, advisor roles and quality through its first launch
   await input.fill('/moa off');
   await input.press('Enter');
   await expect(page.getByTestId('chat-nexus-mode-banner')).toHaveCount(0);
-  await expect(page.getByTestId('chat-moa-mode-banner')).toHaveCount(0);
+  await expect(page.getByTestId('architecture-active-preset')).toHaveCount(0);
   await page.reload();
   await expect(input).toHaveAttribute('data-draft-key', 'conv-slash');
   await input.fill('Single actor');
@@ -685,8 +705,8 @@ test('a new chat keeps Nexus, advisor roles and quality through its first launch
 
 test('Nexus mode explains its cost, persists per conversation, and reaches the backend', async ({ page }) => {
   await page.goto('/chat/conv-slash');
-  await page.getByTestId('chat-more-options').click();
-  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
+  await page.getByTestId('chat-architecture').click();
+  await page.getByTestId('architecture-expand').click();
 
   const nexusSwitch = page.getByTestId('chat-nexus-mode');
   await expect(nexusSwitch).toHaveAttribute('aria-pressed', 'false');
@@ -714,8 +734,8 @@ test('Nexus mode explains its cost, persists per conversation, and reaches the b
   ).toBe('nexus');
 
   await page.reload();
-  await page.getByTestId('chat-more-options').click();
-  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
+  await page.getByTestId('chat-architecture').click();
+  await page.getByTestId('architecture-expand').click();
   await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('chat-nexus-mode').click();
   await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'false');
@@ -730,8 +750,8 @@ test('Nexus mode explains its cost, persists per conversation, and reaches the b
 test('Nexus activation respects reduced-motion preferences', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/chat/conv-slash');
-  await page.getByTestId('chat-more-options').click();
-  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
+  await page.getByTestId('chat-architecture').click();
+  await page.getByTestId('architecture-expand').click();
 
   await page.getByTestId('chat-nexus-mode').click();
   await page.getByTestId('chat-nexus-confirm').click();
@@ -745,8 +765,8 @@ test('the orchestrator leaves Nexus controls clickable as the empty composer gro
   await page.goto('/chat/conv-slash');
   const composer = page.getByTestId('chat-composer-layout');
   await expect(composer).toHaveAttribute('data-placement','center');
-  await page.getByTestId('chat-more-options').click();
-  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator',exact:true}).click();
+  await page.getByTestId('chat-architecture').click();
+  await page.getByTestId('architecture-expand').click();
   const dock = page.getByTestId('fleet-dock');
   await dock.getByTestId('chat-nexus-mode').click();
   await page.getByTestId('chat-nexus-confirm').click();
@@ -774,8 +794,9 @@ test('the orchestrator leaves Nexus controls clickable as the empty composer gro
 
 test('the unified quality select supports Home End Enter and Escape', async ({ page }) => {
   await page.goto('/chat/conv-slash');
-  await page.getByTestId('chat-more-options').click();
-  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
+  await page.getByTestId('chat-architecture').click();
+  await page.getByTestId('architecture-expand').click();
+  await page.getByTestId('architecture-advanced').click();
   const trigger = page.getByTestId('chat-quality-profile');
 
   await trigger.focus();
@@ -792,20 +813,21 @@ test('the unified quality select supports Home End Enter and Escape', async ({ p
 
 test('MoA and orchestration profiles remain independent from Nexus and reach the backend', async ({ page }) => {
   await page.goto('/chat/conv-slash');
-  await page.getByTestId('chat-more-options').click();
-  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
+  await page.getByTestId('chat-architecture').click();
+  await page.getByTestId('architecture-expand').click();
 
-  await selectNexaOption(page.getByTestId('chat-moa-preset'), 'crossModelCodeReview');
-  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Code Review');
-  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Independent from Nexus');
-
-  await selectNexaOption(page.getByTestId('chat-quality-profile'), 'codeUltra');
-  await expect(page.getByTestId('chat-quality-profile-banner')).toContainText('Code Ultra');
-  await expect(page.getByTestId('chat-quality-profile-banner')).toContainText('provider reasoning stays separate');
+  await page.getByTestId('team-codeUltra').click();
+  await expect(page.getByTestId('architecture-active-preset')).toContainText('Code Review');
+  await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByTestId('architecture-advanced').click();
+  await expect(page.getByTestId('chat-quality-profile')).toHaveAttribute('data-value','codeUltra');
+  await expect(page.getByTestId('chat-architecture')).toHaveAttribute('title', /Code Ultra/);
+  await expect(page.getByTestId('chat-quality-control')).toHaveAttribute('title',/provider reasoning stays separate/);
 
   await page.getByTestId('chat-nexus-mode').click();
   await page.getByTestId('chat-nexus-confirm').click();
-  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Nexus + MoA');
+  await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('architecture-active-preset')).toContainText('Code Review');
 
   await page.getByTestId('chat-input-textarea').fill('Review and verify the implementation');
   await page.getByTestId('chat-send').click();
@@ -823,18 +845,20 @@ test('MoA and orchestration profiles remain independent from Nexus and reach the
   ).toEqual(['nexus', 'mixtureOfAgents', 'crossModelCodeReview', 'codeUltra']);
 
   await page.reload();
-  await page.getByTestId('chat-more-options').click();
-  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
-  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Nexus + MoA');
+  await page.getByTestId('chat-architecture').click();
+  await page.getByTestId('architecture-expand').click();
+  await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('architecture-active-preset')).toContainText('Code Review');
   await page.getByTestId('chat-nexus-mode').click();
   await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.getByTestId('chat-moa-mode-banner')).toBeVisible();
+  await expect(page.getByTestId('architecture-active-preset')).toBeVisible();
 });
 
 test('Custom orchestration exposes bounded runtime controls', async ({ page }) => {
   await page.goto('/chat/conv-slash');
-  await page.getByTestId('chat-more-options').click();
-  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
+  await page.getByTestId('chat-architecture').click();
+  await page.getByTestId('architecture-expand').click();
+  await page.getByTestId('architecture-advanced').click();
   await selectNexaOption(page.getByTestId('chat-quality-profile'), 'custom');
   await expect(page.getByTestId('chat-quality-custom-maxCallsPerTurn')).toHaveValue('');
   await page.getByTestId('chat-quality-custom-maxIterations').fill('48');
@@ -873,12 +897,12 @@ test('Architecture stays editable during a run and preserves the preset, roles a
   await page.getByTestId('chat-architecture').click();
   const menu = page.getByTestId('architecture-menu');
   await expect(menu.getByTestId('architecture-next-turn')).toContainText('next new task');
-  await selectNexaOption(menu.getByTestId('chat-moa-preset'),'milestone');
-  await selectNexaOption(menu.getByTestId('chat-quality-profile'),'deep');
+  await menu.getByTestId('team-deep').click();
+  await menu.getByTestId('architecture-roles').click();
   await menu.getByTestId('architecture-role-reviewer').click();
   await menu.locator('[data-model="analysis-model"]').click();
   await menu.screenshot({path: info.outputPath('architecture-streaming.png')});
-  await menu.getByRole('button',{name:'Multi-agent orchestrator',exact:true}).click();
+  await menu.getByTestId('architecture-expand').click();
   const dock = page.getByTestId('fleet-dock');
   await expect(dock.getByTestId('architecture-role-reviewer')).toContainText('analysis-model');
   await dock.getByTestId('architecture-apply').click();
@@ -894,6 +918,40 @@ test('Architecture stays editable during a run and preserves the preset, roles a
   })]);
 });
 
+test('A single compact preset configures review and execution without extra choices', async ({page}, info) => {
+  await page.setViewportSize({width:1024,height:640});
+  await page.goto('/chat/conv-slash?locale=zh-CN');
+  const trigger = page.getByTestId('chat-architecture');
+  await trigger.click();
+  const menu = page.getByTestId('architecture-menu');
+  await expect(menu.getByTestId('team-researchUltra')).toBeVisible();
+  expect(await menu.evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  await menu.screenshot({path:info.outputPath('compact-presets.png')});
+  expect(await menu.getByTestId('chat-moa-preset').count()).toBe(0);
+  await expect(menu.getByTestId('chat-quality-profile')).toBeHidden();
+  await expect(menu.getByTestId('architecture-role-reviewer')).toBeHidden();
+  await menu.getByRole('button',{name:'深度研究',exact:true}).click();
+  await expect(trigger).toContainText('深度研究');
+  await expect(menu.getByTestId('team-researchUltra')).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByTestId('chat-quality-profile-banner')).toHaveCount(0);
+  await menu.getByTestId('architecture-roles').click();
+  await menu.getByTestId('architecture-role-analyst').click();
+  await menu.locator('[data-model="analysis-model"]').click();
+  await menu.getByTestId('team-codeUltra').click();
+  await expect(menu.getByTestId('architecture-role-analyst')).toContainText('analysis-model');
+  await menu.getByTestId('team-researchUltra').click();
+  await expect(menu.getByTestId('architecture-apply')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await expect(trigger).toContainText('深度研究');
+  await page.getByTestId('chat-input-textarea').fill('查证材料');
+  await page.getByTestId('chat-send').click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__slashAgentChatCalls__[0])).toMatchObject({
+    powerMode:'standard', collaborationMode:'mixtureOfAgents', moaPreset:'deepResearch', orchestrationProfile:'researchUltra',
+  });
+  expect(await page.evaluate(()=>(window as any).__slashAgentChatCalls__[0].moaRoles)).toBeUndefined();
+});
+
 test('Architecture explains next-task changes in Chinese and discards an unapplied advisor', async ({ page }, info) => {
   await page.goto('/chat/conv-slash?locale=zh-CN');
   await page.getByTestId('chat-input-textarea').fill('检查当前任务');
@@ -903,7 +961,8 @@ test('Architecture explains next-task changes in Chinese and discards an unappli
   await trigger.click();
   const menu = page.getByTestId('architecture-menu');
   await expect(menu.getByTestId('architecture-next-turn')).toContainText('下个新任务');
-  await selectNexaOption(menu.getByTestId('chat-moa-preset'), 'fastReview');
+  await menu.getByTestId('team-balanced').click();
+  await menu.getByTestId('architecture-roles').click();
   await menu.getByTestId('architecture-role-analyst').click();
   await menu.locator('[data-model="analysis-model"]').click();
   await expect(menu.getByTestId('architecture-apply')).toBeEnabled();
@@ -911,8 +970,9 @@ test('Architecture explains next-task changes in Chinese and discards an unappli
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await trigger.click();
+  await menu.getByTestId('architecture-roles').click();
   await expect(menu.getByTestId('architecture-role-analyst')).not.toContainText('analysis-model');
-  await expect(menu.getByTestId('chat-moa-preset')).toHaveAttribute('data-value','fastReview');
+  await expect(menu.getByTestId('team-balanced')).toHaveAttribute('aria-pressed','true');
   await expect(page.getByTestId('chat-stop')).toBeVisible();
 });
 
@@ -922,6 +982,7 @@ test('Architecture assigns roles in the existing MoA contract and restores them 
   await trigger.click();
   const menu=page.getByTestId('architecture-menu');
   await expect(menu).toContainText('gpt-4.1');
+  await menu.getByTestId('architecture-custom').click();
   for(const [role,model] of [['architect','design-model'],['analyst','analysis-model']]){
     await menu.getByTestId('architecture-role-'+role).click();
     await menu.locator('[data-model="'+model+'"]').click();
@@ -929,9 +990,10 @@ test('Architecture assigns roles in the existing MoA contract and restores them 
   await expect(menu).toContainText('Advisors selected (2)');
   await page.screenshot({path:info.outputPath('architecture.png')});
   await menu.getByTestId('architecture-apply').click();
-  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Custom');
+  await expect(page.getByTestId('architecture-active-preset')).toContainText('Custom');
   await page.reload();
   await trigger.click();
+  await menu.getByTestId('architecture-roles').click();
   await expect(menu.getByTestId('architecture-role-analyst')).toContainText('analysis-model');
   await page.keyboard.press('Escape');
   await page.getByTestId('chat-input-textarea').fill('Implement this feature');
@@ -953,6 +1015,7 @@ test('Architecture edits custom advisors and applies a unified review and execut
   await trigger.click();
   const menu=page.getByTestId('architecture-menu');
   await menu.getByTestId('team-deep').click();
+  await menu.getByTestId('architecture-roles').click();
   await menu.getByTestId('add-advisor').click();
   await menu.getByTestId('advisor-name').fill('Accessibility');
   await menu.getByTestId('advisor-brief').fill('Check touch targets');
@@ -966,6 +1029,7 @@ test('Architecture edits custom advisors and applies a unified review and execut
   await menu.getByTestId('architecture-apply').click();
   await page.reload();
   await trigger.click();
+  await menu.getByTestId('architecture-roles').click();
   await expect(menu.getByTestId('advisor-0')).toContainText('Accessibility');
   await expect(menu.getByTestId('team-deep')).toHaveAttribute('aria-pressed','true');
   await menu.getByTestId('team-library').locator('summary').click();
@@ -977,6 +1041,7 @@ test('Architecture edits custom advisors and applies a unified review and execut
   await trigger.click();
   await menu.getByTestId('team-library').locator('summary').click();
   await menu.getByTestId('team-load').click();
+  await menu.getByTestId('architecture-roles').click();
   await expect(menu.getByTestId('advisor-0')).toContainText('Accessibility');
   await page.keyboard.press('Escape');
   await page.getByTestId('chat-input-textarea').fill('Check the controls');
@@ -985,6 +1050,58 @@ test('Architecture edits custom advisors and applies a unified review and execut
     collaborationMode:'mixtureOfAgents',moaPreset:'milestone',orchestrationProfile:'deep',
     moaRoles:{advisors:[{name:'Accessibility',brief:'Check touch targets and focus',
       route:{connectionId:'cfg-slash',provider:'open_ai',model:'analysis-model'}}]}});
+});
+
+test('Worker routing keeps checked ACP, advisor review and actor separate across reload', async ({page},info)=>{
+  await page.addInitScript(()=>Object.defineProperty(navigator,'platform',{value:'Win32',configurable:true}));
+  await page.goto('/chat/conv-slash?workers=1&locale=zh-CN');
+  const trigger=page.getByTestId('chat-architecture');
+  const menu=page.getByTestId('architecture-menu');
+  await trigger.click();
+  await menu.getByTestId('team-codeUltra').click();
+  await menu.getByTestId('architecture-roles').click();
+  const tab = menu.getByTestId('chat-worker-tab');
+  await expect(tab).toBeVisible({timeout:2000});
+  await tab.click();
+  await menu.getByTestId('worker-review').click();
+  await expect(menu.getByTestId('worker-connection-acp-locked')).toBeDisabled();
+  await expect(menu.getByTestId('worker-connection-acp-locked')).toContainText('隔离');
+  await page.evaluate(()=>localStorage.setItem('e2e-worker-isolation','program'));
+  await menu.getByTestId('worker-connection-acp-ready').click();
+  await expect(menu.getByRole('status')).toContainText('WSL');
+  await expect(menu.locator('[data-model="review-v3"]')).toHaveCount(0);
+  await page.evaluate(()=>localStorage.removeItem('e2e-worker-isolation'));
+  await menu.getByRole('button',{name:'重试',exact:true}).click();
+  await expect(menu.locator('[data-model="provider-default"]')).toHaveCount(0);
+  await menu.locator('[data-model="review-v3"]').click();
+  await expect(menu.getByTestId('worker-review')).toContainText('review-v3');
+  await expect(menu.getByTestId('worker-apply')).toBeInViewport({ratio:0.99});
+  await menu.screenshot({path:info.outputPath('worker-routes-zh.png')});
+  await menu.getByTestId('worker-apply').click();
+  await page.reload();
+  await trigger.click();
+  await menu.getByTestId('architecture-roles').click();
+  await tab.click();
+  await expect(menu.getByTestId('worker-review')).toContainText('review-v3');
+  await menu.getByTestId('worker-review').click();
+  await menu.getByTestId('worker-connection-acp-ready').click();
+  await menu.locator('[data-model="review-v2"]').click();
+  await menu.getByTestId('team-library').locator('summary').click();
+  await menu.getByTestId('team-name').fill('Review team');
+  await expect(menu.getByTestId('team-save')).toBeDisabled();
+  await menu.getByTestId('worker-routes').getByRole('button',{name:'取消'}).click();
+  await menu.getByTestId('team-save').click();
+  await expect(menu.getByTestId('team-load')).toContainText('review-v3');
+  await expect(menu.getByTestId('team-load')).not.toContainText('review-v2');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('chat-input-textarea').fill('检查代码改动');
+  await page.getByTestId('chat-send').click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__slashAgentChatCalls__[0])).toMatchObject({
+    agentConfigId:'cfg-slash',powerMode:'standard',collaborationMode:'mixtureOfAgents',
+    moaPreset:'crossModelCodeReview',orchestrationProfile:'codeUltra',
+    workerRoutes:{review:{connectionId:'acp-ready',provider:'hermes',model:'review-v3',binding:'b'.repeat(64)}},
+  });
+  expect(await page.evaluate(()=>(window as any).__slashAgentChatCalls__[0].moaRoles)).toBeUndefined();
 });
 
 test('Architecture reopens the latest advisor receipts in the fleet alongside worker activity',async({page})=>{

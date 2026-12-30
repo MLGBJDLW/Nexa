@@ -15,6 +15,20 @@ const TRANSPORT_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 const H2_DOWNGRADE_COOLDOWN: Duration = Duration::from_secs(300);
 const MAX_POOLED_TRANSPORTS: usize = 64;
 
+tokio::task_local! {
+    static BACKGROUND_INFERENCE: bool;
+}
+
+/// Keep foreground chat and visual turns on the existing warm connections.
+/// Only a worker needs a second pool. The provider, credentials, retry policy,
+/// privacy context and cancellation all stay on the caller's future.
+pub(crate) async fn inference_lane<F: std::future::Future>(
+    background: bool,
+    request: F,
+) -> F::Output {
+    BACKGROUND_INFERENCE.scope(background, request).await
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum HttpTransportMode {
     Adaptive,
@@ -112,6 +126,7 @@ pub(crate) struct HttpTransport {
     direct: bool,
     follow_redirects: bool,
     current: Mutex<Option<HttpClientGeneration>>,
+    background: Mutex<Option<HttpClientGeneration>>,
 }
 
 struct HttpClientGeneration {
@@ -133,6 +148,7 @@ impl HttpTransport {
             direct,
             follow_redirects,
             current: Mutex::new(None),
+            background: Mutex::new(None),
         };
         transport.for_request()?;
         Ok(transport)
@@ -160,8 +176,12 @@ impl HttpTransport {
         let runtime_id = tokio::runtime::Handle::try_current()
             .ok()
             .map(|handle| handle.id());
-        let mut current = self
-            .current
+        let generation = if !self.direct && BACKGROUND_INFERENCE.try_with(|&b| b).unwrap_or(false) {
+            &self.background
+        } else {
+            &self.current
+        };
+        let mut current = generation
             .lock()
             .map_err(|_| CoreError::Internal("HTTP client generation lock poisoned".into()))?;
         if let Some(generation) = &*current {
@@ -212,12 +232,15 @@ impl HttpRequestTransport {
                 builder
             }
         };
-        let adaptive_client = builder().build().map_err(|error| {
-            CoreError::Llm(format!("Failed to create adaptive HTTP client: {error}"))
-        })?;
         let http1_client = builder().http1_only().build().map_err(|error| {
             CoreError::Llm(format!("Failed to create HTTP/1.1 client: {error}"))
         })?;
+        let adaptive_client = match initial_mode {
+            HttpTransportMode::Http1 => http1_client.clone(),
+            HttpTransportMode::Adaptive => builder().build().map_err(|error| {
+                CoreError::Llm(format!("Failed to create adaptive HTTP client: {error}"))
+            })?,
+        };
         Ok(Self::with_clients(
             initial_mode,
             adaptive_client,
@@ -306,8 +329,8 @@ pub(crate) fn shared_http_transport(
     config: &ProviderConfig,
 ) -> Result<Arc<HttpTransport>, CoreError> {
     let key = TransportPoolKey::from_config(config);
-    let pool = HTTP_TRANSPORT_POOL.get_or_init(|| Mutex::new(TransportPool::default()));
-    let mut pool = pool
+    let registry = HTTP_TRANSPORT_POOL.get_or_init(|| Mutex::new(TransportPool::default()));
+    let mut pool = registry
         .lock()
         .map_err(|_| CoreError::Internal("provider HTTP transport pool lock poisoned".into()))?;
     pool.clock = pool.clock.saturating_add(1);
@@ -317,6 +340,22 @@ pub(crate) fn shared_http_transport(
         return Ok(Arc::clone(&entry.transport));
     }
 
+    // TLS initialization and proxy discovery can block. Never hold the
+    // registry lock across them or delay a warm call to another supplier.
+    drop(pool);
+    let transport = Arc::new(HttpTransport::new(
+        initial_transport_mode(config.provider_type, &key.endpoint),
+        config.streaming.connect_timeout(),
+        is_loopback_endpoint(&key.endpoint),
+        key.follow_redirects,
+    )?);
+    let mut pool = registry
+        .lock()
+        .map_err(|_| CoreError::Internal("provider HTTP transport pool lock poisoned".into()))?;
+    if let Some(entry) = pool.entries.get_mut(&key) {
+        entry.last_used = entry.last_used.max(last_used);
+        return Ok(Arc::clone(&entry.transport));
+    }
     if pool.entries.len() >= MAX_POOLED_TRANSPORTS {
         let oldest = pool
             .entries
@@ -327,12 +366,6 @@ pub(crate) fn shared_http_transport(
             pool.entries.remove(&oldest);
         }
     }
-    let transport = Arc::new(HttpTransport::new(
-        initial_transport_mode(config.provider_type, &key.endpoint),
-        config.streaming.connect_timeout(),
-        is_loopback_endpoint(&key.endpoint),
-        key.follow_redirects,
-    )?);
     pool.entries.insert(
         key,
         TransportPoolEntry {
@@ -626,6 +659,32 @@ mod tests {
     use super::{shared_http_transport, HttpTransportMode, H2_RESET_DOWNGRADE_THRESHOLD};
     use crate::llm::{ProviderConfig, ProviderType};
 
+    #[tokio::test]
+    async fn interactive_transport_is_warm_and_isolated_from_bulk_inference() {
+        for kind in [
+            ProviderType::OpenAi,
+            ProviderType::Anthropic,
+            ProviderType::Google,
+            ProviderType::DeepSeek,
+            ProviderType::Qwen,
+            ProviderType::Custom,
+        ] {
+            let cfg = config(kind, Some("https://test.invalid/v1"), "synthetic");
+            let owner = shared_http_transport(&cfg).unwrap();
+            let warm = owner.for_request().unwrap();
+            let bulk = super::inference_lane(true, async { owner.for_request().unwrap() }).await;
+            assert!(!Arc::ptr_eq(&bulk, &warm));
+            let foreground =
+                super::inference_lane(false, async { owner.for_request().unwrap() }).await;
+            assert!(Arc::ptr_eq(&warm, &foreground));
+            assert!(Arc::ptr_eq(
+                &bulk,
+                &super::inference_lane(true, async { owner.for_request().unwrap() }).await
+            ));
+            assert!(Arc::ptr_eq(&warm, &owner.for_request().unwrap()));
+        }
+    }
+
     #[test]
     fn requests_after_worker_shutdown_do_not_reuse_its_runtime_connections() {
         let config = config(ProviderType::Custom, Some("http://127.0.0.1:41987"), "test");
@@ -706,6 +765,7 @@ mod tests {
             direct: false,
             follow_redirects: true,
             current: Mutex::new(None),
+            background: Mutex::new(None),
         };
         let old = owner
             .for_proxy_settings(1, || Ok(request_clients(Some(&a))))

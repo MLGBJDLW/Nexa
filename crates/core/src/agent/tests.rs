@@ -15,6 +15,7 @@ use crate::tools::{Tool, ToolResult};
 
 mod delegation_completion;
 mod direct_dispatch;
+mod latency_api;
 mod observed_control;
 mod privacy_revocation;
 mod tool_result_readback;

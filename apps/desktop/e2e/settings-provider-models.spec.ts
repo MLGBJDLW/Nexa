@@ -63,6 +63,7 @@ test('video settings bind a model to an account of the same provider', async ({ 
       accounts: { openrouter: { connectionId: 'deleted-account', hasKey: false } },
       connections: [
         { id: 'runway-account', name: 'Runway team', providerId: 'runway' },
+        { id: 'router-account', name: 'OpenRouter team', providerId: 'openrouter' },
         { id: 'ark-account', name: 'Ark Beijing', providerId: 'bytedance' },
       ],
       presets,
@@ -85,6 +86,13 @@ test('video settings bind a model to an account of the same provider', async ({ 
   await selectControl(panel.getByRole('combobox').nth(1), 'google/veo-3.1');
   await selectControl(panel.getByRole('combobox').nth(1), 'black-forest-labs/flux-video-edit');
   await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await selectControl(panel.getByRole('combobox').nth(2), 'router-account');
+  await expect(panel.locator('input[type=password]')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(panel.getByRole('status')).toHaveText('Video settings saved');
+  expect(await page.evaluate(() => (window as any).__savedVideoRoute)).toEqual({
+    providerId:'openrouter', modelId:'black-forest-labs/flux-video-edit', connectionId:'router-account', apiKey:null,
+  });
   await selectControl(panel.getByRole('combobox').nth(0), 'bytedance');
   await selectControl(panel.getByRole('combobox').nth(1), 'doubao-seedance-2-6-261215');
   await selectControl(panel.getByRole('combobox').nth(2), 'ark-account');
@@ -444,9 +452,12 @@ test('structured decisions save opt-in settings and clear credentials across pro
   await expect(decisionModel).toHaveValue('');
   await expect(save).toBeDisabled();
   await decisionModel.fill('~perplexity/pplx-decider-flash-latest');
-  await expect(panel.getByText(/Deprecated.*2026-12-28/)).toBeVisible();
+  const retired = panel.getByRole('status').filter({ hasText: /pplx-decider-flash-latest has been retired/ });
+  await expect(retired).toBeVisible();
+  await expect(save).toBeDisabled();
   await decisionModel.fill('~perplexity/pplx-decider-flash-latest:free');
-  await expect(panel.getByText(/Deprecated.*2026-12-28/)).toHaveCount(0);
+  await expect(retired).toHaveCount(0);
+  await expect(save).toBeEnabled();
   await save.click();
   await expect.poll(() => page.evaluate(() => (window as any).__savedAppConfig?.systemOne)).toMatchObject({ provider: 'openrouter', apiKey: '' });
   await panel.locator('input[type="password"]').fill('router-fixture-key');
@@ -825,9 +836,12 @@ test.beforeEach(async ({ page }) => {
         case "live_connections_cmd":
           return JSON.parse(sessionStorage.getItem("nexa-e2e-voice-connections") ?? "[]");
         case "save_live_voice_account_cmd": {
-          const models = ["qwen-audio-4.0-realtime-preview", "qwen-audio-3.1-realtime-flash"];
+          const omni = _args.protocol === 'qwenRealtime';
+          const models = omni
+            ? ["qwen3.8-omni-flash-realtime", "qwen3.5-omni-flash-realtime"]
+            : ["qwen-audio-4.0-realtime-preview", "qwen-audio-3.1-realtime-flash"];
           const account = { id:"voice-workspace", name:"Workspace voice", model:models[0], duplexOnly:true, voiceConversation:true,
-            nativeProtocols:["qwenAudioLive"], duplexModels:{qwenAudioLive:models}, audioOnlyModels:models, toolModels:models };
+            nativeProtocols:[_args.protocol], duplexModels:{[_args.protocol]:models}, audioOnlyModels:omni ? [] : models, toolModels:models };
           sessionStorage.setItem("nexa-e2e-voice-endpoint", JSON.stringify({protocol:_args.protocol,baseUrl:_args.baseUrl}));
           sessionStorage.setItem("nexa-e2e-voice-connections", JSON.stringify([account]));
           return account;
@@ -875,6 +889,8 @@ test.beforeEach(async ({ page }) => {
           localStorage.setItem('nexa-e2e-acp-directory', JSON.stringify(snapshot));
           return snapshot;
         }
+        case 'acp_wsl_targets_cmd':
+          return { executable: 'C:\\Windows\\System32\\wsl.exe', distributions: ['Ubuntu', 'Work Linux'] };
         case 'get_external_agent_launch_cmd':
           if (localStorage.getItem('nexa-e2e-legacy-acp-reasoning')) return { executable: null, workingDirectory: '', configOptions: { effort: 'high' } };
           return { executable: null, workingDirectory: '' };
@@ -1952,6 +1968,21 @@ test('October model defaults and dialogue speech controls remain available', asy
   await speech.screenshot({ path: testInfo.outputPath('october-speech-settings.png') });
 });
 
+test('Qwen Token Plan settings save the Qwen4 default effort without an implicit budget', async ({ page }) => {
+  await page.goto('/settings');
+  await page.getByRole('tab', { name: 'AI Providers' }).click();
+  await page.getByRole('button', { name: 'Add Provider' }).click();
+  await page.getByRole('button', { name: /^Qwen Token Plan/ }).click();
+  const form = page.locator('form').filter({ has: page.getByRole('button', { name: 'Save', exact: true }) });
+  await form.locator('input[type="password"]').fill('sk-sp-test-fixture');
+  const model = page.getByTestId('default-model-field').locator('[data-nexa-select-trigger]:not(#image-generation-source)');
+  await selectControl(model, 'qwen4-max');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedAgentConfig)).toMatchObject({
+    provider: 'qwen', model: 'qwen4-max', reasoningEnabled: true, reasoningEffort: 'high', thinkingBudget: null,
+  });
+});
+
 test("settings exposes current Qwen3.8 Token Plan models without the retired preview", async ({ page }) => {
   await page.goto("/settings");
   await page.getByRole("tab", { name: "AI Providers" }).click();
@@ -2296,7 +2327,8 @@ test("settings exposes Alibaba Model Studio and SiliconFlow as router presets", 
     /provider-icons\/alibabacloud\.svg/,
   );
 
-  const siliconFlow = page.getByRole("button", { name: /^SiliconFlow/ });
+  const siliconFlow = page.getByRole("button", { name: /^SiliconFlow Chinese/ });
+  await expect(page.getByRole("button", { name: /^SiliconFlow \(International\)/ })).toBeVisible();
   await expect(siliconFlow).toContainText("GLM, DeepSeek, Qwen");
   await expect(siliconFlow.locator('[title="SiliconFlow"] > span')).toHaveAttribute(
     "style",
@@ -2683,6 +2715,46 @@ test("duplex settings save the selected connection and model across reloads and 
   });
 });
 
+test("Qwen Omni explains the workspace requirement, validates the host, and offers a reversible upgrade", async ({ page }) => {
+  const old = "qwen3.5-omni-flash-realtime", latest = "qwen3.8-omni-flash-realtime";
+  await page.goto("/settings");
+  await page.evaluate(model => sessionStorage.setItem("nexa-e2e-voice-connections", JSON.stringify([{
+    id:"shared", name:"Regional", model, isDefault:true, voiceConversation:true,
+    nativeProtocols:["qwenRealtime"], duplexModels:{qwenRealtime:[model]},
+  }])), old);
+  await page.goto("/settings?tab=providers&duplex=setup");
+  const panel = page.getByTestId("duplex-settings-panel");
+  await expect(panel.getByTestId("duplex-workspace-hint")).toContainText(latest);
+  await expect(panel.getByTestId("duplex-upgrade")).toHaveCount(0);
+  await panel.getByRole("button", {name:"Dedicated voice key"}).click();
+  await panel.locator('input[type="password"]').fill("fixture-key");
+  const add = panel.getByRole("button", {name:"Add", exact:true});
+  await expect(add).toBeEnabled();
+  const workspace = panel.getByLabel("Workspace ID", {exact:true});
+  await workspace.fill("ws-voice.cn-beijing.maas.aliyuncs.com.invalid");
+  await expect(add).toBeDisabled();
+  await expect(panel.getByRole("alert")).toContainText("region");
+  await workspace.fill("ws-voice");
+  await add.click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("nexa-e2e-voice-endpoint") ?? "null"))).toEqual({
+    protocol:"qwenRealtime", baseUrl:"https://ws-voice.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+  });
+  const model = panel.getByLabel("Live model");
+  await expect(model).toHaveAttribute("data-value", latest);
+  await expect(panel.getByTestId("duplex-workspace-hint")).toHaveCount(0);
+  await selectControl(model, old);
+  await panel.getByRole("button", {name:"Save", exact:true}).click();
+  await expect(panel.getByRole("status")).toHaveText("Voice settings saved");
+  await page.reload();
+  await expect(model).toHaveAttribute("data-value", old);
+  await panel.getByTestId("duplex-upgrade").getByRole("button").click();
+  await expect(model).toHaveAttribute("data-value", latest);
+  await panel.getByRole("button", {name:"Save", exact:true}).click();
+  await expect(panel.getByRole("status")).toHaveText("Voice settings saved");
+  await page.reload();
+  await expect(model).toHaveAttribute("data-value", latest);
+});
+
 test("Qwen Audio Live saves its regional workspace and foreground model", async ({ page }) => {
   await page.goto("/settings?tab=providers&duplex=setup");
   const panel = page.getByTestId("duplex-settings-panel");
@@ -2729,8 +2801,7 @@ test("media settings expose truthful policies and keep microphone controls with 
 
 test("settings applies a managed model root and exposes OCR deletion", async ({ page }) => {
   await page.goto("/settings");
-  await page.getByRole("tab", { name: "Models & Embedding" }).click();
-  await page.getByRole("button", { name: /^Models Manage AI models/ }).click();
+  await page.getByRole("tab", { name: "Data & Privacy", exact: true }).click();
 
   const rootInput = page.getByRole("textbox", { name: "Local model storage" });
   await expect(rootInput).toHaveValue("C:\\Users\\Test\\.nexa\\models");
@@ -2755,6 +2826,8 @@ test("settings applies a managed model root and exposes OCR deletion", async ({ 
     window as unknown as { __savedVideoConfig?: { modelPath?: string } }
   ).__savedVideoConfig?.modelPath)).toBe("C:\\Users\\Test\\.nexa\\models\\whisper");
 
+  await page.getByRole("tab", { name: "Models & Embedding", exact: true }).click();
+  await page.getByRole("button", { name: /^Models Manage AI models/ }).click();
   const ocrCard = page.getByRole("heading", { name: "OCR Model" }).locator("xpath=../../..");
   await ocrCard.getByRole("button", { name: "Delete model" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
@@ -3461,6 +3534,32 @@ test("subscription catalog failure invalidates stale models and prevents saving"
   await expect(form.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
 });
 
+test('WSL worker setup preserves the selected distribution and literal ACP arguments', async ({page},info)=>{
+  await page.setViewportSize({width:680,height:860});
+  await page.addInitScript(()=>Object.defineProperty(navigator,'platform',{value:'Win32',configurable:true}));
+  await page.goto('/settings');
+  await page.getByRole('combobox', {name:'Settings',exact:true}).selectOption({label:'AI Providers'});
+  await page.getByRole('button',{name:'Add Provider',exact:true}).click();
+  await page.getByRole('tab',{name:'External agents',exact:true}).click();
+  await page.locator('[data-provider-preset-id="hermes"]').click();
+  const form=page.getByTestId('external-agent-form');
+  await form.locator('summary').filter({hasText:'Advanced'}).click();
+  await form.getByTestId('acp-wsl-setup').click();
+  await selectControl(form.getByTestId('acp-wsl-distro'),'Work Linux');
+  await expect(form.getByTestId('acp-wsl-executable')).toHaveValue('hermes');
+  await form.getByTestId('acp-wsl-args').fill('acp\n--label\nTest worker');
+  await form.getByTestId('acp-wsl-apply').scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath('wsl-setup.png')});
+  await form.getByTestId('acp-wsl-apply').click();
+  const save=form.getByRole('button',{name:'Save',exact:true});
+  await expect(save).toBeDisabled();
+  await form.getByRole('button',{name:'Check connection',exact:true}).click();
+  await save.click();
+  await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('nexa-e2e-acp-launch')??'null'))).toMatchObject({
+    provider:'hermes',launch:{executable:'C:\\Windows\\System32\\wsl.exe',args:['--distribution','Work Linux','--exec','hermes','acp','--label','Test worker']},
+  });
+});
+
 for (const [name, provider, presetId] of [
   ['Google Antigravity', 'acp_antigravity_acp', 'acp-antigravity-acp'],
   ['GitLab Duo', 'acp_gitlab_duo', 'acp-gitlab-duo'],
@@ -3771,24 +3870,33 @@ test('source settings deep link opens online embeddings and centralized storage'
   await expect(online).toBeVisible();
   await online.click();
   await expect(page.getByRole('combobox', { name: 'Provider', exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Data & Privacy', exact: true }).click();
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await expect(discard).toBeVisible();
+  await expect(page.getByTestId('local-storage-settings')).toHaveCount(0);
+  await discard.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await expect(page.getByTestId('local-storage-settings')).toContainText('.nexa/AGENTS.md');
-  await expect(page.getByRole('button', { name: 'Consolidate and use', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Consolidate and use', exact: true })).toBeEnabled();
   await page.screenshot({ path: testInfo.outputPath('embedding-storage-entry.png'), fullPage: true });
 });
 
 
 test('model consolidation fences settings and download controls until verified readback', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('hold-model-consolidation', '1'));
-  await page.goto('/settings?tab=models_embedding');
-  await page.getByRole('button', { name: /^Models Manage AI models/ }).click();
+  await page.goto('/settings?tab=data_privacy');
   await page.getByRole('button', { name: 'Consolidate and use', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Online API', exact: true })).toBeDisabled();
+  const models = page.getByRole('tab', { name: 'Models & Embedding', exact: true });
+  await expect(models).toBeDisabled();
   await expect(page.getByRole('tab', { name: 'AI Providers', exact: true })).toBeDisabled();
   await expect(page.getByRole('textbox', { name: 'Local model storage' })).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Delete model' }).first()).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Consolidate to default', exact: true })).toBeDisabled();
   await page.evaluate(() => (window as unknown as { finishModelConsolidation: () => void }).finishModelConsolidation());
-  await expect(page.getByRole('button', { name: 'Online API', exact: true })).toBeEnabled();
+  await expect(models).toBeEnabled();
   await expect(page.getByRole('tab', { name: 'AI Providers', exact: true })).toBeEnabled();
+  await models.click();
+  await expect(page.getByRole('button', { name: 'Online API', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: /^Models Manage AI models/ }).click();
+  await expect(page.getByRole('button', { name: 'Delete model' }).first()).toBeEnabled();
 });
 
 test('deleting a local embedding model refreshes its card even with a non-local provider', async ({ page }) => {

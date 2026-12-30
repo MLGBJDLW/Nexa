@@ -1196,7 +1196,7 @@ pub async fn list_subscription_models_cmd(
             .db
             .external_agent_launch(&id)
             .map_err(|error| error.to_string())?;
-        return crate::agent_runtime::acp::probe(
+        return crate::agent_runtime::acp::list_models(
             &provider,
             &launch,
             &state.db,
@@ -1204,7 +1204,7 @@ pub async fn list_subscription_models_cmd(
         )
         .await
         .map_err(|error| error.to_string())
-        .and_then(super::external_agents::connected_models);
+        .map(super::external_agents::summaries);
     }
     if provider == "github_copilot" && state.copilot_account_runtime.login_status().pending {
         return Err("Finish signing in to GitHub Copilot, then refresh models.".into());

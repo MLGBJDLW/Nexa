@@ -8,10 +8,18 @@ Sign in through the official runtime and save the provider.
 Choose the model and reasoning level in Chat. The saved provider and its currently available models
 then appear in the Chat model picker. Reasoning levels come from that account's
 model catalog. New Codex profiles use the account's declared default, including
-when it appears on a later catalog page. ACP discovery puts the runtime's active
-model first. Copilot lists all models available under the account's model
+when it appears on a later catalog page. ACP discovery puts a valid selected
+model first, then falls back to the runtime's active model. Copilot lists all models available under the account's model
 policy. Each saved profile keeps its explicit model selection. Save a provider
 after sign-in to add it to Chat.
+
+For agents advertising [ACP v1 session options](https://agentclientprotocol.com/rfds/session-options),
+opening the model picker normally reads `session/options` without creating
+a session. A profile that must switch providers or modes to reveal its models
+can still need a session. Connection checks and sign-in always verify a real
+session before recording a usable account. New sessions send supported
+initial settings in the agent's order and verify the response. Changing
+models refreshes the available reasoning levels before applying a choice.
 
 Copilot discovery and execution use the same editor integration catalog through
 the official SDK. The bundled CLI is pinned to `1.0.103` with upstream archive

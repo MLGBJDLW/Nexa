@@ -370,7 +370,13 @@ pub async fn build_desktop_agent_turn_config(
                 .and_then(|v| v.try_into().ok()),
         },
     });
-    let power_mode_section = power_policy.prompt_section().to_string();
+    let power_mode_section = if !fast_control
+        && nexa_core::intelligence::worker_preference(message) == Some(false)
+    {
+        "The user opted out of worker delegation on this task. Complete the work in the parent with the available tools.".to_string()
+    } else {
+        power_policy.prompt_section().to_string()
+    };
     let orchestration_policy = resolve_orchestration_profile(OrchestrationProfileInput {
         profile: orchestration_profile,
         custom: custom_orchestration.clone(),

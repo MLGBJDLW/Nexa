@@ -7,9 +7,26 @@ pub(super) fn project(
     window: &WindowSnapshot,
     point: (i32, i32),
 ) -> Option<(u32, u32)> {
+    if frame.redacted {
+        return None;
+    }
+    project_hint(frame, window, point)
+}
+
+/// The targeted probe already established mask provenance before sampling.
+/// Keep every other point path subject to the original whole-frame guard.
+pub(super) fn project_hint(
+    frame: &Evidence,
+    window: &WindowSnapshot,
+    point: (i32, i32),
+) -> Option<(u32, u32)> {
     let view = frame.view;
     let (x, y) = point;
-    if frame.redacted
+    let opaque = |(x, y): (i32, i32)| {
+        !frame.redacted
+            || masking::visible_hint_bounds(frame, [x, y, x.saturating_add(1), y.saturating_add(1)])
+    };
+    if !opaque(point)
         || frame.at(point) != Some(window)
         || view.width < 2
         || view.height < 2
@@ -45,6 +62,7 @@ pub(super) fn project(
     // outside the central area or on a different foreground receiver.
     (resolved.0.abs_diff(x) <= 3
         && resolved.1.abs_diff(y) <= 3
+        && opaque(resolved)
         && frame.at(resolved) == Some(window))
     .then_some((u, v))
 }

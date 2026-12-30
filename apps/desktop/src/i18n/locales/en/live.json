@@ -1,4 +1,8 @@
 {
+  "voiceTools": "Voice tools",
+  "voiceToolsHint": "Allow tools in the selected chat for this call only. Some models require transcription access.",
+  "chooseToolsChat": "Choose a chat for tools",
+  "noTypedTurns": "This model does not accept typed messages during calls.",
   "recommendedVoiceModel": "Recommended upgrade",
   "voiceSunset": "Retires {date}",
   "typeMessage": "Type a message",
@@ -15,6 +19,8 @@
   "waterScene.moonpool": "Moonlit pool",
   "standaloneVoice": "Standalone voice session",
   "workspaceId": "Workspace ID",
+  "workspaceModelHint": "To use {model}, enter a Model Studio workspace ID and its API key. Leave the ID blank to use the regional endpoint.",
+  "workspaceInvalid": "Check the workspace ID or URL and the selected region.",
   "dedicatedKey": "Dedicated voice key",
   "localTools": "Local tools",
   "audioOnly": "Audio only",

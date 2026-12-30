@@ -422,6 +422,27 @@ test('phone realtime accepts only the current final transcript and retires its c
   expect(await launches()).toHaveLength(1);
 });
 
+test('Nexa Mode never displays or speaks an unbound mobile final message', async ({page}) => {
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone&missing-final-id');
+  await page.getByTestId('mobile-fast-open').tap({timeout:90000});
+  const panel=page.getByTestId('mobile-fast-panel');
+  await panel.getByRole('checkbox',{name:'Read replies automatically'}).check();
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.listening())).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.say('Inspect my draft'));
+  await expect(panel.locator('.mf-reply-pending')).toBeVisible();
+  await page.evaluate(async () => {
+    const fixture = (window as any).phoneDuplex;
+    await fixture.controlEvent('status',{code:'control_task_continuation',content:'Internal note'});
+    await fixture.controlEvent('outputDelta',{channel:'thinking',delta:'Working draft',blockId:'b',offset:0});
+    await fixture.changeFast('completed','Earlier draft, unverified.');
+  });
+  await expect(panel.locator('.mf-reply-pending')).toHaveCount(0);
+  await expect(panel.locator('.mf-answer')).toHaveCount(0);
+  await expect(panel).not.toContainText(/Internal note|Working draft|Earlier draft|The fixture is ready/);
+  expect(await page.evaluate(()=>(window as any).phoneDuplex.spoken)).toEqual([]);
+});
+
 test('Nexa Mode keeps long answers expandable and never reads tool or plan records aloud', async ({page}) => {
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');
   await page.getByTestId('mobile-fast-open').tap({timeout:90000});

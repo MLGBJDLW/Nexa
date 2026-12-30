@@ -402,9 +402,20 @@ test('keeps the first live thinking and tool call visible when a new conversatio
   await chatLog.locator('[data-testid="thinking-trace-toggle"][data-trace-state="active"]').click();
   await expect(page.getByText('Planning the lookup first.').first()).toBeVisible();
   await expect(chatLog.getByTestId('tool-call-card')).toBeVisible();
+  const paintCalls = () => page.evaluate(() =>
+    (window as unknown as { __frontendPaintCalls__: Array<{ answer?: boolean; elapsedMs: number }> })
+      .__frontendPaintCalls__);
+  await expect.poll(async () => (await paintCalls()).map(call => !!call.answer)).toEqual([false]);
   await expect(chatLog.getByText('Final answer: keep the timeout guard', { exact: true })).toBeVisible();
+  const reply = chatLog.getByText('Final answer: keep the timeout guard', { exact: true });
+  await reply.scrollIntoViewIfNeeded();
+  await expect(reply).toBeInViewport();
+  await expect.poll(async () => (await paintCalls()).map(call => !!call.answer)).toEqual([false, true]);
   await expect(chatLog.getByText('Final answer: keep the timeout guard and surface retry limits.', { exact: true })).not.toBeVisible();
   await expect(page.getByText('Final answer: keep the timeout guard and surface retry limits.')).toBeVisible();
+  const timings = await paintCalls();
+  expect(timings).toHaveLength(2);
+  expect(timings[1].elapsedMs).toBeGreaterThan(timings[0].elapsedMs);
 
   await chatLog.getByRole('button', { name: /Thinking completed/ }).click();
   await expect(chatLog.getByText('Planning the lookup first.')).toBeVisible();
@@ -429,4 +440,73 @@ test('keeps the first live thinking and tool call visible when a new conversatio
     model: 'gpt-4.1',
     projectId: 'project-live',
   });
+});
+
+test('answer paint ignores hidden, detached, reset and superseded replies', async ({ page }) => {
+  await page.goto('/chat');
+  await expect(page.getByLabel('Chat messages')).toBeVisible();
+  const result = await page.evaluate(async () => {
+    const { streamStore } = await import('/src/lib/streamStore.ts');
+    const { observeAnswerPaint } = await import('/src/lib/frontendPaintTelemetry.ts');
+    const id = 'paint-isolated';
+    const calls = () => (window as any).__frontendPaintCalls__.filter(
+      (call: any) => call.conversationId === id && call.answer,
+    ).length;
+    const frames = async () => {
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    };
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;inset:0 auto auto 0;z-index:100;display:none';
+    box.innerHTML = '<p class="prose-chat">Visible text</p>';
+    document.body.appendChild(box);
+    let visible = 0;
+    const stop = observeAnswerPaint(box, () => visible++);
+    await frames();
+    const hidden = visible;
+    box.style.display = 'block';
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    await frames();
+    const background = visible;
+    Reflect.deleteProperty(document, 'hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await frames();
+    stop();
+    const detached = observeAnswerPaint(box, () => visible++);
+    box.remove();
+    await frames();
+    detached();
+
+    function event(runId: string, eventSeq: number, kind = 'outputDelta') {
+      streamStore.dispatch(id, { runEvent: {
+        version: 2, runId, turnId: runId, eventSeq, kind, phase: 'responding', label: 'Text',
+        status: 'running', visibility: 'user', persistence: 'durable', displayKind: 'output',
+        importance: 'normal', payload: kind === 'streamReset' ? { discardSample: true } :
+          { blockId: String(eventSeq), channel: 'answer', offset: 0, delta: 'Answer' },
+        createdAt: new Date().toISOString(),
+      } });
+    }
+    const bind = (runId: string) => streamStore.bindTurnHandle(id, { sessionId: id, runId, turnId: runId, state: 'running' });
+    streamStore.startStream(id);
+    bind('old');
+    event('old', 1);
+    const beforeReset = streamStore.answerPaintReporter(id);
+    event('old', 2, 'streamReset');
+    event('old', 3);
+    beforeReset();
+    const afterReset = calls();
+    const old = streamStore.answerPaintReporter(id);
+    streamStore.startStream(id);
+    event('new', 1);
+    old();
+    const afterReplace = calls();
+    const report = streamStore.answerPaintReporter(id);
+    report();
+    const beforeHandshake = calls();
+    bind('new');
+    report();
+    const afterHandshake = calls();
+    streamStore.clearStream(id);
+    return { hidden, background, visible, afterReset, afterReplace, beforeHandshake, afterHandshake };
+  });
+  expect(result).toEqual({ hidden: 0, background: 0, visible: 1, afterReset: 0, afterReplace: 0, beforeHandshake: 0, afterHandshake: 1 });
 });

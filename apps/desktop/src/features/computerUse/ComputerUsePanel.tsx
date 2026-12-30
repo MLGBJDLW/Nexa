@@ -1,7 +1,7 @@
 import { ApprovalDialog } from '../../components/chat/ApprovalDialog';
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { Workflow, Undo2, Redo2, AppWindow, FolderOpen, Globe2, Monitor, MousePointerClick, Wrench, MonitorPlay, History, ArrowUp, ChevronDown, ChevronUp, Eraser, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
+import { PencilLine, Undo2, Redo2, AppWindow, FolderOpen, Globe2, Monitor, MousePointerClick, Wrench, MonitorPlay, History, ArrowUp, ChevronDown, ChevronUp, Eraser, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { formatPaletteShortcut } from '../../lib/shortcuts';
 import type { ComputerPanelAction, ComputerPanelCommand, ComputerPanelView, SpeechStatus } from './panel';
@@ -76,7 +76,29 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const editor = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
   const lastRecall=useRef('');
-  const [showTask,setShowTask]=useState(false);
+  const [taskPanel, setTaskPanel] = useState<'options' | 'review'>();
+  const taskControls = useRef<HTMLDivElement>(null);
+  const [pinned,setPinned]=useState(false);
+  const [launchingPen,setLaunchingPen]=useState(false);
+  const drawingRevision=useRef(0);
+  useLayoutEffect(()=>{
+    drawingRevision.current++;
+    setPinned(false);setLaunchingPen(false);
+    return ()=>{drawingRevision.current++;};
+  },[owner,data.epoch]);
+  async function draw() {
+    const revision=++drawingRevision.current;
+    setError('');setLaunchingPen(true);
+    const updates=new Channel<boolean>();
+    updates.onmessage=visible=>{if(drawingRevision.current===revision)setPinned(visible);};
+    try {
+      await invoke('fast_drawing_cmd',{owner,epoch:data.epoch,updates});
+    } catch {
+      if(drawingRevision.current===revision)setError(t('settings.fastDrawingFailed'));
+    } finally {
+      if(drawingRevision.current===revision)setLaunchingPen(false);
+    }
+  }
   const [consent,setConsent]=useState<{text:string;epoch:string}>();
   const [allowFollowup,setAllowFollowup]=useState(false);
   const workflow=data.workflow;
@@ -84,19 +106,32 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const showOutcome=workflow && !hasTask && !data.busy && !draft.trim() && !data.handsFree;
   const rebindKey=data.canRecall && data.workflowAvailable && data.recovered?.text===draft
     ? data.recovered.recoveryKey : undefined;
-  const taskTools=!!(data.workflowAvailable || data.annotationAvailable || hasTask);
-  const offer = (!showTask || !!rebindKey) && !collapsed && !hasTask && !!data.workflowAvailable && data.canSend &&
+  const taskTools = !collapsed && !data.approval && !data.review && !data.dictation &&
+    !!((data.workflowAvailable && !data.busy && !data.handsFree) || (data.annotationAvailable && data.workspaceId));
+  const showTask = taskTools && !!taskPanel;
+  // A user may opt in before typing a goal that requires changing windows.
+  // A fixed-window grant cannot represent it. Offer a normal, explicit send
+  // instead of requesting an invalid grant or silently changing its scope.
+  const lookup = /打开|切换|网页|浏览器|余额|余量|剩余额度|框出|标注|\b(?:open|switch|browser|dashboard|remaining|balance|quota|highlight)\b/iu.test(draft)
+    && !suggestLongTask(draft);
+  // A draft alone never opens the controls or requests a workflow grant.
+  // A checkpoint was explicitly recalled and cannot be replayed as plain text.
+  const offer = !collapsed && !hasTask && !!data.workflowAvailable && data.canSend &&
     !data.busy && !data.handsFree && !data.dictation && !data.approval && !data.review &&
-    (!!rebindKey || (!data.recovered && suggestLongTask(draft)));
+    (!!rebindKey || (taskPanel === 'review' && !allowFollowup && !data.recovered && suggestLongTask(draft)));
   const displayTools=!collapsed && !data.approval && !data.review && !data.dictation && !!(offer || showTask || hasTask || showOutcome);
+  const closeTask = useCallback(() => {
+    setConsent(undefined);
+    setAllowFollowup(false);
+    setTaskPanel(undefined);
+  }, []);
+  useLayoutEffect(closeTask, [closeTask, data.epoch, collapsed, data.workspaceId]);
   useLayoutEffect(()=>{
-    setConsent(undefined);setAllowFollowup(false);setShowTask(false);
-  },[data.epoch,collapsed,data.workspaceId]);
-  useLayoutEffect(()=>{
-    if(data.busy || data.dictation || data.approval || data.review) {
-      setConsent(undefined);setAllowFollowup(false);
-    }
-  },[data.busy,data.dictation,data.approval,data.review]);
+    if (!taskTools || data.busy) closeTask();
+  },[closeTask, taskTools, data.busy]);
+  useLayoutEffect(() => {
+    if (showTask) taskControls.current?.focus({preventScroll:true});
+  }, [showTask]);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [editingVoice, setEditingVoice] = useState(false);
@@ -168,25 +203,26 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
       setStartingMic(undefined);
     }
   }, [startingMic,dictation?.id,data.transcript?.id,data.micBlocked,data.notice,data.epoch]);
-  const send = useCallback(async (text:string, recordingId?:string, approval?:'reviewed'|'direct') => {
+  const send = useCallback(async (text:string, recordingId?:string, approval?:'reviewed'|'direct'|'lookup') => {
     if (!text.trim() || !ready || submission.current) return;
     // Do not send recovery text as a new instruction. Only a fresh
     // authorization can transfer a verified prefix to the new panel.
     if (rebindKey && text===draft && approval!=='direct') return;
-    const scoped = allowFollowup && data.workflowAvailable && !hasTask && !active && !recordingId && !liveCapture;
+    const scoped = showTask && allowFollowup && data.workflowAvailable && !hasTask && !active && !recordingId && !liveCapture;
     if (approval==='direct' && (!offer || active || recordingId || liveCapture || draft!==text)) return;
-    if (approval==='reviewed' && (!scoped || text!==draft || consent?.text!==text || consent.epoch!==data.epoch)) return;
+    if ((approval==='reviewed' || approval==='lookup') &&
+        (!scoped || text!==draft || consent?.text!==text || consent.epoch!==data.epoch || (approval==='lookup') !== lookup)) return;
     if (scoped && !approval) {
       setConsent({text,epoch:data.epoch});
       return;
     }
-    setConsent(undefined);setAllowFollowup(false);setShowTask(false);
+    closeTask();
     const id = crypto.randomUUID();
     submission.current = {id,text,epoch:data.epoch,recordingId};
     setPending(true); setError('');
     try {
       await dispatch(liveCapture ? {kind:'liveText',id,text,captureId:liveCapture,epoch:data.epoch}
-        : {kind:'submit',id,text,recordingId,epoch:data.epoch,...(approval && {workflowApproved:true}),
+        : {kind:'submit',id,text,recordingId,epoch:data.epoch,...((approval==='direct'||approval==='reviewed') && {workflowApproved:true}),
           ...(approval==='direct' && rebindKey && {recoveryKey:rebindKey})});
     }
     catch (cause) {
@@ -194,7 +230,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
       if (recordingId) act({kind:'cancelDictation',id:recordingId});
       setError(t(panelErrorKey(cause))); setPending(false); submission.current = null;
     }
-  }, [ready, liveCapture, data.epoch, data.workflowAvailable, dispatch, act, t, allowFollowup,active,hasTask,consent,draft,offer,rebindKey]);
+  }, [ready, liveCapture, data.epoch, data.workflowAvailable, dispatch, act, t, showTask, closeTask, allowFollowup,active,hasTask,consent,draft,offer,rebindKey,lookup]);
   useLayoutEffect(() => {
     // Changing route or project revokes outstanding launches. A late receipt
     // from the old scope must not clear or lock the next editable draft.
@@ -350,25 +386,42 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     : data.progress==='checking'?'reviewing':data.progress==='viewing'?'searching'
     : nativeControl || data.path?.length ? 'runningTool' : data.busy || pending || data.progress==='recognizing' ? 'thinking' : dictation ? 'waitingForUser' : 'idle';
   const shareHelp = [t('settings.fastLiveScope'),data.realtime?.model,'Ctrl+Shift+D'].filter(Boolean).join(' · ');
-  const pet=usePanelAvatar(data.pet,pose,!!data.answered,close=>data.realtime && !active && !collapsed &&
-    !draft.trim() && !data.approval && (
+  function toggleTask() {
+    if (showTask) {
+      closeTask();
+      editor.current?.focus({preventScroll:true});
+      return;
+    }
+    if (data.annotationAvailable && data.workspaceId) {
+      act({kind:'annotation', workspace:data.workspaceId, action:'list', displayIndex:0});
+    }
+    setTaskPanel(suggestLongTask(draft) ? 'review' : 'options');
+  }
+  const pet=usePanelAvatar(data.pet,pose,!!data.answered,close=><>
+    {data.realtime && !active && !collapsed && !draft.trim() && !data.approval && (
       <button type="button" className="cu-share-action" aria-description={shareHelp} disabled={data.micBlocked}
         onClick={()=>{close();startLiveView();}}>
         <MonitorPlay size={15}/>{t('settings.fastLiveView')}
       </button>
-    ));
+    )}
+    {taskTools && <button type="button" data-testid="fast-task-tools" aria-expanded={showTask}
+      onClick={()=>{close();toggleTask();}}>{t('settings.fastTaskTools')}</button>}
+  </>);
   const compact = listening || !!(!collapsed && !draft && !editingVoice && !dictation && !nativeControl &&
     !data.review && !data.approval && !data.notice && !error && working);
   const voiceHint = listening && !working && !discarded && data.realtime?.hint;
   const shortStatus = voiceHint || (discarded ? status : listening ? t('live.listening') : '');
   const baseWidth = panelWidth(layout, draft, collapsed ? 'Nexa' : shortStatus, collapsed, pet.open, compact, pet.enabled, active);
   const sharing = !!data.realtime?.sharing && !!dictation && !collapsed;
-  const canClear = !!(data.guideVisible || data.path?.includes('highlight'));
+  const canClear = !!(pinned || data.annotations?.displays.some(display=>display.count>0) ||
+    data.guideVisible || data.path?.includes('highlight'));
+  const showPen = !inline && !active && !compact && !data.approval && !data.review && !nativeControl &&
+    !collapsed && data.annotationAvailable && data.annotations?.enabled!==false;
   // Reserve the same footprint before the first tool starts. Varying the
   // badge must not move the Stop button while the user is reaching for it.
   const showStopKeys = active && compact && !listening && !collapsed;
   const controlWidth = showStopKeys ? Math.max(baseWidth, pet.enabled ? 226 : 324) : baseWidth;
-  const width = Math.min(530, Math.max(displayTools ? 425 : 0, controlWidth) + (taskTools && !compact && !collapsed ? 31 : 0) + (canClear && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
+  const width = Math.min(530, Math.max(displayTools ? 425 : 0, controlWidth) + (canClear && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
   useFitPanel(root, owner, collapsed, layout, width, inline);
   usePillMotion(root, !!pet.reduced);
   const peak = dictation?.recording ? Math.max(0,...dictation.levels.slice(12,23)) : 0;
@@ -410,16 +463,21 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const minimize = button(t(collapsed ? 'nav.expand' : 'app.minimizeWindow'),
     collapsed ? <ChevronDown size={16}/> : <ChevronUp size={16}/>,
     () => act({kind:collapsed ? 'expand' : 'collapse'}),false,'cu-minimize');
+  const gripMenu = !data.approval && (pet.enabled || taskTools);
+  const gripHelp = [pet.name, pet.enabled && t('settings.computerUseMotion'), pet.enabled && t('companion.playHint'),
+    taskTools && t('settings.fastTaskTools'), gripMenu && 'Shift+F10'].filter(Boolean).join(' · ');
   const grip = <button ref={gripRef} className="cu-avatar" type="button"
-    aria-label={t(pet.enabled?'companion.pet':'settings.computerUseMotion')} aria-expanded={pet.enabled?pet.open:undefined}
-    aria-description={[pet.name,pet.enabled&&t('settings.computerUseMotion'),pet.enabled&&t('companion.actions')].filter(Boolean).join(' · ')}
+    aria-label={t(pet.enabled?'companion.pet':'settings.computerUseMotion')} aria-expanded={gripMenu ? (pet.enabled ? pet.open : showTask) : undefined}
+    aria-description={gripHelp} aria-keyshortcuts={gripMenu ? 'Shift+F10' : undefined}
     onContextMenu={event=>{
-      if(!pet.enabled || data.approval)return;
-      event.preventDefault();event.stopPropagation();pet.setOpen(true);
+      if (!gripMenu) return;
+      event.preventDefault();event.stopPropagation();
+      if (pet.enabled) pet.setOpen(true); else toggleTask();
     }}
     onKeyDown={event=>{
-      if(pet.enabled && !data.approval && (event.key==='ContextMenu'||(event.key==='F10'&&event.shiftKey))){
-        event.preventDefault();pet.setOpen(true);
+      if(gripMenu && !event.repeat && (event.key==='ContextMenu'||(event.key==='F10'&&event.shiftKey))){
+        event.preventDefault();
+        if (pet.enabled) pet.setOpen(true); else toggleTask();
       }
     }}
     onClick={event=>{
@@ -463,8 +521,11 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     style={{'--cu-width':width+'px','--cu-voice':strength} as CSSProperties}
     data-collapsed={collapsed} data-inline={inline || undefined} data-busy={active} data-layout={layout}
     className="cu-panel" onPointerDown={clearEscape}
-    onKeyDownCapture={event=>{if(pet.open && event.key==='Escape'){
-      event.preventDefault();event.stopPropagation();pet.setOpen(false);gripRef.current?.focus({preventScroll:true});
+    onKeyDownCapture={event=>{if((pet.open || (showTask && !active)) && event.key==='Escape' &&
+      !event.nativeEvent.isComposing && event.keyCode !== 229){
+      event.preventDefault();event.stopPropagation();
+      if (pet.open) pet.setOpen(false); else closeTask();
+      gripRef.current?.focus({preventScroll:true});
     }}}>
     {pet.enabled && <div className="cu-perch">
       {listening && meter}
@@ -512,12 +573,10 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
               }}/>
             {compact && working && activity}
           </div>
-          {taskTools && !compact && !data.approval && !dictation &&
-            <button type="button" aria-label={t('settings.fastTaskTools')} data-testid="fast-task-tools" className="cu-button"
-              aria-expanded={showTask} onClick={()=>{
-                if(!showTask && data.annotationAvailable && data.workspaceId)act({kind:'annotation',workspace:data.workspaceId,action:'list',displayIndex:0});
-                setShowTask(!showTask);setConsent(undefined);setAllowFollowup(false);
-              }}><Workflow size={16}/></button>}
+          {showPen && <button type="button" className="cu-button" aria-label={t('settings.fastDrawing')}
+            data-testid="fast-draw" aria-pressed={pinned} disabled={launchingPen} onClick={()=>void draw()}>
+            {launchingPen ? <Loader2 size={16} className="animate-spin"/> : <PencilLine size={16}/>}
+          </button>}
           {data.canRecall && !draft && !active && button(t('settings.fastContinue'),<History size={16}/>,()=>act({kind:'recall'}),!ready,'cu-recall')}
           {(!pet.enabled || !compact) && mic}
           {draft.trim() && !rebindKey && button(t('chat.send'), pending ? <Loader2 size={17} className="animate-spin"/> : <ArrowUp size={18} strokeWidth={2.4}/>,
@@ -530,23 +589,29 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
         {!pet.enabled && minimize}
         {collapsed && !active && button(t('common.close'),<X size={15}/>,()=>act({kind:'close'}))}
       </div>
-      {displayTools && <div className="cu-task" data-testid="fast-task-controls">
+      {displayTools && <div className="cu-task" data-testid="fast-task-controls"
+        ref={taskControls} tabIndex={-1} role="group" aria-label={t('settings.fastTaskTools')}>
+        {showTask && <div className="cu-task-row cu-task-header">
+          <strong>{t('settings.fastTaskTools')}</strong>
+          <button type="button" onClick={toggleTask}>{t('common.close')}</button>
+        </div>}
         {offer && !active && <div className="cu-task-offer">
           <span>{t('settings.fastTaskScope')}</span>
           <button type="button" data-testid={rebindKey?'fast-task-rebind':'fast-task-direct'} disabled={!ready}
             onClick={()=>void send(draft,undefined,'direct')}>{t('settings.fastTaskStart')}</button>
         </div>}
-        {showTask && !rebindKey && data.workflowAvailable && !active && !hasTask && <>
-          <label className="cu-task-row">
+        {showTask && !offer && !rebindKey && data.workflowAvailable && !active && !hasTask && <>
+          {(!lookup || allowFollowup) && <label className="cu-task-row">
             <input type="checkbox" checked={allowFollowup} data-testid="fast-task-opt-in"
               onChange={e=>{setAllowFollowup(e.target.checked);setConsent(undefined);}}/>
             {t('settings.fastTaskFollow')}
-          </label>
-          {allowFollowup && <p>{t('settings.fastTaskScope')}</p>}
-          {consent && <div className="cu-task-row" role="group" aria-label={t('settings.fastTaskScope')}>
+          </label>}
+          {lookup ? <p data-testid="fast-lookup-hint">{t('settings.fastLookupScope')}</p>
+            : allowFollowup && <p>{t('settings.fastTaskScope')}</p>}
+          {consent && <div className="cu-task-row" role="group" aria-label={t(lookup ? 'settings.fastLookupScope' : 'settings.fastTaskScope')}>
             <button type="button" onClick={()=>{setConsent(undefined);setAllowFollowup(false);}}>{t('common.cancel')}</button>
-            <button type="button" data-testid="fast-task-confirm" className="cu-task-accept" disabled={!ready}
-              onClick={()=>void send(draft,undefined,'reviewed')}>{t('settings.fastTaskStart')}</button>
+            <button type="button" data-testid={lookup ? 'fast-lookup-send' : 'fast-task-confirm'} className="cu-task-accept" disabled={!ready}
+              onClick={()=>void send(draft,undefined,lookup ? 'lookup' : 'reviewed')}>{t(lookup ? 'chat.send' : 'settings.fastTaskStart')}</button>
           </div>}
         </>}
         {workflow && (hasTask || showTask || showOutcome) && <div className="cu-task-row" role="status" data-testid="fast-task-status">
@@ -554,7 +619,9 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
             queued:'chat.taskRunQueued',running:'chat.taskRunRunning',ready:'settings.fastTaskReady',
             paused:'settings.fastTaskPaused',blocked:'settings.fastTaskBlocked',done:'chat.taskRunCompleted',
             cancelled:'chat.taskRunCancelled',expired:'settings.fastTaskExpired',
-          } as const)[workflow.state])} {hasTask && t('settings.fastTaskLeft',{count:workflow.remaining})}
+          } as const)[workflow.state])} {workflow.totalSteps!==undefined && workflow.matchedSteps!==undefined
+            ? <span className="font-mono tabular-nums">{workflow.matchedSteps}/{workflow.totalSteps}</span>
+            : hasTask && t('settings.fastTaskLeft',{count:workflow.remaining})}
             {workflow.reason==='connection_interrupted' && <> {t('settings.fastConnectionLost')}</>}
             {hasTask && workflow.expiresAt && <time className="ml-2 font-mono tabular-nums" dateTime={new Date(workflow.expiresAt*1000).toISOString()}>
               {t('settings.fastTaskUntil',{time:new Date(workflow.expiresAt*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})})}

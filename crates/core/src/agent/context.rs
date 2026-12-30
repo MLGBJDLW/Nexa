@@ -109,15 +109,6 @@ pub fn prepare_messages_with_options(
             "Repaired invalid assistant/tool history before prompt compilation"
         );
     }
-    let user_query = user_parts
-        .iter()
-        .filter_map(|part| match part {
-            ContentPart::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-
     // User/system policy is preserved verbatim. Only generated skill scaffolding
     // uses a layout budget; the model's real context validation is the capacity
     // boundary. Loading a skill must never rewrite/truncate the stable prefix.
@@ -125,7 +116,17 @@ pub fn prepare_messages_with_options(
         .endpoint_context_resolution
         .unwrap_or_else(|| resolve_context_window(model, context_window_override));
     let max_context = resolved_context.capacity_tokens.unwrap_or(128_000);
-    let tool_overhead = estimate_tool_tokens_for_model(model, tool_definitions);
+    // The loop performs exact admission after provider projection. If
+    // this pass has neither a skill budget nor trimming to do, no estimate
+    // from it will be consumed. Don't tokenize the same request twice.
+    let trim = resolved_context.capacity_tokens.is_some() && !options.preserve_history_for_handoff;
+    let with_skills =
+        options.include_skill_system_prompt && (!skills.is_empty() || !loaded_skills.is_empty());
+    let tool_overhead = if trim || with_skills {
+        estimate_tool_tokens_for_model(model, tool_definitions)
+    } else {
+        0
+    };
     let effective_context = max_context
         .saturating_sub(tool_overhead)
         .saturating_sub(context_safety_buffer(max_context));
@@ -137,10 +138,14 @@ pub fn prepare_messages_with_options(
         reasoning_content: None,
         prompt_cache_hint: None,
     });
-    let remaining_tokens = effective_context
-        .saturating_sub(max_tokens_response)
-        .saturating_sub(estimate_tokens_for_model(model, system_prompt))
-        .saturating_sub(estimate_message_tokens_for_model(model, &current_user));
+    let remaining_tokens = if with_skills {
+        effective_context
+            .saturating_sub(max_tokens_response)
+            .saturating_sub(estimate_tokens_for_model(model, system_prompt))
+            .saturating_sub(estimate_message_tokens_for_model(model, &current_user))
+    } else {
+        0
+    };
     let generated_prompt_budget =
         generated_prompt_char_budget(effective_context, max_tokens_response);
     let loaded_skills_budget = generated_prompt_budget
@@ -155,7 +160,15 @@ pub fn prepare_messages_with_options(
     let remaining_skill_budget = loaded_skills_budget
         .saturating_sub(loaded_skills_section.chars().count())
         .min(skill_index_budget);
-    let available_skills_section = if options.include_skill_system_prompt {
+    let available_skills_section = if options.include_skill_system_prompt && !skills.is_empty() {
+        let user_query = user_parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         crate::skills::build_skills_section_for_query_with_budget(
             skills,
             &user_query,
@@ -205,12 +218,10 @@ pub fn prepare_messages_with_options(
     });
 
     // Trim to fit context window, accounting for tool definition overhead.
-    let mut trimmed =
-        if resolved_context.capacity_tokens.is_some() && !options.preserve_history_for_handoff {
-            trim_to_context_window(&messages, effective_context, max_tokens_response)
-        } else {
-            messages.clone()
-        };
+    if !trim {
+        return messages;
+    }
+    let mut trimmed = trim_to_context_window(&messages, effective_context, max_tokens_response);
 
     // If messages were evicted, inject an extractive recap into the system prompt
     // so the LLM retains awareness of earlier conversation topics.

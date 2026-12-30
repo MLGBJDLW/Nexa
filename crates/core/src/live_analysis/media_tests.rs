@@ -376,6 +376,12 @@ async fn live_media_full_channel_cannot_delay_local_control_revocation() {
         manager.audio("fixture", &id, vec![0; 960]).unwrap();
     }
     assert!(!abort.is_aborted());
+    // The same detector runs on the capture thread even when the queue is
+    // already full. A quiet harmonic hum must not spend the abort handle.
+    assert!(manager
+        .audio("fixture", &id, speech_gate::motor(24_000, 325, 165.))
+        .is_err());
+    assert!(!abort.is_aborted());
     assert!(manager
         .audio("fixture", &id, speech_gate::voice(24_000, 80))
         .is_err());

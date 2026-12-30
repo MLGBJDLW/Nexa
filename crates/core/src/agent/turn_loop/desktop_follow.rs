@@ -124,13 +124,22 @@ impl Follow {
         progress: &mut DesktopProgress,
         messages: &mut Vec<Message>,
     ) -> bool {
-        if progress.follow_frame() != Some(self.source) || !self.watch.changed_since(self.source) {
+        if progress.follow_frame() != Some(self.source) {
             return false;
         }
         let Some(index) = messages.iter().rposition(|m| m.has_images()) else {
             return false;
         };
         if messages[index].revision() != self.revision {
+            return false;
+        }
+        if let Some(budget) = progress.take_recheck_budget(self.source) {
+            // Keep the candidate for the normal, authorized observe. Do not
+            // promote it here and then ask for another image of the same UI.
+            self.watch.schedule_recheck(self.source, budget);
+            return false;
+        }
+        if !self.watch.changed_since(self.source) {
             return false;
         }
         let Some(previous) = messages[index].historical_screen().cloned() else {
@@ -147,7 +156,7 @@ impl Follow {
         self.source = view.number;
         messages[index] = previous;
         messages.push(next);
-        progress.follow(self.source, view.changed, messages);
+        progress.follow(self.source, view.changed, &meta, messages);
         true
     }
 }

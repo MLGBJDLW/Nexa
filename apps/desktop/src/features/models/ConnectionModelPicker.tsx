@@ -6,7 +6,7 @@ import { useTranslation } from '../../i18n';
 import type { ModelChoices, ModelChoicesLoader, TurnModelSelection } from './modelChoices';
 import { ServiceTierButtons } from './ServiceTierButtons';
 import { ReasoningIntensity } from '../../components/chat/ReasoningIntensity';
-import { reasoningEffortLabel, usesDiscoveredReasoning } from '../../lib/reasoningControls';
+import { reasoningEffortLabel, selectedThinkingBudget, usesDiscoveredReasoning } from '../../lib/reasoningControls';
 import { ProviderIcon } from '../../lib/providerIcons';
 import { hasVisibleContributorDisclosure } from '../../lib/modelCatalog';
 
@@ -61,9 +61,10 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
     onChange({ model: id, reasoningEnabled: capability ? true : null,
       reasoningEffort: usesDiscoveredReasoning(provider) || capability?.disabledMode === 'effort' ? null : capability?.defaultEffort === 'none' ? capability.effortLevels.find(level => level !== 'none') ?? null : capability?.defaultEffort ?? null, thinkingBudget: null });
   };
+  const activeBudget = selectedThinkingBudget(selected?.reasoning, value?.reasoningEffort, value?.thinkingBudget);
   const changeReasoning = (patch: Partial<TurnModelSelection>) => onChange({
     model, reasoningEnabled: selected?.reasoning ? true : null,
-    reasoningEffort: value?.reasoningEffort ?? null, thinkingBudget: value?.thinkingBudget ?? null,
+    reasoningEffort: value?.reasoningEffort ?? null, thinkingBudget: activeBudget,
     ...(value?.serviceTier ? { serviceTier: value.serviceTier } : {}), ...patch,
   });
   const explicitOff = selected?.reasoning?.disabledMode === 'effort';
@@ -126,7 +127,7 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
     {liveAstra && !effort && <p className="text-xs text-text-secondary">{t('settings.reasoningPersistentLiveHint')}</p>}
     {selected?.reasoning?.thinkingBudget && selected.reasoning.thinkingBudget.enabled !== false && <label className="block space-y-1.5 text-xs text-text-secondary">
       <span>{t('settings.thinkingBudget')}</span>
-      <input className={field} type="number" disabled={disabled} min={Math.max(1, selected.reasoning.thinkingBudget.minTokens ?? 1)} max={selected.reasoning.thinkingBudget.maxTokens} value={value?.thinkingBudget ?? ''}
+      <input className={field} type="number" disabled={disabled} min={Math.max(1, selected.reasoning.thinkingBudget.minTokens ?? 1)} max={selected.reasoning.thinkingBudget.maxTokens} value={activeBudget ?? ''}
         onChange={event => changeReasoning({ thinkingBudget:event.target.value ? Number(event.target.value) : null, reasoningEffort:null })} />
     </label>}
   </div>;

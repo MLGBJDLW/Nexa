@@ -1,0 +1,66 @@
+{
+  "before": {
+    "goal": {
+      "steps": 1,
+      "samples": 2,
+      "frames": 2,
+      "reply": "已打开菜单，接下来我会继续。"
+    },
+    "stall": {
+      "steps": 1,
+      "samples": 4,
+      "frames": 3,
+      "reply": "全部完成。"
+    },
+    "explicit": {
+      "steps": 6,
+      "samples": 12,
+      "frames": 7,
+      "reply": "深色主题已应用，结果编号 R82。"
+    },
+    "limit": {
+      "steps": 1,
+      "samples": 2,
+      "frames": 2,
+      "reply": "已打开菜单，接下来我会继续。"
+    },
+    "blocked": {
+      "steps": 1,
+      "samples": 4,
+      "frames": 3,
+      "reply": "需要你先登录才能继续。"
+    }
+  },
+  "after": {
+    "stall": {
+      "steps": 1,
+      "samples": 4,
+      "frames": 3,
+      "reply": "仅核实了 1/6 步。复查后仍无法确认后续进展，已暂停以免重复操作。"
+    },
+    "goal": {
+      "steps": 6,
+      "samples": 12,
+      "frames": 7,
+      "reply": "深色主题已应用，结果编号 R82。"
+    },
+    "explicit": {
+      "steps": 6,
+      "samples": 12,
+      "frames": 7,
+      "reply": "深色主题已应用，结果编号 R82。"
+    },
+    "limit": {
+      "steps": 1,
+      "samples": 2,
+      "frames": 2,
+      "reply": "已达到本轮操作上限，仅核实了 1/6 步。其余步骤尚未确认。"
+    },
+    "blocked": {
+      "steps": 1,
+      "samples": 2,
+      "frames": 2,
+      "reply": "需要你先登录才能继续。"
+    }
+  }
+}

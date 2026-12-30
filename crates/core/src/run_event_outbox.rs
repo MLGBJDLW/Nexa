@@ -1316,6 +1316,7 @@ fn spawn_outbox_actor(
         let mut durable_sequence = initial_sequence;
         let mut last_turn_id = String::new();
         let mut pending = Vec::with_capacity(LIVE_JOURNAL_MAX_BATCH);
+        let mut blank_answer_block = None;
         let mut flush_tick = tokio::time::interval(LIVE_JOURNAL_FLUSH_INTERVAL);
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         flush_tick.tick().await;
@@ -1359,7 +1360,9 @@ fn spawn_outbox_actor(
                             }
                             // Previews following pending deltas share their commit barrier.
                             // Keep FIFO delivery without forcing a partial SQLite transaction.
-                            let deferred = !event.is_durable() || is_deferred_event(&event);
+                            let deferred = !event.is_durable()
+                                || (!first_answer_after_whitespace(&event, &mut blank_answer_block)
+                                    && is_deferred_event(&event));
                             let terminal = event.closes_run();
                             pending.push(event);
                             if !deferred || pending.len() >= LIVE_JOURNAL_MAX_BATCH {
@@ -1764,7 +1767,48 @@ async fn commit_pause_checkpoint_and_deliver(
     Ok(checkpoint)
 }
 
+// Keep the first block commit and its exact UTF-8 offsets. Also treat the
+// first nonblank delta of a whitespace-prefixed answer as an immediate commit.
+// Never concatenate across channels, resets or distinct output blocks.
+fn first_answer_after_whitespace(event: &AgentRunEvent, waiting: &mut Option<String>) -> bool {
+    if event.kind == AgentRunEventKind::StreamReset {
+        *waiting = None;
+        return false;
+    }
+    if event.kind != AgentRunEventKind::OutputDelta || event.payload["channel"] != "answer" {
+        return false;
+    }
+    let (Some(id), Some(delta)) = (
+        event.payload["blockId"].as_str(),
+        event.payload["delta"].as_str(),
+    ) else {
+        return false;
+    };
+    if event.payload["offset"].as_u64() == Some(0) {
+        *waiting = delta.trim().is_empty().then(|| id.to_owned());
+        return false;
+    }
+    if waiting.as_deref() == Some(id) && !delta.trim().is_empty() {
+        *waiting = None;
+        return true;
+    }
+    false
+}
+
 fn is_deferred_event(event: &AgentRunEvent) -> bool {
+    // Internal launch timings have no task projection. Share the next FIFO
+    // commit (or the journal's normal timer/count bound) instead of flushing
+    // one transaction for every timestamp before the first answer.
+    if event.kind == AgentRunEventKind::Status
+        && event.visibility == crate::agent_run::AgentRunEventVisibility::Internal
+        && event.phase == crate::agent_run::AgentRunPhase::Routing
+        && event.status.is_none()
+        && event.payload["kind"] == "turnLaunchMetric"
+        && event.payload["elapsedMs"].is_u64()
+        && event.payload["stage"].is_string()
+    {
+        return true;
+    }
     // Commit the first real text of a block with all prior lifecycle events.
     // The UI can paint it immediately without weakening commit-before-delivery;
     // subsequent deltas still share the journal's bounded batch interval.
@@ -1941,6 +1985,106 @@ mod tests {
             .mark_agent_task_run_started(&run.id, "responding")
             .expect("started task run");
         (conversation.id, turn.id, run.id)
+    }
+
+    #[test]
+    fn leading_whitespace_preserves_first_answer_priority_only_for_the_same_block() {
+        use crate::agent::StreamBlockChannel::{Answer, Thinking};
+        let mut pending = None;
+        let delta = |id, channel, offset, text| {
+            AgentRunEvent::output_delta("run", Some("turn"), 0, id, channel, offset, text)
+        };
+        for event in [
+            delta("a", Answer, 0, "\n"),
+            delta("a", Answer, 1, "\u{3000}"),
+            delta("thought", Thinking, 0, "reasoning"),
+            delta("other", Answer, 3, "other"),
+        ] {
+            assert!(!first_answer_after_whitespace(&event, &mut pending));
+        }
+        let start = delta("a", Answer, 4, "答");
+        assert!(is_deferred_event(&start));
+        assert!(first_answer_after_whitespace(&start, &mut pending));
+        assert!(!first_answer_after_whitespace(
+            &delta("a", Answer, 7, "案"),
+            &mut pending
+        ));
+        first_answer_after_whitespace(&delta("b", Answer, 0, " "), &mut pending);
+        let reset = AgentRunEvent::stream_reset("run", Some("turn"), 0, "retry", true);
+        first_answer_after_whitespace(&reset, &mut pending);
+        assert!(!first_answer_after_whitespace(
+            &delta("b", Answer, 1, "old"),
+            &mut pending
+        ));
+    }
+
+    #[tokio::test]
+    async fn launch_metrics_share_the_first_answer_commit_and_preserve_fifo() {
+        use crate::agent_run::{AgentRunEventVisibility, AgentRunPhase};
+        let db = Database::open_memory().unwrap();
+        let (conversation, turn, run) = create_started_run(&db);
+        let executor = DatabaseExecutor::new(db.clone(), 8).unwrap();
+        let delivery = Arc::new(CaptureDelivery::default());
+        let outboxes = AgentRunEventOutboxes::new(executor, delivery.clone());
+        let outbox = outboxes.open(&conversation, &run).await.unwrap();
+        let mut timing = AgentRunEvent::status_update(
+            &run,
+            Some(&turn),
+            0,
+            AgentRunPhase::Routing,
+            "history_load_ms",
+            None,
+            Some(&serde_json::json!({
+                "kind":"turnLaunchMetric","stage":"history_load_ms","elapsedMs":7
+            })),
+        );
+        timing.visibility = AgentRunEventVisibility::Internal;
+        assert!(is_deferred_event(&timing));
+        let mut ordinary = timing.clone();
+        ordinary.payload = serde_json::json!({"phase":"generating"});
+        assert!(!is_deferred_event(&ordinary));
+        let mut visible = timing.clone();
+        visible.visibility = AgentRunEventVisibility::User;
+        assert!(!is_deferred_event(&visible));
+        let answer = AgentRunEvent::output_delta(
+            &run,
+            Some(&turn),
+            0,
+            "answer",
+            crate::agent::StreamBlockChannel::Answer,
+            0,
+            "好",
+        );
+        assert!(!is_deferred_event(&answer));
+        outbox.submit(timing.clone()).unwrap();
+        outbox.submit(answer).unwrap();
+        outbox.flush().await.unwrap();
+        let stored = db.list_agent_run_events(&run).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].payload["stage"], "history_load_ms");
+        assert_eq!(stored[1].payload["delta"], "好");
+        assert_eq!(delivery.events.lock().unwrap().len(), 2);
+        // A timing with no subsequent output still becomes durable.
+        outbox.submit(timing).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while delivery.events.lock().unwrap().len() < 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(db.list_agent_run_events(&run).unwrap().len(), 3);
+        outbox
+            .submit(AgentRunEvent::terminal_status(
+                &run,
+                Some(&turn),
+                0,
+                "completed",
+                "completed",
+                None,
+            ))
+            .unwrap();
+        outbox.wait_for_terminal_commit().await.unwrap();
     }
 
     #[tokio::test]

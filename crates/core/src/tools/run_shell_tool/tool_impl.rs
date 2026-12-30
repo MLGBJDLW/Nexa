@@ -447,14 +447,20 @@ fn spawn_service_monitor(runtime: &tokio::runtime::Runtime, service_id: String) 
     });
 }
 
+fn build_readiness_client(builder: reqwest::ClientBuilder) -> reqwest::Client {
+    // All readiness URLs pass validate_ready_url. Only a direct loopback
+    // connection can establish that this endpoint responds. A proxy's
+    // own error page must not promote a still-starting service to ready.
+    builder
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()
+        .expect("build run_shell readiness client")
+}
+
 fn readiness_client() -> &'static reqwest::Client {
-    READINESS_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(2))
-            .build()
-            .expect("build run_shell readiness client")
-    })
+    READINESS_CLIENT.get_or_init(|| build_readiness_client(reqwest::Client::builder()))
 }
 
 fn validate_ready_url(raw: &str) -> Result<reqwest::Url, String> {
@@ -1814,6 +1820,25 @@ fn error_result(call_id: &str, msg: impl Into<String>) -> ToolResult {
 #[cfg(test)]
 mod review_regression_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn loopback_readiness_connects_to_the_service_even_with_a_proxy_configured() {
+        use tokio::net::TcpListener;
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = validate_ready_url(&format!("http://{}/", target.local_addr().unwrap())).unwrap();
+        let proxy_url = format!("http://{}/", proxy.local_addr().unwrap());
+        let client = build_readiness_client(
+            reqwest::Client::builder().proxy(reqwest::Proxy::all(proxy_url).unwrap()),
+        );
+        // Neither listener responds. Assert where the request went without
+        // changing process-wide proxy settings shared by other tests.
+        tokio::select! {
+            connection = target.accept() => { connection.unwrap(); },
+            _ = proxy.accept() => panic!("a loopback readiness request went to a proxy"),
+            result = client.get(url).send() => panic!("no local connection: {result:?}"),
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires Python and the platform shell"]

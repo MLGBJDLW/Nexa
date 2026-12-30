@@ -512,7 +512,7 @@ pub async fn start(
             .as_deref()
             .map(str::trim)
             .filter(|model| !model.is_empty())
-            .unwrap_or_else(|| protocol.default_model());
+            .unwrap_or_else(|| protocol.default_model_for_connection(cfg.base_url.as_deref()));
         if protocol.is_translation(model)
             && (!input.microphone || input.images || input.meeting.is_none())
         {

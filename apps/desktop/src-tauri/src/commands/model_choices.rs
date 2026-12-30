@@ -5,6 +5,55 @@ use nexa_core::model_choices::{cloud_model_choices, ModelChoice};
 use nexa_core::provider_catalog::ReasoningCapability;
 use tauri::{AppHandle, Manager};
 
+#[tauri::command]
+pub(crate) async fn worker_route_catalog_cmd(
+    app: AppHandle,
+) -> Result<Vec<crate::subagent_tool::assignments::WorkerProfile>, String> {
+    app.state::<AppState>()
+        .db_executor
+        .read(|db| crate::subagent_tool::assignments::catalog(db))
+        .await
+        .map(|r| r.value)
+        .map_err(|_| "Worker connections could not be loaded".to_owned())
+}
+
+#[tauri::command]
+pub(crate) async fn worker_isolation_check_cmd(
+    app: AppHandle,
+    connection_id: String,
+    binding: String,
+) -> &'static str {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, connection_id, binding);
+        "ok"
+    }
+    #[cfg(windows)]
+    {
+        let result = app
+            .state::<AppState>()
+            .db_executor
+            .read(move |db| {
+                let config = db.get_agent_config(&connection_id)?;
+                let profile =
+                    crate::subagent_tool::assignments::WorkerProfile::inspect(db, &config);
+                if profile.runtime != "acp" || profile.binding.as_ref() != Some(&binding) {
+                    return Ok(None);
+                }
+                db.external_agent_launch(&connection_id).map(Some)
+            })
+            .await;
+        let Some(profile) = result.ok().and_then(|r| r.value) else {
+            return "changed";
+        };
+        match crate::agent_runtime::acp::check_wsl_worker(&profile).await {
+            Ok(true) => "ok",
+            Ok(false) => "program",
+            Err(_) => "sandbox",
+        }
+    }
+}
+
 pub async fn model_choices(
     app: &AppHandle,
     connection_id: String,

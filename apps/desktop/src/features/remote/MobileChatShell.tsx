@@ -118,6 +118,7 @@ export interface MobileChatPresentation {
   fastControl?: {
     enabled: boolean; open: boolean; local: boolean; label: string;
     accessible: boolean; accessibilityEnabled?: boolean; taskNotifications?: boolean;
+    screenLocked?: boolean; remoteControlActive?: boolean;
     screenCapture?: boolean;
     destinations?: {
       selected: string;

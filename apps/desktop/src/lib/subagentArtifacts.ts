@@ -72,6 +72,8 @@ export function subagentRouteIdentity(value: unknown): SubagentRuntimeIdentity |
 export interface SubagentEffectiveModelBudgets {
   provider?: string | null;
   model?: string | null;
+  assignment?: 'research' | 'review' | 'general';
+  runtime?: 'api' | 'acp' | 'subscription';
   reasoningEffort?: string | null;
   maxIterations?: number | null;
   runDeadlineMs?: number | null;
@@ -552,6 +554,10 @@ function parseEffectiveModelBudgets(value: unknown): SubagentEffectiveModelBudge
   return {
     provider: typeof record.provider === 'string' ? record.provider : null,
     model: typeof record.model === 'string' ? record.model : null,
+    ...(record.assignment === 'research' || record.assignment === 'review' || record.assignment === 'general'
+      ? {assignment:record.assignment} : {}),
+    ...(record.runtime === 'api' || record.runtime === 'acp' || record.runtime === 'subscription'
+      ? {runtime:record.runtime} : {}),
     reasoningEffort: typeof record.reasoningEffort === 'string' ? record.reasoningEffort : null,
     maxIterations: asNumber(record.maxIterations),
     runDeadlineMs: asNumber(record.runDeadlineMs),
