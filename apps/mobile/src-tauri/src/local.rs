@@ -175,7 +175,7 @@ pub struct LocalRuntime {
     outboxes: AgentRunEventOutboxes,
     // Admission and foreground-service transitions are serialized. Execution is per conversation.
     active: Mutex<HashMap<String, ActivePhoneTurn>>,
-    pending: Mutex<HashMap<String, PendingPhoneApproval>>,
+    pending: std::sync::Mutex<HashMap<String, PendingPhoneApproval>>,
     control_lane: Arc<Mutex<()>>,
 }
 
@@ -183,6 +183,30 @@ struct PendingPhoneApproval {
     conversation_id: String,
     request: ApprovalRequest,
     sender: oneshot::Sender<ApprovalDecision>,
+}
+
+// Steering can drop a single approval future without cancelling the turn.
+// Revoke its button immediately, even if Android's response is still in flight.
+struct PhoneApprovalWait<'a> {
+    runtime: &'a LocalRuntime,
+    app: &'a AppHandle,
+    id: &'a str,
+}
+
+impl Drop for PhoneApprovalWait<'_> {
+    fn drop(&mut self) {
+        self.runtime
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.id);
+        let app = self.app.clone();
+        let id = self.id.to_owned();
+        let _ = app.emit("mobile:refresh", ());
+        tauri::async_runtime::spawn(async move {
+            let _ = platform::call(&app, "approval", json!({"id":id,"cancel":true})).await;
+        });
+    }
 }
 
 impl LocalRuntime {
@@ -226,7 +250,7 @@ impl LocalRuntime {
             control_lane: Arc::default(),
             scheduler: Mutex::new(()),
             arm_lock: Mutex::new(()),
-            pending: Mutex::new(HashMap::new()),
+            pending: Default::default(),
         }))
     }
 
@@ -238,7 +262,7 @@ impl LocalRuntime {
         let approvals: Vec<_> = self
             .pending
             .lock()
-            .await
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|item| item.conversation_id == conversation_id)
             .map(|item| json!({"runId": turn.run_id, "request": item.request}))
@@ -478,6 +502,12 @@ impl LocalRuntime {
             return Err("This model is no longer available on this provider. Choose a supported model from the model picker.".into());
         }
         let settings = crate::connections::settings(&saved);
+        // Warm only the selected counter while the host prepares the turn.
+        // No conversation text or credentials are needed by the tokenizer.
+        let counter_model = settings.model.clone();
+        tokio::task::spawn_blocking(move || {
+            nexa_core::conversation::memory::estimate_tokens_for_model(&counter_model, "Nexa")
+        });
         let provider_type =
             nexa_core::provider_registry::provider_type_from_key(&settings.provider_type)
                 .ok_or("Unsupported provider type.")?;
@@ -877,15 +907,19 @@ impl LocalRuntime {
         let approve_app = host.app().cloned();
         let confirm_app = host.app().cloned();
         let has_skill_tool = capabilities.tools.contains("manage_skill");
-        let skills = self
-            .skills
-            .catalog(&self.db)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|skill| {
-                skill.enabled && (has_skill_tool || skill.canonical_name == "visual-explanations")
-            })
-            .collect::<Vec<_>>();
+        let skills = if options.fast_mode {
+            Vec::new()
+        } else {
+            self.skills
+                .catalog(&self.db)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|skill| {
+                    skill.enabled
+                        && (has_skill_tool || skill.canonical_name == "visual-explanations")
+                })
+                .collect::<Vec<_>>()
+        };
         let visual_skills = skills
             .iter()
             .filter(|skill| skill.canonical_name == "visual-explanations")
@@ -906,9 +940,6 @@ impl LocalRuntime {
                     ));
                 }
             }
-        }
-        if options.fast_mode {
-            loaded_skills.clear();
         }
         let mut session = ExecutorAgentSession::new(
             AgentSessionConfig {
@@ -1197,14 +1228,22 @@ impl LocalRuntime {
         let (tx, rx) = oneshot::channel();
         let id = request.id.clone();
         let has_choices = !request.choices.is_empty();
-        self.pending.lock().await.insert(
-            id.clone(),
-            PendingPhoneApproval {
-                conversation_id: conversation_id.to_owned(),
-                request,
-                sender: tx,
-            },
-        );
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id.clone(),
+                PendingPhoneApproval {
+                    conversation_id: conversation_id.to_owned(),
+                    request,
+                    sender: tx,
+                },
+            );
+        let wait = PhoneApprovalWait {
+            runtime: self,
+            app,
+            id: &id,
+        };
         let _ = app.emit("mobile:refresh", ());
         let result = tokio::select! {
             biased;
@@ -1214,8 +1253,7 @@ impl LocalRuntime {
                 if !has_choices && result.is_ok_and(|v|v["allow"] == true) { ApprovalDecision::AllowOnce } else { ApprovalDecision::Deny }
             }
         };
-        let _ = platform::call(app, "approval", json!({"id":id,"cancel":true})).await;
-        self.pending.lock().await.remove(&id);
+        drop(wait);
         if result == ApprovalDecision::AllowOnce {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
@@ -1223,7 +1261,7 @@ impl LocalRuntime {
     }
 
     pub async fn respond(&self, id: &str, decision: ApprovalDecision) -> Result<(), String> {
-        let mut pending = self.pending.lock().await;
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let request = pending
             .get(id)
             .ok_or("This approval is no longer pending.")?;
