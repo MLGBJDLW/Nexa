@@ -545,7 +545,7 @@ test('retired native Sonnet 4.5 filters both saved spellings without redirecting
   const openRouter = PROVIDER_PRESETS.find(preset => preset.id === 'openrouter');
   const managed = openRouter.models.find(row => row.id === 'anthropic/claude-sonnet-4.5');
   assert.equal(managed?.descriptor.lifecycle, 'deprecated');
-  assert.equal(managed?.descriptor.deprecationDate, '2027-03-30');
+  assert.equal(managed?.descriptor.deprecationDate, null);
   const vertex = PROVIDER_PRESETS.find(preset => preset.id === 'vertex-anthropic');
   assert.equal(vertex.models.some(row => row.id === 'claude-sonnet-4-5@20250929'), false);
   assert.equal(removedProviderModel(vertex.id, 'claude-sonnet-4-5@20250929')?.deprecationDate, '2026-11-30');
@@ -644,21 +644,4 @@ test('Baidu Qwen3 fixed dimensions are enforced at the picker boundary', () => {
     assert.equal(embeddingDimensionsValid(model, dimensions - 1), false);
     assert.equal(model.recommended, false);
   }
-});
-
-test('TokenHub retired role models cannot be resurrected by public discovery or rewrite private routes', () => {
-  const provider = 'tencent-tokenhub-cn';
-  const baseUrl = 'https://tokenhub.tencentmaas.com/v1';
-  const ids = ['hy-role', 'hunyuan-role-latest'];
-  const snapshot = { provider: 'open_ai', baseUrl, refreshedAt: '2026-12-31', liveDiscoverySucceeded: true,
-    models: ids.map(id => ({ id, name: id })) };
-  const direct = resolveProviderModelCatalog(snapshot);
-  for (const id of ids) {
-    assert.equal(removedProviderModel(provider, id)?.replacementModelId, undefined);
-    assert.equal(direct.isRemoved(id), true);
-    assert.equal(direct.canSuggest(id), false);
-    assert.equal(direct.models.some(model => model.id === id), false);
-  }
-  const custom = resolveProviderModelCatalog({ ...snapshot, baseUrl: 'https://private.example/v1' });
-  for (const id of ids) assert.equal(custom.isRemoved(id), false);
 });

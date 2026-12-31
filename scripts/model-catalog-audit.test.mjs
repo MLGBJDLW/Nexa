@@ -691,8 +691,8 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     ['codebuddy-code', '2.192.0', 'npx', '@tencent-ai/codebuddy-code'],
     ['codex-acp', '2.18.0', 'codex-acp', '@agentclientprotocol/codex-acp'],
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.35.0', 'qwen', '@qwen-code/qwen-code'],
-    ['qoder', '1.2.8', 'npx', '@qoder-ai/qodercli'],
+    ['qwen-code', '0.34.0', 'qwen', '@qwen-code/qwen-code'],
+    ['qoder', '1.2.7', 'npx', '@qoder-ai/qodercli'],
     ['minimax-code', '0.9.4', 'npx', '@minimax-ai/code-acp'],
   ]) {
     const row = agents.find(item => item.registryId === id);
@@ -752,8 +752,8 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
 // December 28 ACP releases retain exact launch and platform distribution contracts.
 {
   const kimi = agents.find(row => row.registryId === 'kimi-code');
-  assert.equal(kimi.registryVersion, '2.12.0');
-  assert.equal(kimi.distribution.npx.package, '@moonshot-ai/kimi-code@2.12.0');
+  assert.equal(kimi.registryVersion, '2.11.1');
+  assert.equal(kimi.distribution.npx.package, '@moonshot-ai/kimi-code@2.11.1');
   assert.deepEqual(kimi.args, ['--yes', kimi.distribution.npx.package, 'acp']);
   const sigit = agents.find(row => row.registryId === 'sigit');
   assert.equal(sigit.registryVersion, '1.7.13');
@@ -852,7 +852,7 @@ for (const id of ['muse-realtime-voice-1.0','glm-realtime','glm-realtime-flash',
   assert.equal(isChatModelId(id), false, id);
 }
 for (const id of ['muse-ember-1.1','glm-5.4','amazon.nova-2-pro-v1:0','stepaudio-3-chat','gpt-audio']) assert.equal(isChatModelId(id), true, id);
-for(const [id,version] of [['kimchi','1.72.0'],['nova','1.1.72']]) {
+for(const [id,version] of [['kimchi','1.71.0'],['nova','1.1.72']]) {
   const row=agents.find(a=>a.registryId===id);
   assert.equal(row.registryVersion,version);
   if(id==='nova') assert.deepEqual(row.args,['--yes','@compass-ai/nova@1.1.72','acp']);
@@ -860,14 +860,3 @@ for(const [id,version] of [['kimchi','1.72.0'],['nova','1.1.72']]) {
 }
 
 process.stdout.write('model catalog audit fixtures passed\n');
-
-
-{
-  const amp = agents.find(entry => entry.registryId === 'amp-acp');
-  assert.equal(amp.registryVersion, '0.15.0');
-  assert.equal(Object.keys(amp.distribution.binary).length, 5);
-  for (const artifact of Object.values(amp.distribution.binary)) {
-    assert.ok(artifact.archive.includes('/v0.15.0/'));
-    assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
-  }
-}

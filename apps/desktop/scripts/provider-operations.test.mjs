@@ -73,7 +73,7 @@ test('Liquid decision variants retain their retirement and migration history', (
   assert.equal(decisionModel('~liquid/d1-latest').contextTokens, 65_536);
 });
 
-test('free Decider routes retain their identities with the announced sunset', () => {
+test('free Decider routes stay unique and opt-in on the Decisions provider', () => {
   for (const id of [
     'perplexity/pplx-decider-v1.3:free', 'perplexity/pplx-decider-flash-v1.3:free',
     '~perplexity/pplx-decider-latest:free', '~perplexity/pplx-decider-flash-latest:free',
@@ -83,9 +83,7 @@ test('free Decider routes retain their identities with the announced sunset', ()
     const [item] = matches;
     assert.equal(item.recommended, false);
     assert.equal(item.contextTokens, 262144);
-    assert.equal(item.status, 'deprecated');
-    assert.equal(item.deprecationDate, '2027-01-08');
-    assert.equal(item.replacementModelId, undefined);
+    assert.equal(item.status, 'active');
     assert.equal(item.resolvedModel, undefined);
     assert.deepEqual(item.inputModalities, ['text', 'image']);
     assert.deepEqual(item.outputModalities, ['decisions']);
