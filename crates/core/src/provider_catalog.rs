@@ -58,16 +58,15 @@ pub(crate) fn is_dedicated_model_id(id: &str) -> bool {
                     );
                 }
             }
-            for preset in crate::video_provider_catalog::load_video_provider_presets()
-                .expect("valid video presets")
-            {
-                ids.extend(
-                    preset
-                        .models
-                        .into_iter()
-                        .map(|model| model.model_id.to_ascii_lowercase()),
-                );
-            }
+            ids.extend(
+                crate::video_provider_catalog::video_model_ids()
+                    .expect("valid video presets")
+                    .into_iter()
+                    .map(|mut id| {
+                        id.make_ascii_lowercase();
+                        id
+                    }),
+            );
             ids.extend(crate::live_analysis::duplex_operation_ids().map(str::to_ascii_lowercase));
             for preset in crate::system_one::presets() {
                 ids.extend(
@@ -339,6 +338,7 @@ struct PresetIndex {
     provider_by_endpoint: HashMap<String, Option<String>>,
     by_id: HashMap<String, usize>,
     defaults: HashMap<String, usize>,
+    removed: Vec<OnceLock<RemovedModels>>,
 }
 
 fn preset_index(presets: &'static [ProviderPreset]) -> &'static PresetIndex {
@@ -397,6 +397,7 @@ fn preset_index(presets: &'static [ProviderPreset]) -> &'static PresetIndex {
             provider_by_endpoint,
             by_id,
             defaults,
+            removed: (0..presets.len()).map(|_| OnceLock::new()).collect(),
         }
     })
 }
@@ -549,27 +550,34 @@ pub fn retired_model_for_endpoint(
         .cloned()
 }
 
-/// Built once per concrete adapter. Discovery checks are O(1) per model and do
-/// not repeatedly parse the shared catalog on the request path.
+type RemovedModels = HashMap<String, &'static ProviderModelPreset>;
+
+/// Every adapter for the same official endpoint borrows its immutable
+/// retirement index. Private endpoints never inherit a public index.
 pub struct ModelRetirementPolicy {
-    removed: HashMap<String, ProviderModelPreset>,
+    removed: Option<&'static RemovedModels>,
     google: bool,
 }
 
 impl ModelRetirementPolicy {
     pub fn for_endpoint(provider: &str, base_url: Option<&str>) -> Self {
-        let mut removed = HashMap::new();
-        if let Some(preset) = find_provider_preset(provider, base_url) {
-            for model in preset
-                .models
-                .iter()
-                .filter(|model| model.status == Some(ModelLifecycleStatus::Removed))
-            {
-                for id in std::iter::once(&model.id).chain(model.aliases.iter()) {
-                    removed.insert(normalize_model_id(id), model.clone());
+        let removed = find_provider_preset(provider, base_url).and_then(|preset| {
+            let index = preset_index(provider_presets().ok()?);
+            let position = *index.by_id.get(&preset.id)?;
+            Some(index.removed[position].get_or_init(|| {
+                let mut removed = HashMap::new();
+                for model in preset
+                    .models
+                    .iter()
+                    .filter(|model| model.status == Some(ModelLifecycleStatus::Removed))
+                {
+                    for id in std::iter::once(&model.id).chain(model.aliases.iter()) {
+                        removed.insert(normalize_model_id(id), model);
+                    }
                 }
-            }
-        }
+                removed
+            }))
+        });
         Self {
             removed,
             google: provider == "google",
@@ -583,7 +591,7 @@ impl ModelRetirementPolicy {
         } else {
             &model
         };
-        self.removed.get(id)
+        self.removed?.get(id).copied()
     }
 }
 
@@ -843,26 +851,42 @@ fn build_descriptor_snapshot(
     let builtin = builtin_catalog().ok();
     let inherited_endpoint_id =
         find_provider_preset(provider, base_url).map(|preset| format!("text:{}", preset.id));
-    let curated = builtin
+    let curated: std::borrow::Cow<'_, [ModelDescriptor]> = builtin
         .as_ref()
         .map(|catalog| {
-            catalog
-                .models
-                .iter()
-                .filter(|model| {
-                    model.endpoint_ids.iter().any(|id| id == &endpoint_id)
-                        || inherited_endpoint_id.as_ref().is_some_and(|inherited| {
-                            model.endpoint_ids.iter().any(|id| id == inherited)
-                        })
-                })
-                .cloned()
-                .map(|mut model| {
-                    if !model.endpoint_ids.iter().any(|id| id == &endpoint_id) {
-                        model.endpoint_ids = vec![endpoint_id.clone()];
-                    }
-                    model
-                })
-                .collect::<Vec<_>>()
+            if inherited_endpoint_id
+                .as_ref()
+                .is_none_or(|id| id == &endpoint_id)
+            {
+                // Built-in projection appends one contiguous group per endpoint.
+                // Borrow it until merge_catalog constructs the account-owned rows.
+                let models = catalog
+                    .models
+                    .chunk_by(|a, b| a.endpoint_ids == b.endpoint_ids)
+                    .find(|rows| rows[0].endpoint_ids.iter().any(|id| id == &endpoint_id))
+                    .unwrap_or_default();
+                return std::borrow::Cow::Borrowed(models);
+            }
+            // Workspace and regional aliases must be rebound on a private copy.
+            std::borrow::Cow::Owned(
+                catalog
+                    .models
+                    .iter()
+                    .filter(|model| {
+                        model.endpoint_ids.iter().any(|id| id == &endpoint_id)
+                            || inherited_endpoint_id.as_ref().is_some_and(|inherited| {
+                                model.endpoint_ids.iter().any(|id| id == inherited)
+                            })
+                    })
+                    .cloned()
+                    .map(|mut model| {
+                        if !model.endpoint_ids.iter().any(|id| id == &endpoint_id) {
+                            model.endpoint_ids = vec![endpoint_id.clone()];
+                        }
+                        model
+                    })
+                    .collect::<Vec<_>>(),
+            )
         })
         .unwrap_or_default();
     let canonical_provider_id = curated
@@ -994,7 +1018,7 @@ fn infer_regions(base_url: Option<&str>) -> Vec<String> {
 fn model_preset_matches_id(candidate: &ProviderModelPreset, normalized_model: &str) -> bool {
     std::iter::once(&candidate.id)
         .chain(candidate.aliases.iter())
-        .any(|id| normalize_model_id(id) == normalized_model)
+        .any(|id| id.trim().eq_ignore_ascii_case(normalized_model))
 }
 
 pub fn model_capabilities_from_catalog(
@@ -1050,12 +1074,7 @@ pub fn model_limits_from_catalog(provider_type: ProviderType, model: &str) -> Op
     }
     let catalog = builtin_catalog().ok()?;
     catalog.models.iter().find_map(|descriptor| {
-        let model_matches = normalize_model_id(&descriptor.id) == normalized_model
-            || descriptor
-                .aliases
-                .iter()
-                .any(|alias| normalize_model_id(alias) == normalized_model);
-        if !model_matches {
+        if !descriptor.matches_id_or_alias(&normalized_model) {
             return None;
         }
         let provider_matches = descriptor.endpoint_ids.iter().any(|endpoint_id| {

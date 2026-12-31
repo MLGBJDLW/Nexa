@@ -5669,7 +5669,7 @@ fn resolve_agent_config_endpoint_id(
         return derived;
     };
 
-    let Ok(catalog) = crate::model_catalog::load_builtin_catalog() else {
+    let Ok(catalog) = crate::model_catalog::builtin_catalog() else {
         return requested.to_string();
     };
     let Some(endpoint) = catalog
@@ -5725,7 +5725,9 @@ fn resolve_agent_config_model(
         Some(provider_endpoint_id.to_string()),
         model_id,
     );
-    match crate::model_catalog::load_builtin_catalog() {
+    // Resolving a connection is a read. A settings list can resolve dozens
+    // of accounts in one pass while holding the database connection.
+    match crate::model_catalog::builtin_catalog() {
         Ok(catalog) => crate::model_catalog::resolve_saved_selection(&saved, &catalog.models),
         Err(_) => crate::model_catalog::SavedModelSelectionResolution {
             provider_id: provider.trim().to_string(),

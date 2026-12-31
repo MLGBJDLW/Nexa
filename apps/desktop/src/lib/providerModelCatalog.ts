@@ -1,5 +1,6 @@
 import type { ProviderModelPreset } from './providerTypes';
 import { credentialFingerprint } from './credentialFingerprint';
+import { CatalogCache } from './catalogCache';
 import {
   attachModelDescriptors,
   inferModelCatalogRegion,
@@ -51,9 +52,16 @@ type PickerRead = {
   value?: ProviderModelCatalogSnapshot;
   pending?: Promise<ProviderModelCatalogSnapshot>;
 };
-const pickerReads = new Map<string, PickerRead>();
+const pickerReads = new CatalogCache<PickerRead>(16);
 const latestProbe = new Map<string, PickerRead>();
-const parsed = new Map<string, { raw: string; snapshot: ProviderModelCatalogSnapshot }>();
+const parsed = new CatalogCache<{ raw: string; snapshot: ProviderModelCatalogSnapshot; until: number }>(8);
+const MEMORY_TTL_MS = 120_000;
+
+function rememberCatalog(key: string, raw: string, snapshot: ProviderModelCatalogSnapshot) {
+  parsed.delete(key);
+  parsed.set(key, { raw, snapshot, until: Date.now() + MEMORY_TTL_MS });
+  parsed.settle();
+}
 
 export function invalidatePickerReads() {
   latestProbe.clear();
@@ -112,8 +120,7 @@ export function loadProviderModelCatalog(
     if (!snapshot || !Array.isArray(snapshot.models) || !catalogMatchesProvider(snapshot, provider, baseUrl, apiKey)) {
       return null;
     }
-    if (parsed.size >= 8) parsed.delete(parsed.keys().next().value!);
-    parsed.set(key, { raw, snapshot });
+    rememberCatalog(key, raw, snapshot);
     return snapshot;
   } catch {
     return null;
@@ -129,21 +136,20 @@ export function saveProviderModelCatalog(
   // A manual test/refresh supersedes any older automatic reads.
   latestProbe.delete(key);
   for (const [probe, read] of pickerReads) if (read.route === key) pickerReads.delete(probe);
-  parsed.delete(key);
-  persistCatalog(snapshot, apiKey, storage);
+  persistCatalog(key, bindProviderModelCatalogCredential(snapshot, apiKey), storage);
 }
 
 function persistCatalog(
+  key: string,
   snapshot: ProviderModelCatalogSnapshot,
-  apiKey: string,
   storage?: Pick<Storage, 'setItem'>,
 ) {
   try {
-    const boundSnapshot = bindProviderModelCatalogCredential(snapshot, apiKey);
-    (storage ?? localStorage).setItem(
-      providerModelCatalogCacheKey(snapshot.provider, snapshot.baseUrl, apiKey),
-      JSON.stringify({ version: 3, snapshot: boundSnapshot } satisfies StoredProviderModelCatalog),
-    );
+    const raw = JSON.stringify({ version: 3, snapshot } satisfies StoredProviderModelCatalog);
+    (storage ?? localStorage).setItem(key, raw);
+    // The picker already has the immutable, credential-bound object. A
+    // subsequent read still compares storage bytes for cross-window updates.
+    rememberCatalog(key, raw, snapshot);
   } catch {
     // A fresh in-memory catalog remains usable even when browser storage is
     // unavailable or full.
@@ -178,18 +184,16 @@ export function readPickerCatalog(
     const bound = bindProviderModelCatalogCredential(snapshot, apiKey);
     if (!catalogMatchesProvider(bound, provider, baseUrl, apiKey)) throw new Error('Model connection changed');
     entry.value = bound;
-    entry.until = Date.now() + (local ? 10_000 : 120_000);
+    entry.until = Date.now() + (local ? 10_000 : MEMORY_TTL_MS);
     // A slow previous model can finish last. Only the latest probe can
     // update the shared persisted inventory for this endpoint.
-    if (latestProbe.get(route) === entry) persistCatalog(bound, apiKey);
+    if (latestProbe.get(route) === entry) persistCatalog(route, bound);
     return bound;
   }).finally(() => {
     if (!entry.value) entry.until = Date.now() + 15_000;
     entry.pending = undefined;
     if (latestProbe.get(route) === entry) latestProbe.delete(route);
-    for (const [probe, read] of pickerReads) {
-      if (!read.pending && (read.until <= Date.now() || pickerReads.size > 16)) pickerReads.delete(probe);
-    }
+    pickerReads.settle();
   });
   entry.pending = request;
   pickerReads.set(key, entry);

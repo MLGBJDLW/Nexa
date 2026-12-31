@@ -281,12 +281,12 @@ impl ModelDescriptor {
     }
 
     pub fn matches_id_or_alias(&self, value: &str) -> bool {
-        let value = normalize_id(value);
-        normalize_id(&self.id) == value
+        let value = value.trim();
+        self.id.trim().eq_ignore_ascii_case(value)
             || self
                 .aliases
                 .iter()
-                .any(|candidate| normalize_id(candidate) == value)
+                .any(|candidate| candidate.trim().eq_ignore_ascii_case(value))
     }
 }
 

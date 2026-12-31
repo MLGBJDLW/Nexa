@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -59,24 +59,17 @@ pub fn merge_catalog(input: CatalogMergeInput<'_>) -> ModelCatalogSnapshot {
             model
         })
         .collect::<Vec<_>>();
-    let tombstone_ids = tombstones
-        .iter()
-        .flat_map(|model| std::iter::once(&model.id).chain(model.aliases.iter()))
-        .map(|id| normalize_id(id))
-        .collect::<HashSet<_>>();
-    let curated_by_live_id = input
-        .curated
-        .iter()
-        .filter(|model| model.lifecycle != ModelLifecycle::Removed)
-        .flat_map(|model| {
-            std::iter::once(model.id.as_str())
-                .chain(model.aliases.iter().map(String::as_str))
-                .map(move |id| (normalize_id(id), model))
-        })
-        .collect::<HashMap<_, _>>();
-
-    let mut emitted = HashSet::new();
-    let mut models = Vec::new();
+    // A discovered spelling may not shadow either a curated model or a
+    // retired alias. Offline projection needs no discovery index at all.
+    let mut known = HashSet::new();
+    if !live_ids.is_empty() {
+        known.reserve(input.curated.len());
+        for model in input.curated {
+            known.insert(normalize_id(&model.id));
+            known.extend(model.aliases.iter().map(|id| normalize_id(id)));
+        }
+    }
+    let mut models = Vec::with_capacity(input.curated.len() - tombstones.len());
     for curated in input
         .curated
         .iter()
@@ -92,17 +85,12 @@ pub fn merge_catalog(input: CatalogMergeInput<'_>) -> ModelCatalogSnapshot {
             model.available_to_credential = Some(available);
         }
         apply_probe(&mut model, input.probes, endpoint_id);
-        emitted.insert(normalize_id(&model.id));
         models.push(model);
     }
 
     for discovered in live.into_iter().flatten() {
         let normalized = normalize_id(&discovered.id);
-        if normalized.is_empty()
-            || tombstone_ids.contains(&normalized)
-            || curated_by_live_id.contains_key(&normalized)
-            || !emitted.insert(normalized)
-        {
+        if normalized.is_empty() || !known.insert(normalized) {
             continue;
         }
         let mut model = ModelDescriptor::new(

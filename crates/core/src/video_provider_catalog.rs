@@ -121,6 +121,35 @@ pub struct VideoPriceTier {
 
 const VIDEO_PROVIDER_PRESETS_JSON: &str =
     include_str!("../../../shared/video-provider-presets.json");
+static CATALOG: std::sync::OnceLock<Vec<VideoProviderPreset>> = std::sync::OnceLock::new();
+
+// Chat excludes all video IDs, including historical ones. Leave operation
+// contracts and price tables unmaterialized until a video feature uses them.
+pub(crate) fn video_model_ids() -> Result<Vec<String>, serde_json::Error> {
+    if let Some(presets) = CATALOG.get() {
+        return Ok(presets
+            .iter()
+            .flat_map(|preset| preset.models.iter().map(|model| model.model_id.clone()))
+            .collect());
+    }
+    read_video_ids(VIDEO_PROVIDER_PRESETS_JSON)
+}
+
+fn read_video_ids(source: &str) -> Result<Vec<String>, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Preset {
+        models: Vec<Model>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        #[serde(rename = "modelId")]
+        id: String,
+    }
+    Ok(serde_json::from_str::<Vec<Preset>>(source)?
+        .into_iter()
+        .flat_map(|preset| preset.models.into_iter().map(|model| model.id))
+        .collect())
+}
 
 pub fn load_video_provider_presets() -> Result<Vec<VideoProviderPreset>, serde_json::Error> {
     Ok(video_provider_presets()?.to_vec())
@@ -128,7 +157,6 @@ pub fn load_video_provider_presets() -> Result<Vec<VideoProviderPreset>, serde_j
 
 pub(crate) fn video_provider_presets() -> Result<&'static [VideoProviderPreset], serde_json::Error>
 {
-    static CATALOG: std::sync::OnceLock<Vec<VideoProviderPreset>> = std::sync::OnceLock::new();
     if let Some(catalog) = CATALOG.get() {
         return Ok(catalog);
     }
@@ -142,14 +170,15 @@ pub fn find_video_provider_preset(
     base_url: &str,
 ) -> Option<VideoProviderPreset> {
     let normalized = normalize_base_url(base_url)?;
-    load_video_provider_presets()
+    video_provider_presets()
         .ok()?
-        .into_iter()
+        .iter()
         .find(|preset| {
             preset.provider_id == provider_id.trim()
                 && preset.api_style == api_style.trim()
                 && normalize_base_url(&preset.base_url).as_deref() == Some(normalized.as_str())
         })
+        .cloned()
 }
 
 fn normalize_base_url(value: &str) -> Option<String> {
@@ -174,6 +203,16 @@ mod tests {
     #[test]
     fn release_status_is_scoped_to_provider_contract() {
         let presets = load_video_provider_presets().expect("video presets should parse");
+        let ids = read_video_ids(VIDEO_PROVIDER_PRESETS_JSON).unwrap();
+        assert_eq!(ids, video_model_ids().unwrap());
+        assert_eq!(
+            ids,
+            presets
+                .iter()
+                .flat_map(|preset| preset.models.iter().map(|model| &model.model_id))
+                .cloned()
+                .collect::<Vec<_>>()
+        );
         let minimax_h3 = presets
             .iter()
             .find(|preset| preset.provider_id == "minimax")

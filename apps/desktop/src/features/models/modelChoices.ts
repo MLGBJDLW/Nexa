@@ -1,3 +1,5 @@
+import { CatalogCache } from '../../lib/catalogCache';
+
 export type ServiceTier = 'fast' | 'ultrafast';
 
 export interface TurnModelSelection {
@@ -41,7 +43,7 @@ export interface ModelChoicesLoader {
 /** Each transport owns its account/endpoint-scoped cache. Never share across paired hosts. */
 export function cachedModelChoices(load: (id: string, probe?: ModelProbe) => Promise<ModelChoices>) {
   type Entry = { id: string; order: number; until: number; value?: ModelChoices; pending?: Promise<ModelChoices> };
-  const entries = new Map<string, Entry>();
+  const entries = new CatalogCache<Entry>(32);
   const listeners = new Set<() => void>();
   let generation = 0;
   let order = 0;
@@ -73,10 +75,7 @@ export function cachedModelChoices(load: (id: string, probe?: ModelProbe) => Pro
       return value;
     }).finally(() => {
       entry.pending = undefined;
-      // Drop only completed reads. A large catalog must not strand an open picker.
-      for (const [candidate, record] of entries) {
-        if (!record.pending && (record.until <= Date.now() || entries.size > 32)) entries.delete(candidate);
-      }
+      entries.settle();
     });
     entries.delete(key);
     entries.set(key, entry);
