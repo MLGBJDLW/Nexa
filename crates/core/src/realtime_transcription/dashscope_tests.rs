@@ -1,7 +1,8 @@
 use super::*;
 use serde_json::json;
 
-async fn server(listener: tokio::net::TcpListener, fail: bool) {
+async fn server(listener: tokio::net::TcpListener, mode: &'static str) {
+    let fail = mode == "failure";
     let (stream, _) = listener.accept().await.unwrap();
     let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
     let run: Value =
@@ -9,6 +10,17 @@ async fn server(listener: tokio::net::TcpListener, fail: bool) {
     assert_eq!(run["header"]["action"], "run-task");
     assert_eq!(run["payload"]["parameters"]["sample_rate"], 16000);
     assert_eq!(run["payload"]["parameters"]["format"], "pcm");
+    if mode == "qwen4" {
+        assert_eq!(run["payload"]["model"], "qwen-audio-4-asr-streaming");
+        assert_eq!(
+            run["payload"]["parameters"]["intermediate_result_enabled"],
+            true
+        );
+    } else {
+        assert!(run["payload"]["parameters"]
+            .get("intermediate_result_enabled")
+            .is_none());
+    }
     let id = run["header"]["task_id"].as_str().unwrap();
     socket
         .send(Message::Text(
@@ -57,14 +69,15 @@ async fn server(listener: tokio::net::TcpListener, fail: bool) {
 
 #[tokio::test]
 async fn dashscope_task_protocol_covers_live_capture_replay_and_failure() {
-    for mode in ["live", "replay", "failure"] {
+    for mode in ["live", "qwen4", "replay", "failure"] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(server(listener, mode == "failure"));
+        let task = tokio::spawn(server(listener, mode));
         let config = crate::app_settings::SpeechToTextConfig {
             provider: "alibaba_model_studio".into(),
             api_style: "dashscope_streaming_asr".into(),
             model: match mode {
+                "qwen4" => crate::dashscope_speech::QWEN_AUDIO_4_ASR,
                 "replay" => "paraformer-realtime-v2",
                 "failure" => "fun-asr-realtime",
                 _ => "qwen-audio-3.1-asr-flash-streaming",

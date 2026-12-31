@@ -177,6 +177,23 @@ pub fn tts_api_base_url(config: &TextToSpeechConfig) -> String {
         })
 }
 
+fn dashscope_tts_region(mut endpoint: reqwest::Url) -> Option<&'static str> {
+    if !matches!(
+        endpoint.path().trim_end_matches('/'),
+        "" | "/api-ws/v1"
+            | "/api-ws/v1/inference"
+            | "/api/v1/services/audio/tts"
+            | "/api/v1/services/audio/tts/SpeechSynthesizer"
+    ) {
+        return None;
+    }
+    if endpoint.scheme() == "wss" {
+        endpoint.set_scheme("https").ok()?;
+    }
+    endpoint.set_path("/compatible-mode/v1");
+    crate::provider_catalog::alibaba_model_catalog_region(endpoint.as_str())
+}
+
 pub fn tts_catalog_preset_for_endpoint(
     config: &TextToSpeechConfig,
 ) -> Option<&'static TtsProviderPreset> {
@@ -204,37 +221,10 @@ pub fn tts_catalog_preset_for_endpoint(
         }) {
             return true;
         }
-        if preset.api_style != "dashscope_speech" {
-            return false;
-        }
-        let host = url.host_str().unwrap_or_default();
-        let official = host == "dashscope.aliyuncs.com"
-            || host == "dashscope-intl.aliyuncs.com"
-            || [
-                ".cn-beijing.maas.aliyuncs.com",
-                ".ap-southeast-1.maas.aliyuncs.com",
-            ]
-            .iter()
-            .any(|suffix| {
-                host.strip_suffix(suffix).is_some_and(|workspace| {
-                    !workspace.is_empty()
-                        && workspace
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-            });
-        official
-            && matches!(url.scheme(), "https" | "wss")
-            && url.port().is_none()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
+        preset.api_style == "dashscope_speech"
             && matches!(
-                url.path().trim_end_matches('/'),
-                "/api-ws/v1/inference"
-                    | "/api/v1/services/audio/tts"
-                    | "/api/v1/services/audio/tts/SpeechSynthesizer"
+                dashscope_tts_region(url.clone()),
+                Some("cn-beijing" | "ap-southeast-1")
             )
     })
 }
@@ -249,6 +239,41 @@ pub fn tts_catalog_model(
         .find(|item| item.id == model.trim())
 }
 
+/// Match the settings picker when an agent overrides only the model. Never
+/// reinterpret a private voice ID or silently replace an explicit choice.
+pub(crate) fn tts_voice_for_request<'a>(
+    config: &'a TextToSpeechConfig,
+    model: &str,
+    voice_override: Option<&'a str>,
+) -> &'a str {
+    if let Some(voice) = voice_override
+        .map(str::trim)
+        .filter(|voice| !voice.is_empty())
+    {
+        return voice;
+    }
+    let current = config.voice.trim();
+    if config.api_style != "dashscope_speech" || model == config.model.trim() {
+        return current;
+    }
+    let Some(preset) = tts_catalog_preset_for_endpoint(config) else {
+        return current;
+    };
+    if !preset
+        .voices
+        .iter()
+        .any(|voice| voice.id == current && !catalog_item_matches_model(voice, model))
+    {
+        return current;
+    }
+    preset
+        .voices
+        .iter()
+        .filter(|voice| catalog_item_matches_model(voice, model))
+        .min_by_key(|voice| !voice.recommended)
+        .map_or(current, |voice| voice.id.as_str())
+}
+
 /// Curated constraints apply to known model IDs only. Private models and voices
 /// stay editable; a known system voice cannot cross a documented model boundary.
 pub fn validate_tts_selection(
@@ -257,12 +282,36 @@ pub fn validate_tts_selection(
     voice: &str,
     text: &str,
 ) -> Result<(), CoreError> {
+    if config.provider == "qwen" && model.trim() == "qwen-audio-4-tts" {
+        // The Next audio-generation route sends text_prompt without a voice.
+        // Qwen Audio 4 requires a voice-bound SpeechSynthesizer task.
+        if let Some(region) = reqwest::Url::parse(&tts_api_base_url(config))
+            .ok()
+            .and_then(dashscope_tts_region)
+        {
+            if !matches!(region, "cn-beijing" | "ap-southeast-1") {
+                return Err(CoreError::InvalidInput(
+                    "Qwen Audio 4 TTS requires a Beijing or Singapore speech endpoint.".into(),
+                ));
+            }
+            if config.api_style == "dashscope_audio_generation" || voice.trim().is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "Choose Alibaba CosyVoice / Qwen TTS and a voice for Qwen Audio 4 TTS.".into(),
+                ));
+            }
+        }
+    }
     let Some(preset) = tts_catalog_preset_for_endpoint(config) else {
         return Ok(());
     };
     let Some(selected_model) = preset.models.iter().find(|item| item.id == model.trim()) else {
         return Ok(());
     };
+    if selected_model.status.as_deref() == Some("removed") {
+        return Err(CoreError::InvalidInput(format!(
+            "Speech model '{model}' has been retired by this provider. Choose another model in Settings."
+        )));
+    }
     if selected_model.voice_removed(voice) {
         return Err(CoreError::InvalidInput(
             "This voice is no longer available for the selected speech model. Choose another voice in Settings.".into(),
@@ -735,38 +784,46 @@ async fn discover_minimax_voices(
     Ok(voices)
 }
 
+fn dashscope_voice_endpoint(base: &str) -> Result<reqwest::Url, CoreError> {
+    let mut url = reqwest::Url::parse(base).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+    // List cloned voices on the same workspace, even for a saved HTTP
+    // SpeechSynthesizer URL. Leave custom gateway prefixes intact.
+    let path = url.path().trim_end_matches('/');
+    let listing = if let Some(prefix) = path
+        .strip_suffix("/api-ws/v1/inference")
+        .or_else(|| path.strip_suffix("/api-ws/v1"))
+    {
+        format!("{prefix}/api/v1/services/audio/tts/customization")
+    } else if path.is_empty() && dashscope_tts_region(url.clone()).is_some() {
+        "/api/v1/services/audio/tts/customization".to_string()
+    } else if let Some(prefix) = path.strip_suffix("/tts/SpeechSynthesizer") {
+        format!("{prefix}/tts/customization")
+    } else if path.ends_with("/tts") {
+        format!("{path}/customization")
+    } else {
+        return Ok(url);
+    };
+    if matches!(url.scheme(), "wss" | "ws") {
+        let scheme = if url.scheme() == "wss" {
+            "https"
+        } else {
+            "http"
+        };
+        url.set_scheme(scheme)
+            .map_err(|_| CoreError::InvalidInput("Invalid DashScope URL scheme".into()))?;
+    }
+    url.set_path(&listing);
+    Ok(url)
+}
+
 async fn discover_dashscope_voices(
     client: &reqwest::Client,
     config: &TextToSpeechConfig,
 ) -> Result<Vec<TtsVoiceCatalogEntry>, CoreError> {
-    let base = configured_base_url(
+    let endpoint = dashscope_voice_endpoint(&configured_base_url(
         config,
         "https://dashscope.aliyuncs.com/api/v1/services/audio/tts",
-    );
-    let base = if base.contains("/api-ws/") {
-        let mut url =
-            reqwest::Url::parse(&base).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
-        let scheme = match url.scheme() {
-            "wss" => "https",
-            "ws" => "http",
-            value => value,
-        }
-        .to_string();
-        url.set_scheme(&scheme)
-            .map_err(|_| CoreError::InvalidInput("Invalid DashScope URL scheme".into()))?;
-        url.set_path(
-            &url.path()
-                .replace("/api-ws/v1/inference", "/api/v1/services/audio/tts"),
-        );
-        url.to_string()
-    } else {
-        base
-    };
-    let endpoint = if base.trim_end_matches('/').ends_with("/tts") {
-        format!("{}/customization", base.trim_end_matches('/'))
-    } else {
-        base
-    };
+    ))?;
     let qwen = config.model.to_ascii_lowercase().starts_with("qwen3-tts");
     let (model, action) = if qwen {
         ("qwen-voice-design", "list")
@@ -1092,6 +1149,76 @@ mod tests {
         catalog["data"][1]["output_modalities"] = json!([]);
         assert!(openrouter_catalog_voices(&catalog, &config).is_err());
         assert!(openrouter_catalog_voices(&json!({"data":[]}), &config).is_err());
+    }
+
+    #[test]
+    fn qwen_audio4_binds_system_voices_to_the_synthesis_model_and_workspace() {
+        let mut config = TextToSpeechConfig {
+            provider: "qwen".into(),
+            api_style: "dashscope_speech".into(),
+            model: "qwen-audio-4-tts".into(),
+            voice: "longanhuan_v4".into(),
+            output_format: "mp3".into(),
+            ..Default::default()
+        };
+        let catalog = build_tts_voice_catalog(&config, None, "2026-12-31");
+        assert_eq!(catalog.voices.len(), 33);
+        assert!(catalog.voices.iter().any(|v| v.id == "Ethan_v4"));
+        for (region, path) in [
+            ("cn-beijing", "api-ws/v1/inference"),
+            (
+                "ap-southeast-1",
+                "api/v1/services/audio/tts/SpeechSynthesizer",
+            ),
+        ] {
+            let host = format!("workspace.{region}.maas.aliyuncs.com");
+            let url = format!("wss://{host}/{path}");
+            config.base_url = Some(url.clone());
+            assert_eq!(
+                dashscope_voice_endpoint(&url).unwrap().as_str(),
+                format!("https://{host}/api/v1/services/audio/tts/customization")
+            );
+            validate_tts_selection(&config, &config.model, &config.voice, "你好").unwrap();
+            validate_tts_selection(&config, &config.model, "private-voice", "hello").unwrap();
+            assert!(validate_tts_selection(&config, &config.model, "Emily_v3.1", "hello").is_err());
+            assert!(validate_tts_selection(
+                &config,
+                "qwen-audio-3.1-tts-plus",
+                &config.voice,
+                "hello"
+            )
+            .is_err());
+        }
+        let previous = TextToSpeechConfig {
+            model: "qwen-audio-3.1-tts-flash".into(),
+            voice: "longanhuan_v3.1".into(),
+            ..config.clone()
+        };
+        assert_eq!(
+            tts_voice_for_request(&previous, &config.model, None),
+            config.voice
+        );
+        assert_eq!(
+            tts_voice_for_request(&previous, &config.model, Some("Claire_v4")),
+            "Claire_v4"
+        );
+        assert_eq!(
+            tts_voice_for_request(&previous, &config.model, Some("Emily_v3.1")),
+            "Emily_v3.1"
+        );
+        assert!(validate_tts_selection(
+            &config,
+            &config.model,
+            &config.voice,
+            &"a".repeat(200_001)
+        )
+        .is_err());
+        config.base_url =
+            Some("https://workspace.eu-central-1.maas.aliyuncs.com/api-ws/v1/inference".into());
+        assert!(validate_tts_selection(&config, &config.model, &config.voice, "hello").is_err());
+        config.base_url = Some("https://workspace.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer".into());
+        config.api_style = "dashscope_audio_generation".into();
+        assert!(validate_tts_selection(&config, &config.model, "", "hello").is_err());
     }
 
     #[test]

@@ -3,6 +3,7 @@ use super::*;
 #[tokio::test]
 async fn dashscope_tts_waits_for_ack_collects_binary_and_requires_finish() {
     for (model, voice, outcome) in [
+        ("qwen-audio-4-tts", "longanhuan_v4", "task-finished"),
         (
             "qwen-audio-3.0-tts-flash",
             "longanhuan_v3.6",
@@ -23,13 +24,31 @@ async fn dashscope_tts_waits_for_ack_collects_binary_and_requires_finish() {
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let input = if model == "qwen-audio-4-tts" {
+            format!("{}🌍后续文本", "语".repeat(19_999))
+        } else {
+            "你好、こんにちは 🌍".repeat(100)
+        };
+        let expected = input.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut socket = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                    assert_eq!(request.headers()["authorization"], "Bearer test");
+                    assert_eq!(request.uri().path(), "/api-ws/v1/inference");
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
             let run: Value =
                 serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
                     .unwrap();
             assert_eq!(run["header"]["action"], "run-task");
+            assert_eq!(run["header"]["streaming"], "duplex");
+            assert_eq!(run["payload"]["function"], "SpeechSynthesizer");
+            assert_eq!(run["payload"]["task"], "tts");
             assert_eq!(run["payload"]["model"], model);
             assert_eq!(run["payload"]["parameters"]["voice"], voice);
             assert_eq!(run["payload"]["parameters"]["sample_rate"], 24000);
@@ -45,6 +64,7 @@ async fn dashscope_tts_waits_for_ack_collects_binary_and_requires_finish() {
                 .await
                 .unwrap();
             let mut text = String::new();
+            let mut sizes = Vec::new();
             loop {
                 let event: Value =
                     serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
@@ -54,9 +74,14 @@ async fn dashscope_tts_waits_for_ack_collects_binary_and_requires_finish() {
                     break;
                 }
                 assert_eq!(event["header"]["action"], "continue-task");
-                text.push_str(event["payload"]["input"]["text"].as_str().unwrap());
+                let chunk = event["payload"]["input"]["text"].as_str().unwrap();
+                sizes.push(chunk.chars().count());
+                text.push_str(chunk);
             }
-            assert_eq!(text, "你好、こんにちは 🌍".repeat(100));
+            assert_eq!(text, expected);
+            if model == "qwen-audio-4-tts" {
+                assert_eq!(sizes, [20_000, 4]);
+            }
             socket
                 .send(Message::Binary(b"ID3".to_vec().into()))
                 .await
@@ -68,21 +93,19 @@ async fn dashscope_tts_waits_for_ack_collects_binary_and_requires_finish() {
             }
         });
         let config = TextToSpeechConfig {
+            provider: "qwen".into(),
             api_style: "dashscope_speech".into(),
             api_key: "test".into(),
+            model: model.into(),
+            voice: voice.into(),
+            speed: 1.25,
             base_url: Some(format!("http://{address}/api/v1/services/audio/tts")),
             output_format: "mp3".into(),
             ..Default::default()
         };
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            synthesize_dashscope_stream(
-                &config,
-                &"你好、こんにちは 🌍".repeat(100),
-                model,
-                voice,
-                1.25,
-            ),
+            synthesize_speech_audio(&config, &input, None, None, None),
         )
         .await
         .unwrap();

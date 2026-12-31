@@ -61,6 +61,9 @@ export function inspectDuplexCatalog(catalog, chatPresets) {
     for (const model of models) {
       const profile = profiles[model.profile];
       if (!validText(model.id) || !Object.hasOwn(profiles, model.profile)) fail('invalid model or unresolved profile');
+      if (profile?.sessionModel !== undefined && (!validText(profile.sessionModel) || !validText(route.serviceModel))) {
+        fail('invalid service/session model mapping ' + model.id);
+      }
       if (router && (!/^[a-z0-9-]+\/[a-z0-9.-]+$/.test(model.id) ||
           !['realtime', 'gptLive'].includes(profile?.wire) ||
           (profile?.fastControl && (!profile.frames || !profile.functionTools || !profile.transcriber)))) {
@@ -85,6 +88,10 @@ export function inspectDuplexCatalog(catalog, chatPresets) {
         const region = profile?.voiceSetsByHost;
         return {
           ...model, wire: profile?.wire, voices: voices[profile?.voiceSet]?.length,
+          ...(route.serviceModel && {
+            serviceModel: profile?.sessionModel ? model.id : route.serviceModel,
+            sessionModel: profile?.sessionModel ?? model.id,
+          }),
           ...(region && { voicesByHost: Object.fromEntries(Object.entries(region).map(([host, set]) => [host, voices[set]?.length])) }),
           frameInput: profile?.frames, tools: profile?.functionTools, delegation: profile?.delegation,
         };

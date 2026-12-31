@@ -839,7 +839,7 @@ test.beforeEach(async ({ page }) => {
           const omni = _args.protocol === 'qwenRealtime';
           const models = omni
             ? ["qwen3.8-omni-flash-realtime", "qwen3.5-omni-flash-realtime"]
-            : ["qwen-audio-4.0-realtime-preview", "qwen-audio-3.1-realtime-flash"];
+            : ["qwen-audio-4.0-realtime-preview", "qwen-audio-4-live"];
           const account = { id:"voice-workspace", name:"Workspace voice", model:models[0], duplexOnly:true, voiceConversation:true,
             nativeProtocols:[_args.protocol], duplexModels:{[_args.protocol]:models}, audioOnlyModels:omni ? [] : models, toolModels:models };
           sessionStorage.setItem("nexa-e2e-voice-endpoint", JSON.stringify({protocol:_args.protocol,baseUrl:_args.baseUrl}));
@@ -2770,12 +2770,12 @@ test("Qwen Audio Live saves its regional workspace and foreground model", async 
     protocol:"qwenAudioLive", baseUrl:"https://ws-voice.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
   });
   await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen-audio-4.0-realtime-preview");
-  await selectControl(panel.getByLabel("Live model"), "qwen-audio-3.1-realtime-flash");
+  await selectControl(panel.getByLabel("Live model"), "qwen-audio-4-live");
   await expect(panel.getByText("Audio only", {exact:true})).toBeVisible();
   await panel.getByRole("button", {name:"Save", exact:true}).click();
   await page.reload();
   await expect(panel.getByLabel("Voice provider")).toHaveAttribute("data-value", "qwenAudioLive");
-  await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen-audio-3.1-realtime-flash");
+  await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen-audio-4-live");
 });
 
 test("media settings expose truthful policies and keep microphone controls with voice input", async ({ page }) => {
@@ -3751,6 +3751,11 @@ test("Qwen Audio and dynamically discovered OpenRouter image models are usable i
   await stt.locator('button').first().click();
   await selectControl(stt.getByTestId('stt-provider-select'), 'alibaba-qwen-audio-streaming');
   await expectNexaValue(stt.locator('[data-nexa-select-trigger]:not(#image-generation-source)').nth(1), 'qwen-audio-3.1-asr-flash-streaming');
+  const workspace = stt.getByPlaceholder('https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference');
+  await workspace.fill('https://workspace.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference');
+  const asr = stt.getByRole('button', { name: 'Model catalog picker' });
+  await selectControl(asr, 'qwen-audio-4-asr-streaming');
+  await expectNexaValue(asr, 'qwen-audio-4-asr-streaming');
   await selectControl(stt.getByTestId('stt-provider-select'), 'alibaba-qwen-audio');
   await expect(stt.getByText('After recording', { exact: true })).toBeVisible();
   const image = page.getByTestId('image-generation-settings-panel');

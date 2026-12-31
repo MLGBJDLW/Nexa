@@ -81,6 +81,24 @@ test('Omni supports workspace IDs and matching official URLs without widening th
   }
 });
 
+test('Audio Live keeps the legacy preview and only advertises foreground tools for 4-Live', async () => {
+  const protocol = 'qwenAudioLive';
+  const old = 'qwen-audio-4.0-realtime-preview', current = 'qwen-audio-4-live', flash = 'qwen-audio-3.1-realtime-flash';
+  const models = [old, flash, current];
+  const account = { ...openai, nativeProtocols:[protocol], duplexModels:{[protocol]:models},
+    toolModels:models, sessionDelegationModels:models, sessionDelegationHandler:'client' };
+  assert.deepEqual(duplexModels(account,protocol), [old, current]);
+  assert.equal(defaultDuplexSelection([account]).model, old);
+  assert.equal(sessionDelegationHandler(account,protocol,old), 'client');
+  assert.equal(sessionDelegationHandler(account,protocol,current), undefined);
+  assert.equal(supportsLiveTools(account,protocol,current), true);
+  assert.equal(supportsLiveTools(account,protocol,flash), false);
+  assert.equal(supportsLiveFrames(account,protocol,current), false);
+  assert.ok(liveModelInfo('qwenRealtime',flash));
+  const stale = {connectionId:account.id,protocol,model:flash};
+  assert.equal(await resolveDuplexPreference({duplexPreference:async()=>stale},[account],undefined,account.id),null);
+});
+
 test('workspace upgrades preserve explicit preferences and respect a paired host’s catalog', async () => {
   const protocol = 'qwenRealtime';
   const { model: old, workspaceDefaultModel: latest } = duplexProviders[protocol];

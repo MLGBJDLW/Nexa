@@ -35,6 +35,8 @@ pub(super) struct Model {
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct Profile {
     pub wire: String,
+    /// If present the picker ID is the service, with a distinct session model.
+    pub session_model: Option<String>,
     voice_set: String,
     voice_sets_by_host: BTreeMap<String, String>,
     pub frames: bool,

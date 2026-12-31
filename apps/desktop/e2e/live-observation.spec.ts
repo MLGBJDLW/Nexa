@@ -710,19 +710,19 @@ test('OpenRouter reuses a saved API account and preserves the chosen duplex mode
 
 test('Qwen Audio Live starts a standalone voice session with audio and no chat tools', async ({page}) => {
   await page.addInitScript(() => {
-    const models = ['qwen-audio-4.0-realtime-preview','qwen-audio-3.1-realtime-flash'];
+    const models = ['qwen-audio-4.0-realtime-preview','qwen-audio-4-live'];
     sessionStorage.setItem('test.workspaceVoice', JSON.stringify({id:'audio-workspace',name:'Workspace voice',model:models[0],
       isDefault:true,duplexOnly:true,voiceConversation:true,vision:'unsupported',nativeProtocols:['qwenAudioLive'],
       duplexModels:{qwenAudioLive:models},audioOnlyModels:models,toolModels:models}));
   });
   await page.goto('/live');
   await expect(page.getByLabel('Live model')).toHaveAttribute('data-value','qwen-audio-4.0-realtime-preview');
-  await selectControl(page.getByLabel('Live model'), 'qwen-audio-3.1-realtime-flash');
+  await selectControl(page.getByLabel('Live model'), 'qwen-audio-4-live');
   await expect(page.getByLabel('Visual input')).toBeDisabled();
   await page.getByRole('button', {name:'Start Live',exact:true}).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
   const request = await page.evaluate(() => (window as any).__liveRequest);
-  expect(request).toMatchObject({protocol:'qwenAudioLive',nativeModel:'qwen-audio-3.1-realtime-flash',microphone:true,images:false,voiceConversation:true,chatTools:false});
+  expect(request).toMatchObject({protocol:'qwenAudioLive',nativeModel:'qwen-audio-4-live',microphone:true,images:false,voiceConversation:true,chatTools:false});
   expect(request).not.toHaveProperty('conversationId');
 });
 

@@ -1458,14 +1458,14 @@ test("paired chat plays native voice, delegates work and interrupts without endi
 test('Qwen Audio Live can delegate an utterance to the phone while native tools are available', async ({ page, context }) => {
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
-  app.selectSessionDelegationModel('qwen-audio-3.1-realtime-flash', 'client', 'qwenAudioLive');
+  app.selectSessionDelegationModel('qwen-audio-4.0-realtime-preview', 'client', 'qwenAudioLive');
   app.enableDuplex();
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   const control = page.getByTestId('chat-duplex-control');
   await control.getByRole('button', {name:'Start voice chat',exact:true}).click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
   expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request).toMatchObject({
-    protocol:'qwenAudioLive', nativeModel:'qwen-audio-3.1-realtime-flash', chatTools:true, conversationId:'chat-1',
+    protocol:'qwenAudioLive', nativeModel:'qwen-audio-4.0-realtime-preview', chatTools:true, conversationId:'chat-1',
   });
   const pending = [{id:'qwen-task',prompt:'Compare the approved notes'}];
   app.liveEvent({type:'delegations',pending});

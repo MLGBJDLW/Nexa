@@ -312,6 +312,18 @@ mod tests {
             edit.api_key = "test".into();
             for model in preset.models() {
                 edit.model = Some(model.id.clone());
+                if model.id == nexa_core::dashscope_speech::QWEN_AUDIO_4_ASR {
+                    assert!(edit.config().is_err());
+                    for region in ["cn-beijing", "ap-southeast-1", "eu-central-1"] {
+                        edit.base_url =
+                            format!("https://work.{region}.maas.aliyuncs.com/api-ws/v1/inference");
+                        assert_eq!(edit.config().is_ok(), region != "eu-central-1");
+                    }
+                    edit.base_url = "https://work.cn-beijing.maas.aliyuncs.com.evil.example/api-ws/v1/inference".into();
+                    assert!(edit.config().is_err());
+                    edit.base_url.clone_from(&preset.base_url);
+                    continue;
+                }
                 assert_eq!(edit.config().is_ok(), preset.id != "openai-live");
             }
             edit.base_url = "https://example.org/v1".into();

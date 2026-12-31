@@ -532,7 +532,15 @@ pub(super) async fn handshake(
             }
             for event in decoder.parse(config.protocol, &value) {
                 match event {
-                    NativeEvent::Ready if setup.is_none() => return Ok(()),
+                    NativeEvent::Ready if setup.is_none() => {
+                        if config.qwen_frontend_only() {
+                            super::qwen_audio_live::confirm_session(&config.model, &value)?;
+                        }
+                        return Ok(());
+                    }
+                    NativeEvent::Closed(_) if config.protocol == NativeLiveProtocol::QwenAudioLive => {
+                        return Err(LinkError::from("Qwen Audio Live closed before confirming setup"));
+                    }
                     NativeEvent::Error(error) => {
                         return Err(LinkError::from(config.safe_error(&error)))
                     }
@@ -582,6 +590,15 @@ impl NativeLiveConfig {
                 self.non_blocking_tools(),
                 definitions,
             );
+            if self.qwen_frontend_only() {
+                if let Some(tools) = value[key]["tools"].as_array_mut() {
+                    tools.retain(|tool| {
+                        tool["name"]
+                            .as_str()
+                            .is_some_and(super::qwen_audio_live::foreground_tool)
+                    });
+                }
+            }
         }
         value
     }
@@ -617,6 +634,11 @@ impl NativeLiveConfig {
                 loop {
                     let value = receive(&mut socket, self).await?;
                     if value["type"] == "session.closed" {
+                        if value["reason"] != "close_requested" {
+                            return Err(
+                                "Qwen Audio Live closed the session unexpectedly".to_owned()
+                            );
+                        }
                         return Ok::<_, String>(());
                     }
                     if value["type"] == "error" {
@@ -656,6 +678,7 @@ pub(super) async fn run_socket(
         return super::gpt_live::run(session, config, &options, socket, input).await;
     }
     let voice = options.voice_conversation;
+    let qwen_frontend = config.qwen_frontend_only();
     let host = options.tool_bridge.as_ref().filter(|_| options.chat_tools);
     let fast = host.is_some_and(|bridge| bridge.fast_control());
     let mut floor = super::fast_control::Floor::default();
@@ -728,7 +751,7 @@ pub(super) async fn run_socket(
     } else if voice {
         let tools = if host.is_some() {
             super::delegation::DIRECT_TOOL_INSTRUCTIONS
-        } else if options.chat_tools {
+        } else if options.chat_tools && !qwen_frontend {
             super::delegation::INSTRUCTIONS
         } else {
             ""
@@ -949,6 +972,12 @@ pub(super) async fn run_socket(
                 let message = message.ok_or("Live connection ended; reconnect to continue")?.map_err(|_| "Live provider connection was interrupted")?;
                 if let Message::Ping(bytes) = message { sink.send(Message::Pong(bytes)).await.map_err(|_| "Live connection closed")?; continue; }
                 if let Some(value) = decode(&message, config)? {
+                    if qwen_live {
+                        super::qwen_audio_live::record_usage(session, &value);
+                        if qwen_frontend && value["type"] == "session.updated" {
+                            super::qwen_audio_live::confirm_session(&config.model, &value)?;
+                        }
+                    }
                     if config.protocol == NativeLiveProtocol::QwenRealtime && !voice
                         && value["type"] == "input_audio_buffer.committed"
                         && !manual_commits.accept(awaiting_commit, value["item_id"].as_str())
@@ -1030,6 +1059,9 @@ pub(super) async fn run_socket(
                                 captions.finish(session);
                                 if let Some(reason) = reason {
                                     session.entry("provider:closed", "notice", reason, false, true);
+                                    if qwen_live && matches!(value["reason"].as_str(), Some("error" | "connection_lost")) {
+                                        return Err(reason.into());
+                                    }
                                 }
                                 return Ok(());
                             }
@@ -1061,6 +1093,7 @@ pub(super) async fn run_socket(
                                 continue;
                             }
                             _ if closing => continue,
+                            NativeEvent::ClientTask { .. } if qwen_frontend => continue,
                             NativeEvent::ClientTask {id,offset_ms} => {
                                 // Provider summaries are context, not authority. Use the same user
                                 // speech and scoped bridge as a foreground delegation function.
@@ -1087,6 +1120,10 @@ pub(super) async fn run_socket(
                         };
                         match event {
                             NativeEvent::ToolCall { id, name, mut args } => {
+                                // Only completed foreground functions from this session are eligible.
+                                // A provider packet must not restore a filtered background action.
+                                if qwen_frontend && (value["event"]["type"] != "response.output_item.done"
+                                    || !super::qwen_audio_live::foreground_tool(&name)) { continue; }
                                 let mut invalid_args=None;
                                 let args = if fast && args.to_string().len() > 32 * 1024 {
                                     Value::Null
@@ -1109,7 +1146,7 @@ pub(super) async fn run_socket(
                                 if !options.chat_tools || id.is_empty() || id.len() > 160 || name.len() > 128 || seen_calls.contains(&id) { continue; }
                                 // Archived user turns and tool results carry no authority to
                                 // issue a new action before this call hears its caller.
-                                let restored = !options.history.is_empty() || resume_count > 0 || interaction.is_some();
+                                let restored = qwen_frontend || !options.history.is_empty() || resume_count > 0 || interaction.is_some();
                                 let speech = turns.request_id.as_deref().and_then(|id| session.user_request(id));
                                 let control = name == crate::tools::unified_control::TOOL_NAME;
                                 let mut repair = false;

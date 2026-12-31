@@ -1,6 +1,7 @@
 import ttsProviderPresets from "../../../../shared/tts-provider-presets.json";
 import type { TextToSpeechConfig } from '../types/conversation';
 import {
+  alibabaWorkspaceRegion,
   projectModelDescriptor,
   canonicalModelProviderId,
   inferModelCatalogRegion,
@@ -133,12 +134,12 @@ export function ttsPresetEndpointMatches(preset: TtsProviderPreset, baseUrl: str
     if (url.username || url.password || url.href.includes('?') || url.href.includes('#')) return false;
     if (preset.baseUrl && normalizeModelEndpointUrl(url.href) === normalizeModelEndpointUrl(preset.baseUrl)) return true;
     if (preset.apiStyle !== 'dashscope_speech') return false;
-    const host = url.hostname;
-    const official = ['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com'].includes(host)
-      || ['.cn-beijing.maas.aliyuncs.com', '.ap-southeast-1.maas.aliyuncs.com'].some(suffix => host.endsWith(suffix)
-        && /^[a-z0-9-]+$/i.test(host.slice(0, -suffix.length)));
-    return official && ['https:', 'wss:'].includes(url.protocol) && !url.port
-      && ['/api-ws/v1/inference', '/api/v1/services/audio/tts', '/api/v1/services/audio/tts/SpeechSynthesizer'].includes(url.pathname.replace(/\/+$/, ''));
+    if (url.protocol === 'wss:') url.protocol = 'https:';
+    if (url.protocol !== 'https:' || url.port) return false;
+    const region = alibabaWorkspaceRegion(new URL('/compatible-mode/v1', url).href);
+    const official = ['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com'].includes(url.hostname)
+      || region === 'cn-beijing' || region === 'ap-southeast-1';
+    return official && ['', '/api-ws/v1', '/api-ws/v1/inference', '/api/v1/services/audio/tts', '/api/v1/services/audio/tts/SpeechSynthesizer'].includes(url.pathname.replace(/\/+$/, ''));
   } catch { return false; }
 }
 

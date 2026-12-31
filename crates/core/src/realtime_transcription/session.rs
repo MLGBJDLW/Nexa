@@ -430,6 +430,7 @@ fn append_transcript(prefix: &mut String, suffix: &str) {
 // checkpoint and sentence order, retaining the last publication across replay.
 struct LiveSentences<'a> {
     callback: &'a LiveTranscriptCallback,
+    qwen4_epoch: Option<u32>,
     published: Vec<(String, bool)>,
     seen: usize,
     cursor_ms: u64,
@@ -493,7 +494,21 @@ impl LiveSentences<'_> {
         text.clone_into(previous);
         *was_complete = complete;
         let speaker = if complete {
-            audio.voices.resolve(None, start, end)
+            // Qwen Audio 4 speaker separation is invitation-only. Never turn
+            // it on for an ordinary account. Accept a supplied final label
+            // for this socket only, falling back to local acoustic grouping.
+            let native = self.qwen4_epoch.and_then(|epoch| {
+                let id = sentence["speaker_id"].as_str()?.trim();
+                (!id.is_empty()
+                    && id.len() <= 64
+                    && id != "-1"
+                    && !id.eq_ignore_ascii_case("unknown")
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+                .then(|| format!("{epoch}·{id}"))
+            });
+            audio.voices.resolve(native.as_deref(), start, end)
         } else {
             None
         };
@@ -755,6 +770,9 @@ async fn run_with_audio(
         .filter(|_| dialect.waits_for_session_finished())
         .map(|(_, callback)| LiveSentences {
             callback,
+            qwen4_epoch: (dialect == RealtimeDialect::DashScopeTask
+                && config.model.trim() == crate::dashscope_speech::QWEN_AUDIO_4_ASR)
+                .then_some(1),
             published: Vec::new(),
             seen: 0,
             cursor_ms: 0,
@@ -1099,6 +1117,7 @@ async fn run_with_audio(
                     rows.seen = 0;
                     rows.cursor_ms = audio.confirmed / 32;
                     rows.vad.clear();
+                    rows.qwen4_epoch = rows.qwen4_epoch.map(|epoch| epoch.saturating_add(1));
                 }
                 let mut planned = paused_stream || (checkpoint && events.live.is_some());
                 if !planned {
@@ -1475,17 +1494,32 @@ mod tests {
             (RealtimeDialect::DashScopeTask, false),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let task = dialect == RealtimeDialect::DashScopeTask;
             let config = crate::app_settings::SpeechToTextConfig {
                 api_key: "fixture".into(),
                 base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
-                model: "fixture".into(),
+                model: if task {
+                    crate::dashscope_speech::QWEN_AUDIO_4_ASR
+                } else {
+                    "fixture"
+                }
+                .into(),
+                language: Some("zh-CN en_US".into()),
                 ..Default::default()
             };
             let (send, commands) = mpsc::channel(2);
             let (notify, mut received) = mpsc::unbounded_channel();
             let dictation = notify.clone();
-            let callback: LiveTranscriptCallback = Arc::new(move |kind, text, _, id, _| {
+            let callback: LiveTranscriptCallback = Arc::new(move |kind, text, _, id, timing| {
                 if let (Some(text), Some(id)) = (text, id) {
+                    if task {
+                        let label = timing.and_then(|(_, speaker)| speaker);
+                        match (kind, text) {
+                            ("final", "A.") => assert_eq!(label, Some("1·7")),
+                            ("final", "B.") => assert_eq!(label, Some("2·7")),
+                            _ => assert!(label.is_none()),
+                        }
+                    }
                     notify.send(format!("{kind}/{id}/{text}")).unwrap();
                 }
             });
@@ -1514,7 +1548,6 @@ mod tests {
                 .await
             };
             let service = async {
-                let task = dialect == RealtimeDialect::DashScopeTask;
                 let frame = |value: Value| Message::Text(value.to_string().into());
                 send.send(RealtimeCommand::append(vec![7; 3200]))
                     .await
@@ -1530,6 +1563,14 @@ mod tests {
                     .unwrap();
                     let header =
                         |event: &str| json!({"event":event,"task_id":setup["header"]["task_id"]});
+                    if task {
+                        let parameters = &setup["payload"]["parameters"];
+                        assert_eq!(setup["payload"]["model"], "qwen-audio-4-asr-streaming");
+                        assert_eq!(parameters["intermediate_result_enabled"], true);
+                        assert_eq!(parameters["language_hints"], json!(["zh", "en"]));
+                        assert!(parameters.get("speaker_diarization_enabled").is_none());
+                        assert!(parameters.get("disfluency_removal_enabled").is_none());
+                    }
                     peer.send(frame(if task {
                         json!({"header":header("task-started")})
                     } else {
@@ -1550,9 +1591,10 @@ mod tests {
                     let sentence = |index: usize, text: &str, complete: bool| {
                         let id = format!("{epoch}-{index}");
                         frame(if task {
-                            json!({"header":header("result-generated"),"payload":{"output":{"sentence":{
-                                "sentence_id":id,"text":text,"sentence_end":complete
-                            }}}})
+                            json!({"header":header("result-generated"),"payload":{"output":{
+                                "sentence":{"sentence_id":id,"text":text,"sentence_end":complete,"speaker_id":"7"},
+                                "text":"alternative formatting","stash":{"text":"unconfirmed"}
+                            }}})
                         } else if complete {
                             json!({"type":"conversation.item.input_audio_transcription.completed","item_id":id,"transcript":text})
                         } else {

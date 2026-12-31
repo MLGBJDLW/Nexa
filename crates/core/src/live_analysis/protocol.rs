@@ -243,9 +243,6 @@ impl NativeLiveConfig {
                 url
             }
             NativeLiveProtocol::QwenAudioLive => {
-                if self.protocol.profile(&self.model).is_none() {
-                    return Err("Choose a supported Qwen Audio Live session model".into());
-                }
                 verified_qwen_endpoint(self.protocol, self.base_url.as_deref().unwrap_or_default())?
             }
             NativeLiveProtocol::QwenRealtime => {
@@ -298,14 +295,8 @@ impl NativeLiveConfig {
         };
         match self.protocol {
             NativeLiveProtocol::QwenAudioLive => {
-                url.query_pairs_mut().append_pair(
-                    "model",
-                    self.protocol
-                        .route()
-                        .service_model
-                        .as_deref()
-                        .expect("Audio Live service model"),
-                );
+                url.query_pairs_mut()
+                    .append_pair("model", super::qwen_audio_live::service(&self.model)?);
             }
             NativeLiveProtocol::OpenAiRealtime
                 if self.protocol.supports_session_delegation(&self.model) => {}
@@ -441,6 +432,7 @@ impl NativeLiveConfig {
             }}),
         };
         if chat_tools
+            && !self.qwen_frontend_only()
             && (self.protocol != NativeLiveProtocol::OpenRouterRealtime
                 || self.protocol.supports_function_tools(&self.model))
         {

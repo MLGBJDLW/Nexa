@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-12-30",
+  "reviewedAt": "2026-12-31",
   "voiceSets": {
     "gpt_live": [
       "aabha",
@@ -98,6 +98,7 @@
     ],
     "audio_live": [
       "yunshu",
+      "zhixia",
       "xiaoman",
       "wanfeng",
       "qingyou",
@@ -105,6 +106,20 @@
       "maiya",
       "wulong",
       "xuesong"
+    ],
+    "audio_live_4": [
+      "zhixia",
+      "yunshu",
+      "xiaoman",
+      "wanfeng",
+      "qingyou",
+      "poxiao",
+      "maiya",
+      "wulong",
+      "xuesong",
+      "tinglan",
+      "xiyu",
+      "nanchuan"
     ],
     "audio_30": [
       "longanqian",
@@ -460,12 +475,14 @@
       "continuous": true,
       "duplexVad": true
     },
-    "qwenLive": {
+    "qwenLive4": {
       "wire": "qwenLive",
-      "voiceSet": "audio_live",
+      "voiceSet": "audio_live_4",
+      "sessionModel": "beta",
+      "initialHistory": true,
       "frames": false,
       "functionTools": true,
-      "delegation": true,
+      "delegation": false,
       "customVoice": false,
       "continuous": true
     },
@@ -740,8 +757,8 @@
           "status": "preview"
         },
         {
-          "id": "qwen-audio-3.1-realtime-flash",
-          "profile": "qwenLive"
+          "id": "qwen-audio-4-live",
+          "profile": "qwenLive4"
         }
       ]
     },

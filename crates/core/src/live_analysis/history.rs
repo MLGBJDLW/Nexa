@@ -190,6 +190,14 @@ fn excerpt(privacy: &ChatPrivacyPolicy, text: &str, limit: usize) -> String {
 
 pub(super) const RECALL_TOOL: &str = "nexa_read_prior_conversation";
 
+fn qwen_initial_history(config: &NativeLiveConfig) -> bool {
+    config.protocol == NativeLiveProtocol::QwenAudioLive
+        && config
+            .protocol
+            .profile(&config.model)
+            .is_some_and(|p| p.initial_history)
+}
+
 fn gemini_initial_history(model: &str) -> bool {
     NativeLiveProtocol::GeminiLive
         .profile(model)
@@ -243,9 +251,14 @@ impl DuplexHistory {
             setup["session"]["instructions"] = json!(format!("{instructions} {CONTINUATION}"));
         }
         match config.protocol {
-            _ if config.uses_gpt_live() => {
-                setup["session"]["input"] =
-                    json!(self.0.iter().map(HistoryMessage::item).collect::<Vec<_>>());
+            _ if config.uses_gpt_live() || qwen_initial_history(config) => {
+                // The bounded, redacted archive fits 4-Live's initial 128-item / 1 MiB envelope.
+                setup["session"]["input"] = json!(self
+                    .0
+                    .iter()
+                    .filter(|entry| !entry.text.trim().is_empty())
+                    .map(HistoryMessage::item)
+                    .collect::<Vec<_>>());
             }
             NativeLiveProtocol::GeminiLive if config.protocol.archive_input(&config.model) => {
                 // BidiGenerateContent accepts neither historyConfig nor model turns on Live 1.
@@ -305,6 +318,7 @@ impl DuplexHistory {
                 // turnComplete would ask Gemini to answer the archived chat.
                 vec![json!({"clientContent":{"turns":turns,"turnComplete":gemini_initial_history(&config.model)}})]
             }
+            NativeLiveProtocol::QwenAudioLive if qwen_initial_history(config) => vec![],
             NativeLiveProtocol::QwenAudioLive => vec![protocol::text(config.protocol, &format!(
                 "Archived conversation for reference. Wait for my next spoken or typed request before taking any action.\n{}", json!(self.0)
             ))],
