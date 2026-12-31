@@ -1,6 +1,6 @@
-# December 31, 2026 — Nexa catalog and wire-scope audit
+# December 31, 2026 catalog and speech protocol audit
 
-Baseline: `7d0b2a72ce111f9088ac2a2883986ab95e6fc6be` (desktop 0.22.32 / mobile 0.6.29; #725 and #726 merged). #729 was open at start, unrelated Agent work; no overlap or merge. Yesterday's [full matrix](MODEL_CATALOG_EVIDENCE_2026_12_30.md), [R7 duplex](R7_DUPLEX_MODELS.zh-CN.md), [speech](R7_SPEECH_MODELS.md), [media](R7_MEDIA_MODELS.md), [text](R7_TEXT_MODELS.md), and [R7 source evidence JSON](../../eval/provider-review-2026-12-29.json) retain per-provider documented source links and evidence grades. **Inherited source checks are not fresh accounts,** and this run is not an exhaustive live provider validation. All seven catalog files, the eighth duplex registry, subscription presets, ACP and local/custom routes were enumerated from current code. No credential was inspected or inference requested. The official provider changes below are the fresh targeted checks (December 31 02:17–02:23 UTC).
+Baseline: `7d0b2a72ce111f9088ac2a2883986ab95e6fc6be` (desktop 0.22.32 / mobile 0.6.29; #725 and #726 merged). The baseline predates [the agent and model refresh](https://github.com/MLGBJDLW/Nexa/pull/729) and [the speech update](https://github.com/MLGBJDLW/Nexa/pull/730). The refresh owns chat and decision lifecycle metadata and ACP pins. The speech update owns operation-specific speech changes. The inventory below records the original probe population. Yesterday's [full matrix](MODEL_CATALOG_EVIDENCE_2026_12_30.md), [R7 duplex](R7_DUPLEX_MODELS.zh-CN.md), [speech](R7_SPEECH_MODELS.md), [media](R7_MEDIA_MODELS.md), [text](R7_TEXT_MODELS.md), and [R7 source evidence JSON](../../eval/provider-review-2026-12-29.json) retain per-provider documented source links and evidence grades. **Inherited source checks are not fresh accounts,** and this run is not an exhaustive live provider validation. All seven catalog files, the eighth duplex registry, subscription presets, ACP and local/custom routes were enumerated from current code. No credential was inspected or inference requested. The official provider changes below are the fresh targeted checks (December 31 02:17–02:23 UTC).
 
 ## Applied changes, exact scope
 
@@ -10,13 +10,35 @@ Baseline: `7d0b2a72ce111f9088ac2a2883986ab95e6fc6be` (desktop 0.22.32 / mobile 0
 - [OpenRouter Decisions scoped listing](https://openrouter.ai/api/v1/models?output_modalities=decisions&endpoints=/api/v1/decisions) reports 2027-01-08 expiry for four free Perplexity Decider variants (both v1.3, both ~latest aliases). Keep all explicit IDs/limits, mark deprecated not removed, no paid replacement. Direct model endpoint lookup returns 200 for both physical IDs with Perplexity endpoints; aliases 200 with empty endpoint array but scoped list is still affirmative. Already removed paid routes remain removed. No reactivation.
 - ACP registry 46 upstream records; compare all against 47 local entries (45 registry-backed entries including retained compatibility records, plus Hermes/custom). 5 version updates: [Amp ACP 0.15.0](https://github.com/tao12345666333/amp-acp/releases/tag/v0.15.0) and [Kimchi 1.72.0](https://github.com/getkimchi/kimchi/releases/tag/v1.72.0), 5 platform archive digests each matched publisher GitHub release REST metadata. [Kimi Code 2.12.0](https://registry.npmjs.org/@moonshot-ai%2Fkimi-code/2.12.0), [Qoder 1.2.8](https://registry.npmjs.org/@qoder-ai%2Fqodercli/1.2.8), [Qwen Code 0.35.0](https://registry.npmjs.org/@qwen-code%2Fqwen-code/0.35.0); npm exact version/integrity/bin/engines checked (Node >=24.15, >=20.9, >=22 respectively; unchanged vs prior). [Qwen official release](https://github.com/QwenLM/qwen-code/releases/tag/v0.35.0) published Dec 30 05:02 UTC, Kimi Code GitHub tag not available; npm is published identity. Preserve retired Kimi CLI, compatibility aliases, vetted launch args. No packages installed/executed.
 
-## Native real-time and duplex discovered omissions
+## Conversation, transcription and synthesis
 
-Current code adds OpenRouter Realtime from #726, so 7 protocols / 48 model assignments / 2 translation routes, not yesterday's 6/30. The [shared catalog](../../shared/duplex-provider-presets.json) drives Rust loader and TypeScript picker; actual route source in [protocol.rs](../../crates/core/src/live_analysis/protocol.rs) and [catalog.rs](../../crates/core/src/live_analysis/catalog.rs). No live authenticated verification. [OpenRouter alpha Realtime](https://openrouter.ai/docs/guides/overview/multimodal/realtime) separate GET catalog returned **401** without a key. Published matrix describes all 18 conversation IDs and native/translated event schemas; Global region/key access gate, account inventory remains unknown. Scribe, AssemblyAI, Inworld and Mistral realtime transcription, Inworld TTS are distinct STT/TTS native protocols, not conversation IDs. The actual user-visible router cannot be inferred from generic /models. No WebSocket opened (may place spend hold).
+The [shared duplex catalog](../../shared/duplex-provider-presets.json) feeds the
+Rust adapter and the model picker. It covers seven conversation protocols,
+48 model assignments and two translation routes. The [OpenRouter Realtime
+catalog](https://openrouter.ai/docs/guides/overview/multimodal/realtime)
+returned HTTP 401 to an anonymous request. The published inventory includes
+18 conversation IDs. Eligibility depends on the account and region.
 
-- **Urgent Qwen Audio Live 4 gap**: official [new workspace contract](https://help.aliyun.com/zh/model-studio/qwen-audio-live-websocket-access) says service query `model=qwen-audio-4-live` in Beijing and Singapore; `session.model` optional defaults to beta, `session.delegation.type` required. Its client-side delegation has created/update/get/cancel identity-dedup and commentary result; 3.1 has only created. Current Nexa `qwenAudioLive` uses one route-wide serviceModel `qwen-audio-3.1-live` for both rows, default UI label `qwen-audio-4.0-realtime-preview`; current Rust test explicitly asserts the 3.1 URL for that preview. This is a confirmed wire mismatch against the newer 4 service, **not** an authenticated failure of the older preview. Need model-dependent service and session fields, selected-account region and voice scopes, lifecycle and function/delegation mock events (including update/cancel/query races and interrupted generated audio), then actual picker/handshake/receipt test. Do not redirect existing configured defaults to new billable service or add unsupported picker row.
-- **Qwen Audio 4 ASR**: [official realtime ASR guide](https://help.aliyun.com/zh/model-studio/real-time-speech-recognition-user-guide) `qwen-audio-4-asr-streaming` Beijing/Singapore workspace, not Germany; [WS protocol](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-websocket-api) run-task, binary audio, result-generated, finish-task. Default per-sentence final; explicitly enable intermediate_result_enabled. Speaker separation invitation-only via speaker_diarization_enabled, final sentence.speaker_id optional and mutually exclusive with smoothing. Existing STT rows use old shared host default and no per-model workspace gate. New model needs endpoint+region guard, new readiness/feature semantics and optional speaker IDs with real partial/final and reconnection tests; not fake live functionality. Fun-ASR/Paraformer 8K models are 8K input and not represented by current fixed 16K streaming preset.
-- **Qwen Audio 4 TTS**: [official realtime overview](https://help.aliyun.com/zh/model-studio/realtime-api-overview) and [WS TTS](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-websocket-api) show new exact `qwen-audio-4-tts`; distinct native synthesis and workspace/voice schema, not voice conversation. Current DashScope TTS catalog 8 rows is 3.x/CosyVoice. Requires exact voice/output/streaming validation before exposing. All three Qwen4 operation identifiers explicitly exercised by the shared chat exclusion fixture; no generic chat route.
+- [Qwen Audio Live](https://help.aliyun.com/zh/model-studio/qwen-audio-live-websocket-access)
+  selects a service in the WebSocket URL and a model within the session.
+  The existing preview uses “qwen-audio-3.1-live” with the session model
+  “qwen-audio-4.0-realtime-preview”. Keep this documented pair as the default.
+  The separate “qwen-audio-4-live” route uses the beta model and foreground
+  mode. [Client events](https://help.aliyun.com/zh/model-studio/qwen-audio-live-client-events)
+  require an explicit delegation policy. The legacy Flash model remains
+  available through its own realtime protocol.
+- [Qwen Audio 4 streaming recognition](https://help.aliyun.com/zh/model-studio/real-time-speech-recognition-user-guide)
+  uses a workspace in Beijing or Singapore. The [ASR WebSocket
+  contract](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-websocket-api)
+  requires explicit intermediate results for streaming dictation. Speaker
+  separation has its own entitlement. Do not request access implicitly.
+- [Qwen Audio 4 synthesis](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-websocket-api)
+  uses SpeechSynthesizer with its own [voice inventory](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list).
+  Verify the model, voice and workspace together. The chat classifier
+  excludes all three operation-specific IDs.
+
+## Remaining coverage limits
+
 - Step stable `stepaudio-3-realtime` exists; [official realtime guide](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat) confirms preview deadline Dec31 Beijing (no exact hour); no old preview row. Five other documented Step voice models remain out of shared presets (`stepaudio-2.5-realtime`, `step-1o-audio`, `step-audio-2`, `step-audio-2-mini`, `step-audio-r1.5`), with different voice settings. Don't copy 3.x defaults; verify per-ID voice, VAD/format/function settings and regional scope.
 - Other native gaps explicitly rechecked: [GLM Realtime](https://docs.bigmodel.cn/cn/guide/models/sound-and-video/glm-realtime) China direct audio/video, [Meta Muse](https://dev.meta.ai/docs/muse-realtime-voice) turn-based native key-first handshake, [ElevenLabs](https://elevenlabs.io/docs/overview/models) Scribe v3 Live vs v3/v2 file (both files exist), [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations) Jan6 Speech API replacements require Realtime and cannot guarantee verbatim read-aloud. Direct Bedrock Nova Sonic / Ark / Tencent voice and Vertex/Azure managed protocols and Qwen LiveTranslate remain separate adapter tasks in [previous matrix](MODEL_CATALOG_EVIDENCE_2026_12_30.md), not freshly tested or assumed available.
 
@@ -30,9 +52,9 @@ Current code adds OpenRouter Realtime from #726, so 7 protocols / 48 model assig
 | stepRealtime | 1 | — |
 | openRouterRealtime | 18 | — |
 
-## Coverage denominators and operation-specific evidence
+## Baseline inventory and operation-specific evidence
 
-Anonymous catalog probes: 14/14 returned of 125 registered text/embedding/media/decision/speech endpoints, 111 skipped (40 credential limited, 64 unsupported anonymous operation list, 6 alternate discovery, 1 local runtime). Additional realtime catalog check was 1/1 attempted **401** and is excluded from the 14 successes. Static 2,818 model projections count aliases/voices/tombstones, not unique live foundation models. Two subscription runtimes require account session catalogs; 47 ACP configurations require installed runtime to know actual model list; no signed-in or machine probe. Text-only generic /models is not a proof of a WebSocket or paid route. Use per-endpoint evidence links in R7 documents (historical), today’s fresh official docs above/below, and explicit rows to see what still requires authentication. Any official service not represented in the current registry remains outside the denominator.
+The December 31 check used the pre-refresh inventory. Anonymous catalog probes returned the following results. All 14 public catalogs responded among 125 registered text/embedding/media/decision/speech endpoints, 111 skipped (40 credential limited, 64 unsupported anonymous operation list, 6 alternate discovery, 1 local runtime). Additional realtime catalog check was 1/1 attempted **401** and is excluded from the 14 successes. Static 2,818 model projections count aliases/voices/tombstones, not unique live foundation models. Two subscription runtimes require account session catalogs; 47 ACP configurations require installed runtime to know actual model list; no signed-in or machine probe. Text-only generic /models is not a proof of a WebSocket or paid route. Use per-endpoint evidence links in R7 documents (historical), today’s fresh official docs above/below, and explicit rows to see what still requires authentication. Any official service not represented in the current registry remains outside the denominator.
 
 | Operation | Endpoints | Rows | Public OK | Credential gated | No anonymous op list | Alternate discovery | Local |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -182,4 +204,9 @@ Anonymous catalog probes: 14/14 returned of 125 registered text/embedding/media/
 
 ## Validation
 
-Local `npm run catalog:audit:test` passed (fixture + six tests) and 112 affected Node/desktop contracts (including actual compiled pickers and readiness). Rust toolchain not present: scoped speech readiness/transport tests added for CI, no hardware or authenticated model inference; do not treat live-public probe as success for unsupported operations. No merge/release/approval, automatic model substitution, credentials, paid model calls, or external agent installs.
+The initial audit used the catalog fixtures and 112 affected Node and
+desktop checks. The integrated audit also checks endpoint selection, model
+retirement and synthetic protocol exchanges. A simulated exchange can
+verify framing, receipt handling and selection constraints. It cannot establish
+that a particular account has access to the provider or that all voices
+are available in that region.
