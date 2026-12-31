@@ -860,7 +860,9 @@ mod tests {
     #[tokio::test]
     async fn assigned_worker_launches_once_and_joins_before_native_synthesis() {
         use super::super::AgentRuntimeKind;
-        struct Worker(Batch);
+        struct Worker {
+            batch: Batch,
+        }
         #[async_trait::async_trait]
         impl Tool for Worker {
             fn name(&self) -> &str {
@@ -870,12 +872,19 @@ mod tests {
                 "Start a read-only worker"
             }
             fn parameters_schema(&self) -> serde_json::Value {
-                serde_json::json!({"type":"object","properties":{
-                    "allowed_tools":{"type":"array","items":{"enum":["read_file"]}}
-                }})
+                // Use the real closed schema. A fixture declaring only the
+                // allowlist rejects the host's task, role and evidence fields.
+                let mut definition: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../../../../crates/core/prompts/tools/spawn_subagent.json"
+                ))
+                .unwrap();
+                let mut schema = definition["parameters"].take();
+                schema["properties"]["allowed_tools"]["items"]["enum"] =
+                    serde_json::json!(["read_file"]);
+                schema
             }
             fn delegation_completion(&self) -> Option<&dyn DelegationCompletion> {
-                Some(&self.0)
+                Some(&self.batch)
             }
             async fn execute(
                 &self,
@@ -885,7 +894,8 @@ mod tests {
                 assert_eq!(args["role_id"], "researcher");
                 assert!(args.get("model").is_none());
                 assert!(!ctx.arguments.contains("private extraction"));
-                assert!(!self.0 .0.swap(true, Ordering::AcqRel));
+                assert_eq!(args["allowed_tools"], serde_json::json!(["read_file"]));
+                assert!(!self.batch.0.swap(true, Ordering::AcqRel));
                 Ok(ToolResult {
                     call_id: ctx.call_id.into(),
                     content: "queued".into(),
@@ -921,18 +931,20 @@ mod tests {
                 text: format!("{}\nprivate extraction", user.content),
             }];
             request.config.assigned_workers.research = true;
-            request
-                .dependencies
-                .tools
-                .register(Box::new(Worker(Batch(false.into()))));
+            request.dependencies.tools.register(Box::new(Worker {
+                batch: Batch(false.into()),
+            }));
             let mut turn = request.prepare(false).unwrap();
             let mut steering = VecDeque::new();
             turn.prepare_first_prompt(&mut steering, false, |_| false)
                 .await
                 .unwrap();
-            assert!(turn
-                .prompt
-                .contains("researcher accepted, agentId=subagent-test"));
+            assert!(
+                turn.prompt
+                    .contains("researcher accepted, agentId=subagent-test"),
+                "{}",
+                turn.prompt
+            );
             let mut output = Projection::for_turn(&turn);
             let results = output
                 .join_delegates(&mut turn, &mut steering, |_| false)
