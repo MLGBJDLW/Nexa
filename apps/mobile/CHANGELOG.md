@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.29...nexa-mobile-v0.6.30) (2026-12-31)
+
+### Highlights
+
+- Slide along the right edge of a long conversation to preview a prompt, then release to jump. The markers sit beside the conversation and stay above the composer.
+- Choose system, full or reduced motion. The interface picks up changes when the app returns to the foreground.
+- In paired chat, follow advisor progress, read individual suggestions and see when a reviewer times out.
+- Find active workers by name in Fleet and Tasks. Repeated names have numbers to distinguish them.
+- Steer an active task or dismiss a pending approval while another chat starts. Interrupted approvals clear from the screen.
+- Replies appear sooner after text arrives. Long tool histories reuse previous rows as new text streams in, with the existing reveal animation.
+- Chat prepares less data before the first reply. The model picker loads details for each provider as needed.
+- Inspect Word images and page sections, jump to a PowerPoint slide and open a distant Excel cell without rendering the entire workbook. Reopening a page checks the document version. CSV and TSV files use the same grid.
+- Configure Qwen Audio 4 transcription for an eligible workspace in Beijing or Singapore. Switching the saved service address clears the previous credential. Existing voice defaults stay in place.
+
+### Features
+
+* **agent:** speed up first replies, show advisor feedback and interrupt active work ([#729](https://github.com/MLGBJDLW/Nexa/issues/729)) ([2d2e8ef](https://github.com/MLGBJDLW/Nexa/commit/2d2e8ef86e059db28a571f3e9f32049bbc0688ab))
+* **office:** preserve existing documents, isolate scratch files and improve previews ([#731](https://github.com/MLGBJDLW/Nexa/issues/731)) ([9b6748c](https://github.com/MLGBJDLW/Nexa/commit/9b6748cc9c71e2bce6a2eafb5b223768602b5ecf))
+* **speech:** support Qwen Audio 4 and retire expired OpenRouter speech routes ([#730](https://github.com/MLGBJDLW/Nexa/issues/730)) ([748e383](https://github.com/MLGBJDLW/Nexa/commit/748e3830adb405a802818183dfbb5ced8194abe3))
+
 ## [0.6.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.28...nexa-mobile-v0.6.29) (2026-12-30)
 
 ### Highlights
