@@ -105,12 +105,11 @@ export function isRemovedProviderModel(presetId: string, modelId: string): boole
 // the synchronous array contract and a stable identity on first access.
 function projectPreset(preset: RawProviderPreset): ProviderPreset {
   let models: ProviderModelPreset[] | undefined;
-  return {
-    ...preset,
-    get models() {
-      return models ??= projectModels(preset);
-    },
-  };
+  // Object spread would read every catalog getter before the picker opens.
+  return Object.create(Object.prototype, {
+    ...Object.getOwnPropertyDescriptors(preset),
+    models: { enumerable: true, configurable: true, get: () => models ??= projectModels(preset) },
+  });
 }
 
 function projectModels(preset: RawProviderPreset) {

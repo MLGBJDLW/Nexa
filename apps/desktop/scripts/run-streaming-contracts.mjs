@@ -30,7 +30,7 @@ try {
     // The native ESM catalog reader imports additional JSON outside tsc's graph.
     const shared = join(root, '..', '..', 'shared');
     for (const name of readdirSync(shared)) {
-      if (!name.endsWith('provider-presets.json') && !['chat-model-ids.mjs', 'duplex-models.mjs', 'dedicated-model-id-patterns.json'].includes(name)) continue;
+      if (!name.endsWith('provider-presets.json') && !['chat-model-ids.mjs', 'dedicated-model-ids.mjs', 'duplex-models.mjs', 'dedicated-model-id-patterns.json'].includes(name)) continue;
       const output = join(outDir, 'shared', name);
       if (!existsSync(output)) copyFileSync(join(shared, name), output);
     }

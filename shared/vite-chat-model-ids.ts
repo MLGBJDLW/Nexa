@@ -1,32 +1,39 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import dedicatedIds from './dedicated-model-ids.mjs';
 
-// Chat discovery only checks IDs and aliases. Loading the complete video,
-// image and decision contracts here would pull them into both startup bundles.
-// Use a query on the physical file so Vite also reloads it on catalog edits.
+// Run the same ID classifier used by the audit at build time. A static import
+// also lets Vite invalidate the config on changes to its source catalogs.
 export function chatModelIds() {
   const classifier = fileURLToPath(new URL('./chat-model-ids.mjs', import.meta.url)).replace(/\\/g, '/');
-  const directory = classifier.slice(0, classifier.lastIndexOf('/') + 1);
-  const inventory = /^(image|embedding|system-one|video)-provider-presets\.json$/;
-  const suffix = '?nexa-chat-ids';
+  const catalog = fileURLToPath(new URL('./provider-presets.json', import.meta.url));
+  const index = '\0nexa:dedicated-model-ids';
+  const lazyCatalog = '\0nexa:provider-presets';
+  let packaged = false;
   return {
     name: 'nexa:chat-model-ids',
     enforce: 'pre' as const,
+    configResolved(config: { command: string }) {
+      packaged = config.command === 'build';
+    },
     resolveId(source: string, importer?: string) {
-      // Both app shells already use the speech catalogs for playback and dictation.
-      if (!source.startsWith('./') || !inventory.test(source.slice(2)) || importer?.replace(/\\/g, '/') !== classifier) return;
-      return directory + source.slice(2) + suffix;
+      if (source === './dedicated-model-ids.mjs' && importer?.replace(/\\/g, '/') === classifier) return index;
+      if (packaged && source.endsWith('/provider-presets.json') && importer?.replace(/\\/g, '/').endsWith('/src/lib/providerPresets.ts')) {
+        return lazyCatalog;
+      }
     },
     async load(this: { addWatchFile(file: string): void }, id: string) {
-      if (!id.endsWith(suffix)) return;
-      const file = id.slice(0, -suffix.length);
-      if (!file.startsWith(directory) || !inventory.test(file.slice(directory.length))) return;
-      this.addWatchFile(file);
-      type Row = { id?: string; modelId?: string; aliases?: string[] };
-      const presets: { models: Row[] }[] = JSON.parse(await readFile(file, 'utf8'));
-      return JSON.stringify(presets.map(preset => ({
-        models: preset.models.map(row => ({ id: row.id ?? row.modelId, aliases: row.aliases })),
-      })));
+      if (id === index) return 'export default new Set(' + JSON.stringify([...dedicatedIds]) + ');';
+      if (id === lazyCatalog) {
+        this.addWatchFile(catalog);
+        const presets: { models: unknown[] }[] = JSON.parse(await readFile(catalog, 'utf8'));
+        // The browser can defer parsing each function body until its provider
+        // is selected. Keep one synchronous, stable array per endpoint.
+        const entries = presets.map(preset =>
+          'preset(' + JSON.stringify({ ...preset, models: null }) + ', () => ' + JSON.stringify(preset.models) + ')');
+        return 'function preset(meta, read) { let rows; return { ...meta, get models() { return rows ??= read() } } }\n'
+          + 'export default [' + entries.join(',\n') + '];';
+      }
     },
   };
 }
