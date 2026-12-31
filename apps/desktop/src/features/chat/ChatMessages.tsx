@@ -1,3 +1,4 @@
+import { TurnNavigator, type TurnNavigationItem } from './TurnNavigator';
 import { createStreamArtifactSelector, indexMessageTools } from './messageToolIndex';
 import { WindowedRows } from '../../components/WindowedRows';
 import { FlipStatusText } from '../../components/ui/FlipNumber';
@@ -11,7 +12,6 @@ import {
   Fragment,
   memo,
   type ReactNode,
-  type KeyboardEvent as ReactKeyboardEvent,
   useRef,
   useEffect,
   useMemo,
@@ -151,185 +151,6 @@ interface ChatMessagesProps {
   compactionTerminalText?: string;
   onCancelCompaction?: () => void;
 }
-
-interface TurnNavigationItem {
-  id: string;
-  userMessageId: string;
-  preview: string;
-}
-
-interface RenderedTurnNavigationItem {
-  item: TurnNavigationItem;
-  index: number;
-}
-
-const MAX_TURN_NAVIGATION_MARKERS = 160;
-const ACTIVE_TURN_NAVIGATION_RADIUS = 8;
-
-function sampleTurnNavigationItems(
-  items: TurnNavigationItem[],
-  activeIndex: number,
-): RenderedTurnNavigationItem[] {
-  if (items.length <= MAX_TURN_NAVIGATION_MARKERS) {
-    return items.map((item, index) => ({ item, index }));
-  }
-
-  const indexes = new Set<number>([0, items.length - 1, activeIndex]);
-  for (
-    let index = Math.max(0, activeIndex - ACTIVE_TURN_NAVIGATION_RADIUS);
-    index <= Math.min(items.length - 1, activeIndex + ACTIVE_TURN_NAVIGATION_RADIUS);
-    index += 1
-  ) {
-    indexes.add(index);
-  }
-
-  const remaining = MAX_TURN_NAVIGATION_MARKERS - indexes.size;
-  for (let slot = 0; slot < remaining; slot += 1) {
-    const ratio = remaining <= 1 ? 0 : slot / (remaining - 1);
-    indexes.add(Math.round(ratio * (items.length - 1)));
-  }
-
-  return [...indexes]
-    .sort((left, right) => left - right)
-    .slice(0, MAX_TURN_NAVIGATION_MARKERS)
-    .map((index) => ({ item: items[index], index }));
-}
-
-function turnNavigationPreview(content: string): string {
-  const compact = content.replace(/\s+/g, ' ').trim();
-  if (!compact) return '…';
-  return compact.length > 72 ? `${compact.slice(0, 69).trimEnd()}…` : compact;
-}
-
-const TurnNavigator = memo(function TurnNavigator({
-  items,
-  activeId,
-  onSelect,
-  messageAreaLabel,
-}: {
-  items: TurnNavigationItem[];
-  activeId: string | null;
-  onSelect: (id: string) => void;
-  messageAreaLabel: string;
-}) {
-  const shouldReduceMotion = useReducedMotion();
-  const navigatorRef = useRef<HTMLElement>(null);
-  const pendingKeyboardFocusIndex = useRef<number | null>(null);
-  const activeIndex = Math.max(0, items.findIndex((item) => item.id === activeId));
-  const progress = items.length <= 1 ? 0 : activeIndex / (items.length - 1);
-  const renderedItems = useMemo(
-    () => sampleTurnNavigationItems(items, activeIndex),
-    [activeIndex, items],
-  );
-  useEffect(() => {
-    const pendingIndex = pendingKeyboardFocusIndex.current;
-    if (pendingIndex == null) return;
-    const target = navigatorRef.current?.querySelector<HTMLButtonElement>(
-      `[data-turn-navigation-index="${pendingIndex}"]`,
-    );
-    if (!target) return;
-    target.focus({ preventScroll: true });
-    pendingKeyboardFocusIndex.current = null;
-  }, [renderedItems]);
-  if (items.length < 2) return null;
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    const target = (event.target as HTMLElement).closest<HTMLButtonElement>(
-      '[data-turn-navigation-index]',
-    );
-    if (!target) return;
-
-    const currentIndex = Number(target.dataset.turnNavigationIndex);
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-      nextIndex = Math.max(0, currentIndex - 1);
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-      nextIndex = Math.min(items.length - 1, currentIndex + 1);
-    } else if (event.key === 'Home') {
-      nextIndex = 0;
-    } else if (event.key === 'End') {
-      nextIndex = items.length - 1;
-    }
-    if (nextIndex == null || nextIndex === currentIndex) return;
-
-    event.preventDefault();
-    const nextItem = items[nextIndex];
-    pendingKeyboardFocusIndex.current = nextIndex;
-    onSelect(nextItem.id);
-  };
-
-  return (
-    <nav
-      ref={navigatorRef}
-      aria-label={`${messageAreaLabel} · ${items.length}`}
-      aria-orientation="vertical"
-      data-active-index={activeIndex}
-      data-variant="thread-minimap"
-      data-testid="chat-turn-navigator"
-      className="pointer-events-none sticky top-1/2 z-20 ml-auto -mr-11 hidden h-px w-7 -translate-y-1/2 lg:block"
-      onKeyDown={handleKeyDown}
-    >
-      <div className="group/rail pointer-events-auto absolute right-0 top-0 w-7 -translate-y-1/2 py-3">
-        <div className="relative flex w-full flex-col items-end" style={{ height: `min(42vh, ${Math.min(280, renderedItems.length * 10)}px)` }}>
-          <span
-            className="absolute bottom-1 right-0 top-1 w-px overflow-hidden rounded-full bg-border/25"
-            aria-hidden="true"
-          >
-            <motion.span
-              data-testid="chat-turn-minimap-progress"
-              className="block h-full w-full origin-top bg-accent/45"
-              animate={{ scaleY: progress }}
-              transition={shouldReduceMotion ? INSTANT_TRANSITION : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            />
-          </span>
-          {renderedItems.map(({ item, index }) => {
-            const active = item.id === activeId;
-            const distance = Math.abs(index - activeIndex);
-            const proximity = Math.max(0, 1 - distance / 5);
-            const markerOpacity = active ? 1 : 0.3 + proximity * 0.2;
-            const label = `#${index + 1} · ${item.preview}`;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-label={label}
-                aria-current={active ? 'step' : undefined}
-                aria-posinset={index + 1}
-                aria-setsize={items.length}
-                data-turn-navigation-id={item.id}
-                data-turn-navigation-index={index}
-                className="group relative z-10 flex min-h-px w-7 flex-1 items-center justify-end pr-1 outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-accent/40"
-                onClick={() => onSelect(item.id)}
-              >
-                <motion.span
-                  data-testid="chat-turn-minimap-marker"
-                  data-active={active ? 'true' : 'false'}
-                  className={`relative z-10 rounded-full transition-colors duration-150 group-hover:bg-accent group-focus-visible:bg-accent ${
-                    active
-                      ? 'h-0.5 w-3.5 bg-accent'
-                      : `h-px ${index % 5 === 0 ? 'w-2.5' : 'w-1.5'} bg-text-tertiary`
-                  }`}
-                  animate={{
-                    opacity: markerOpacity,
-                  }}
-                  transition={shouldReduceMotion ? INSTANT_TRANSITION : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                  aria-hidden="true"
-                />
-                <span
-                  className="pointer-events-none invisible absolute right-full top-1/2 mr-2 w-52 -translate-y-1/2 rounded-lg border border-border/60 bg-surface-1 px-3 py-2 text-left text-[11px] leading-4 text-text-secondary opacity-0 shadow-sm transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100 motion-reduce:transition-none"
-                  data-testid="chat-turn-preview"
-                >
-                  <span className="mb-0.5 block font-semibold tabular-nums text-accent/90">Turn {index + 1}</span>
-                  <span className="line-clamp-2">{item.preview}</span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    </nav>
-  );
-});
 
 const INSTANT_TRANSITION = { duration: 0 };
 
@@ -825,7 +646,7 @@ export function ChatMessages(props: ChatMessagesProps) {
   const prevMsgCountRef = useRef(messages.length);
   const chunkIdCacheRef = useRef<Map<string, string[]>>(new Map());
   const pendingChunkIdsRef = useRef<string[]>([]);
-  const turnAnchorRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const virtualListRef = useRef<HTMLDivElement>(null);
   const turnNavigationFrameRef = useRef<number | null>(null);
   const turnByUserMessageId = useMemo(
     () => new Map(turns.map((turn) => [turn.userMessageId, turn])),
@@ -842,7 +663,8 @@ export function ChatMessages(props: ChatMessagesProps) {
       .map((message) => ({
         id: turnByUserMessageId.get(message.id)?.id ?? `message-${message.id}`,
         userMessageId: message.id,
-        preview: turnNavigationPreview(message.content),
+        content: message.content,
+        createdAt: message.createdAt,
       })),
     [messages, turnByUserMessageId],
   );
@@ -1639,15 +1461,19 @@ export function ChatMessages(props: ChatMessagesProps) {
     return () => cancelAnimationFrame(frame);
   }, [messages, props.loadingOlderMessages, renderableMessageIndexes, rowVirtualizer, turnRenderMap.anchors]);
 
-  const turnVirtualIndexById = useMemo(() => {
-    const indexes = new Map<string, number>();
-    renderableMessageIndexes.forEach((messageIndex, virtualIndex) => {
+  const { turnVirtualIndexById, turnAtRow } = useMemo(() => {
+    const turnVirtualIndexById = new Map<string, number>();
+    let current: string | undefined;
+    const turnAtRow = renderableMessageIndexes.map((messageIndex, virtualIndex) => {
       const message = messages[messageIndex];
-      if (message?.role !== 'user') return;
-      const navigationItem = turnNavigationByMessageId.get(message.id);
-      if (navigationItem) indexes.set(navigationItem.id, virtualIndex);
+      const item = message?.role === 'user' ? turnNavigationByMessageId.get(message.id) : undefined;
+      if (item) {
+        current = item.id;
+        turnVirtualIndexById.set(item.id, virtualIndex);
+      }
+      return current;
     });
-    return indexes;
+    return { turnVirtualIndexById, turnAtRow };
   }, [messages, renderableMessageIndexes, turnNavigationByMessageId]);
 
   const {
@@ -1690,28 +1516,22 @@ export function ChatMessages(props: ChatMessagesProps) {
     const container = scrollContainerRef.current;
     if (!container || turnNavigationItems.length === 0) return;
 
-    // Programmatic navigation to the first turn lands at the absolute top.
-    // Keep that explicit selection stable even when a compact first turn is
-    // shorter than the viewport probe used for ordinary scroll tracking.
-    if (container.scrollTop <= 1) {
-      const firstId = turnNavigationItems[0].id;
-      setActiveTurnNavigationId((current) => current === firstId ? current : firstId);
-      return;
+    // The virtualizer already knows the offset of every measured row.
+    // The prompt for a tall answer may itself be outside the mounted window.
+    const top = container.scrollTop;
+    const height = container.clientHeight;
+    let id: string | undefined;
+    if (top <= 1) {
+      id = turnNavigationItems[0].id;
+    } else if (container.scrollHeight - height - top <= 2) {
+      id = turnNavigationItems[turnNavigationItems.length - 1].id;
+    } else {
+      const marker = top + Math.min(height * 0.34, 220) - (virtualListRef.current?.offsetTop ?? 0);
+      const row = rowVirtualizer.getVirtualItemForOffset(Math.max(0, marker));
+      if (row) id = turnAtRow[row.index];
     }
-
-    const marker = container.scrollTop + Math.min(container.clientHeight * 0.34, 220);
-    let nextActive = activeTurnNavigationId ?? turnNavigationItems[0].id;
-    let nextTop = Number.NEGATIVE_INFINITY;
-    const containerTop = container.getBoundingClientRect().top;
-    for (const [id, anchor] of turnAnchorRefs.current) {
-      const anchorTop = anchor.getBoundingClientRect().top - containerTop + container.scrollTop;
-      if (anchorTop <= marker && anchorTop > nextTop) {
-        nextTop = anchorTop;
-        nextActive = id;
-      }
-    }
-    setActiveTurnNavigationId((current) => current === nextActive ? current : nextActive);
-  }, [activeTurnNavigationId, turnNavigationItems]);
+    if (id) setActiveTurnNavigationId(id);
+  }, [rowVirtualizer, turnAtRow, turnNavigationItems]);
 
   const scheduleTurnNavigationUpdate = useCallback(() => {
     if (turnNavigationFrameRef.current != null) return;
@@ -1721,18 +1541,10 @@ export function ChatMessages(props: ChatMessagesProps) {
     });
   }, [updateActiveTurnNavigation]);
 
-  const registerTurnAnchor = useCallback((id: string, element: HTMLDivElement | null) => {
-    if (element) {
-      turnAnchorRefs.current.set(id, element);
-    } else {
-      turnAnchorRefs.current.delete(id);
-    }
-  }, []);
-
   const scrollToTurn = useCallback((id: string) => {
     const container = scrollContainerRef.current;
-    const anchor = turnAnchorRefs.current.get(id);
-    if (!container) return;
+    const virtualIndex = turnVirtualIndexById.get(id);
+    if (!container || virtualIndex == null) return;
 
     shouldAutoFollowRef.current = false;
     setActiveTurnNavigationId(id);
@@ -1740,28 +1552,12 @@ export function ChatMessages(props: ChatMessagesProps) {
       cancelAnimationFrame(autoScrollFrameRef.current);
       autoScrollFrameRef.current = null;
     }
-    const virtualIndex = turnVirtualIndexById.get(id);
-    if (virtualIndex != null) {
-      if (virtualIndex === 0) {
-        container.scrollTo({ top: 0, behavior: 'auto' });
-      } else {
-        rowVirtualizer.scrollToIndex(virtualIndex, { align: 'start' });
-      }
-      return;
+    if (virtualIndex === 0) {
+      container.scrollTo({ top: 0, behavior: 'auto' });
+    } else {
+      rowVirtualizer.scrollToIndex(virtualIndex, { align: 'start' });
     }
-    if (!anchor) return;
-    const top = Math.max(
-      0,
-      anchor.getBoundingClientRect().top
-        - container.getBoundingClientRect().top
-        + container.scrollTop
-        - Math.min(120, container.clientHeight * 0.16),
-    );
-    container.scrollTo({
-      top,
-      behavior: shouldReduceMotion ? 'auto' : 'smooth',
-    });
-  }, [rowVirtualizer, shouldReduceMotion, turnVirtualIndexById]);
+  }, [rowVirtualizer, turnVirtualIndexById]);
 
   const getScrollMetrics = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -1797,20 +1593,25 @@ export function ChatMessages(props: ChatMessagesProps) {
       autoScrollFrameRef.current = null;
       if (!shouldAutoFollowRef.current) return;
       el.scrollTo({ top: el.scrollHeight, behavior });
+      if (behavior === 'auto') scheduleTurnNavigationUpdate();
       setHasOverflow(el.scrollHeight > el.clientHeight + 8);
       setIsNearBottom(true);
       setUnreadCount(0);
       autoScrollFrameRef.current = null;
     });
-  }, []);
+  }, [scheduleTurnNavigationUpdate]);
 
   useEffect(
     () => () => {
+      // The same refs survive an effect restart. Never leave a cancelled
+      // frame marked as scheduled, or future scrolls cannot update the rail.
       if (autoScrollFrameRef.current != null) {
         cancelAnimationFrame(autoScrollFrameRef.current);
+        autoScrollFrameRef.current = null;
       }
       if (turnNavigationFrameRef.current != null) {
         cancelAnimationFrame(turnNavigationFrameRef.current);
+        turnNavigationFrameRef.current = null;
       }
     },
     [],
@@ -2284,6 +2085,7 @@ export function ChatMessages(props: ChatMessagesProps) {
         messageAreaLabel={t("chat.messageArea")}
       />
       <div
+        ref={virtualListRef}
         data-chat-virtual-list="true"
         style={{
           height: `${rowVirtualizer.getTotalSize()}px`,
@@ -2348,7 +2150,6 @@ export function ChatMessages(props: ChatMessagesProps) {
             return (
               <div
                 key={`turn-${turnRender.turn.id}`}
-                ref={(element) => registerTurnAnchor(turnRender.turn.id, element)}
                 data-chat-turn-id={turnRender.turn.id}
               >
                 <MessageBubble
@@ -2481,9 +2282,6 @@ export function ChatMessages(props: ChatMessagesProps) {
           return (
             <div
               key={msg.id}
-              ref={navigationItem
-                ? (element) => registerTurnAnchor(navigationItem.id, element)
-                : undefined}
               data-chat-turn-id={navigationItem?.id}
             >
               {developerMode && traceSkills.length > 0 && (

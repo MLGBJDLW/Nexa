@@ -47,6 +47,7 @@ import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment, Interaction
 import { enqueueStreamRunEvent, takeNextStreamRunEvent, takeAuthoritativeRunEventSuffix, type StreamEventOrderingState } from '../../lib/streaming/ordering';
 import type { RemoteTimelineItem } from './RemoteRunTimeline';
 import { advisorPending, advisorReviewFromEvent } from '../../lib/streaming/taskTimeline';
+import { RemoteTurnNavigator } from './RemoteTurnNavigator';
 import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
 import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './remoteHistory';
 import { useMobileChatProjects } from './useMobileChatProjects';
@@ -521,6 +522,36 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     onCancel: () => { heldControls.current?.cancel(); heldControls.current = null; },
   });
   const nativeChat = !!mobile;
+  const [touchLayout, setTouchLayout] = useState(() => window.matchMedia?.('(pointer: coarse)').matches ?? false);
+  useEffect(() => {
+    const query = window.matchMedia?.('(pointer: coarse)');
+    const update = () => setTouchLayout(query.matches);
+    query?.addEventListener?.('change', update);
+    return () => query?.removeEventListener?.('change', update);
+  }, []);
+  const [turnJump, setTurnJump] = useState<string | null>(null);
+  const jumpToTurn = useCallback((id: string) => {
+    followOutput.current = false;
+    setTurnJump(id);
+  }, []);
+  useLayoutEffect(() => {
+    if (!turnJump) return;
+    const align = () => {
+      const anchor = transcriptContent.current?.querySelector<HTMLElement>(
+        '[data-message-id="' + CSS.escape(turnJump) + '"]',
+      );
+      if (!anchor) return;
+      const scroller = nativeChat ? contentScroll.current : null;
+      const top = anchor.getBoundingClientRect().top;
+      if (scroller) scroller.scrollTop += top - scroller.getBoundingClientRect().top - 12;
+      else window.scrollBy(0, top - 84);
+    };
+    // First position the pinned virtual row, then settle its measured height.
+    align();
+    const frame = requestAnimationFrame(() => { align(); setTurnJump(null); });
+    return () => cancelAnimationFrame(frame);
+  }, [turnJump, nativeChat]);
+
   const latestActivity = timeline[timeline.length - 1];
   const currentReview = running && activeRunId === timelineRunId && latestActivity?.kind === 'advisorReview' ? latestActivity.review : null;
   useLayoutEffect(() => {
@@ -1684,10 +1715,13 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     }}>{t('chat.scrollToBottom')}</button>}
     {beforeOrder !== null && <button className={remoteButton} onClick={() => void older()}>{t('remote.older')}</button>}
     <div ref={transcriptContent} className="remote-transcript" aria-live="polite" aria-busy={syncingHistory}>
+      {!inactive && !drawerOpen && !searchAnchor && !archivePreview && (nativeChat || touchLayout) &&
+        <RemoteTurnNavigator messages={messages} content={transcriptContent} scroll={contentScroll}
+          native={nativeChat} onSelect={jumpToTurn}/>}
       <RemoteTranscript readWhole={readWhole}
         onRetry={hostRetry || running || sending || preparing || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)}
         onReuse={archivePreview || running ? undefined : reuseMessage}
-        messages={messages} focusMessageId={searchAnchor?.messageId} timeline={transcriptTimeline}
+        messages={messages} focusMessageId={turnJump ?? searchAnchor?.messageId} timeline={transcriptTimeline}
         running={!archivePreview && !searchAnchor && running} finalMessageId={searchAnchor || archivePreview ? null : finalMessageId}
         runUserId={searchAnchor || archivePreview ? null : runUserId} runId={timelineRunId} answerRef={markReplyRead ? setRenderedReply : undefined}
         more={more} speak={client.nativeSpeech && !duplexActive ? speak : undefined} speakingId={speakingId} loadAttachment={loadAttachment}/>

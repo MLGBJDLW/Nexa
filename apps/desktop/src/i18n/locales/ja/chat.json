@@ -275,6 +275,8 @@
   "decisionTrayWaiting": "あなたの回答待ち",
   "attachImage": "画像を添付",
   "insertEmoji": "絵文字を挿入",
+  "turnFineHint": "左にドラッグして微調整",
+  "turnFineActive": "微調整中 · 離すと移動",
   "scrollToBottom": "一番下までスクロール",
   "errorOccurred": "エラーが発生しました",
   "dismiss": "閉じる",

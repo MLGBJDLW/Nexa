@@ -275,6 +275,8 @@
   "decisionTrayWaiting": "Waiting for you",
   "attachImage": "Attach image",
   "insertEmoji": "Insert emoji",
+  "turnFineHint": "Drag left for finer control",
+  "turnFineActive": "Fine control · release to jump",
   "scrollToBottom": "Scroll to bottom",
   "errorOccurred": "An error occurred",
   "dismiss": "Dismiss",

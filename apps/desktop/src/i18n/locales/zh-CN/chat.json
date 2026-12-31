@@ -275,6 +275,8 @@
   "decisionTrayWaiting": "等待你的操作",
   "attachImage": "添加图片",
   "insertEmoji": "插入表情",
+  "turnFineHint": "向左拖动，逐条微调",
+  "turnFineActive": "逐条微调 · 松手跳转",
   "scrollToBottom": "滚动到底部",
   "errorOccurred": "发生错误",
   "dismiss": "关闭",

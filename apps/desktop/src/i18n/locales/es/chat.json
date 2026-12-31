@@ -275,6 +275,8 @@
   "decisionTrayWaiting": "Esperando tu respuesta",
   "attachImage": "Adjuntar imagen",
   "insertEmoji": "Insertar emoji",
+  "turnFineHint": "Arrastra a la izquierda para precisar",
+  "turnFineActive": "Ajuste fino · suelta para ir",
   "scrollToBottom": "Ir al final",
   "errorOccurred": "Ocurrió un error",
   "dismiss": "Cerrar",

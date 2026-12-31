@@ -275,6 +275,8 @@
   "decisionTrayWaiting": "Wartet auf Sie",
   "attachImage": "Bild anhängen",
   "insertEmoji": "Emoji einfügen",
+  "turnFineHint": "Nach links für präzise Auswahl",
+  "turnFineActive": "Feinauswahl · loslassen zum Springen",
   "scrollToBottom": "Nach unten scrollen",
   "errorOccurred": "Ein Fehler ist aufgetreten",
   "dismiss": "Schließen",

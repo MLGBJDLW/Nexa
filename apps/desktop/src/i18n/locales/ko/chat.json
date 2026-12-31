@@ -275,6 +275,8 @@
   "decisionTrayWaiting": "응답 대기 중",
   "attachImage": "이미지 첨부",
   "insertEmoji": "이모지 삽입",
+  "turnFineHint": "왼쪽으로 드래그해 미세 조정",
+  "turnFineActive": "미세 조정 · 놓으면 이동",
   "scrollToBottom": "맨 아래로 스크롤",
   "errorOccurred": "오류가 발생했습니다",
   "dismiss": "닫기",

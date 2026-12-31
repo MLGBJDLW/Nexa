@@ -275,6 +275,8 @@
   "decisionTrayWaiting": "Ожидает вас",
   "attachImage": "Прикрепить изображение",
   "insertEmoji": "Вставить эмодзи",
+  "turnFineHint": "Тяните влево для точного выбора",
+  "turnFineActive": "Точный выбор · отпустите для перехода",
   "scrollToBottom": "Прокрутить вниз",
   "errorOccurred": "Произошла ошибка",
   "dismiss": "Закрыть",
