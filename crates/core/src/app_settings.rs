@@ -177,12 +177,11 @@ impl TextToSpeechConfig {
                     .is_some_and(|value| !value.trim().is_empty())
             } else {
                 let model = crate::tts_provider_catalog::tts_catalog_model(self, &self.model);
-                if model.is_some_and(|model| model.status.as_deref() == Some("removed")) {
-                    false
-                } else if matches!(
-                    self.api_style.as_str(),
-                    "deepgram_aura_speech" | "deepgram_flux_speech"
-                ) && (!self.voice.trim().is_empty() || self.output_format != "mp3")
+                if model.is_some_and(|model| model.status.as_deref() == Some("removed"))
+                    || (matches!(
+                        self.api_style.as_str(),
+                        "deepgram_aura_speech" | "deepgram_flux_speech"
+                    ) && (!self.voice.trim().is_empty() || self.output_format != "mp3"))
                 {
                     false
                 } else if self.voice.trim().is_empty() {
