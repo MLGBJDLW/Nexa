@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::app_settings::TextToSpeechConfig;
 use crate::error::CoreError;
 use crate::speech_http;
-use crate::tts_provider_catalog::tts_api_base_url as base_url;
+use crate::tts_provider_catalog::{tts_api_base_url as base_url, tts_voice_for_request};
 
 use super::{Tool, ToolCategory, ToolDef, ToolInputStreamingMode, ToolResult};
 
@@ -87,7 +87,7 @@ pub async fn synthesize_speech_audio(
     }
 
     let model = selected(model_override, &config.model);
-    let voice = selected(voice_override, &config.voice);
+    let voice = tts_voice_for_request(config, &model, voice_override).to_string();
     crate::tts_provider_catalog::validate_tts_selection(config, &model, &voice, text)?;
     let speed = crate::tts_provider_catalog::tts_request_speed_for_model(
         config,
@@ -203,7 +203,7 @@ pub async fn synthesize_speech_preview(
         synthesize_speech_audio(config, text, model_override, voice_override, speed_override)
             .await?;
     let model = selected(model_override, &config.model);
-    let voice = selected(voice_override, &config.voice);
+    let voice = tts_voice_for_request(config, &model, voice_override).to_string();
     let extension = extension_for_media_type(&generated.media_type);
     let suggested_filename = safe_filename(filename, extension);
     let path = std::env::temp_dir()
@@ -624,11 +624,17 @@ async fn synthesize_dashscope_stream(
                     match event.pointer("/header/event").and_then(Value::as_str) {
                         Some("task-started") if !started => {
                             started = true;
-                            // The protocol limits each text packet. Split on character boundaries.
-                            let characters: Vec<_> = text.chars().collect();
-                            for chunk in characters.chunks(500) {
-                                let message = task_message("continue-task", &task_id, json!({"input":{"text":chunk.iter().collect::<String>()}}));
+                            // Qwen Audio 4 permits 20,000 characters per continue-task.
+                            // Keep existing packet sizes for older and private models.
+                            let packet_chars = if model == "qwen-audio-4-tts" { 20_000 } else { 500 };
+                            let mut remaining = text;
+                            while !remaining.is_empty() {
+                                let end = remaining.char_indices().nth(packet_chars)
+                                    .map_or(remaining.len(), |(byte, _)| byte);
+                                let (chunk, rest) = remaining.split_at(end);
+                                let message = task_message("continue-task", &task_id, json!({"input":{"text":chunk}}));
                                 socket.send(Message::Text(message.to_string().into())).await.map_err(wire_error)?;
+                                remaining = rest;
                             }
                             let finish = task_message("finish-task", &task_id, json!({"input":{}}));
                             socket.send(Message::Text(finish.to_string().into())).await.map_err(wire_error)?;

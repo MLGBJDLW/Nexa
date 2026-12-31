@@ -74,6 +74,17 @@ test('new STT choices keep old explicit IDs selectable and separate synthesis fr
   const qwen=tts.TTS_PROVIDER_PRESETS.find(p=>p.id==='dashscope-cosyvoice');
   assert.equal(qwen.voices.filter(v=>tts.ttsVoiceSupportsModel(v,'qwen-audio-3.1-tts-flash')).length,84);
   assert.equal(qwen.voices.filter(v=>tts.ttsVoiceSupportsModel(v,'qwen-audio-3.1-tts-plus')).length,4);
+  const audio4 = qwen.models.find(model => model.id === 'qwen-audio-4-tts');
+  assert.deepEqual(audio4.descriptor.regions, ['cn-beijing', 'ap-southeast-1']);
+  assert.equal(qwen.voices.filter(voice => tts.ttsVoiceSupportsModel(voice, audio4.id)).length, 33);
+  for (const region of audio4.descriptor.regions) {
+    const baseUrl = `wss://workspace.${region}.maas.aliyuncs.com/api-ws/v1/inference`;
+    const voice = tts.ttsVoiceForModel(qwen, audio4.id, 'longanhuan_v3.1', baseUrl);
+    assert.equal(voice, 'longanhuan_v4');
+    assert.equal(tts.ttsVoiceForModel(qwen, 'qwen-audio-3.1-tts-flash', voice, baseUrl), 'longanhuan_v3.1');
+    assert.equal(tts.ttsVoiceForModel(qwen, audio4.id, 'my-private-voice', baseUrl), 'my-private-voice');
+    assert.ok(isTextToSpeechConfigured({...qwen, apiKey: 'fixture', baseUrl, model: audio4.id, voice, outputFormat: 'mp3'}));
+  }
 });
 
 test('read-aloud keeps prose and link labels while dropping citation targets, footnotes and bare URLs', () => {
@@ -240,6 +251,22 @@ test('new models are bound to implemented transports and unknown realtime models
   const streaming = stt.STT_PROVIDER_PRESETS.find(p => p.apiStyle === 'dashscope_streaming_asr');
   assert.ok(streaming.models.every(m => m.descriptor.capabilities.realtime));
   const available = base => stt.sttModelsForEndpoint(streaming, base);
+  const qwen4 = 'qwen-audio-4-asr-streaming';
+  for (const baseUrl of ['https://work.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference', 'wss://work.ap-southeast-1.maas.aliyuncs.com/api-ws/v1']) {
+    assert.ok(stt.isAsrWorkspaceEndpoint(baseUrl));
+    assert.equal(stt.defaultSttItem(available(baseUrl)).id, 'qwen-audio-3.1-asr-flash-streaming');
+    const settings = { ...streaming, model: qwen4, baseUrl };
+    assert.equal(stt.sttRuntimeCapabilities(settings).transcriptDelivery, 'interimAndFinal');
+    assert.equal(stt.sttHasNativeDiarization(settings), false);
+  }
+  for (const baseUrl of [streaming.baseUrl, 'https://dashscope-intl.aliyuncs.com/api-ws/v1/inference',
+    'https://work.eu-central-1.maas.aliyuncs.com/api-ws/v1/inference', 'https://work.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    'https://trial.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference']) {
+    assert.ok(!available(baseUrl).some(m => m.id === qwen4));
+    assert.equal(stt.sttRuntimeCapabilities({ ...streaming, model: qwen4, baseUrl }).transcriptDelivery, 'finalOnly');
+  }
+  assert.ok(!stt.isAsrWorkspaceEndpoint('https://work.cn-beijing.maas.aliyuncs.com.evil.example/api-ws/v1/inference'));
+  assert.ok(!stt.isAsrWorkspaceEndpoint('https://proxy.example/v1/inference'));
   assert.equal(stt.defaultSttItem(available('https://work.eu-central-1.maas.aliyuncs.com/api-ws/v1/inference')).id, 'qwen-audio-3.0-asr-flash-streaming');
   assert.equal(available('https://dashscope-intl.aliyuncs.com/api-ws/v1/inference').some(m => m.id === 'paraformer-realtime-v2'), false);
   assert.equal(available('https://proxy.example/v1/inference').length, streaming.models.length);
