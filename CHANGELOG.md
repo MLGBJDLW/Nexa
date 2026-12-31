@@ -2,6 +2,20 @@
 
 ## [0.22.33](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.32...nexa-monorepo-v0.22.33) (2026-12-31)
 
+### Highlights
+
+- Drag the markers along the right edge of a conversation to preview a turn and release to jump. On long threads, drag left for finer steps. Keyboard navigation includes Home, End and Page Up or Down.
+- Choose system, full or reduced motion in Display settings. Open conversations keep their drafts when the preference changes. Animations resume after a window wakes, and the companion keeps its own motion setting.
+- Follow each advisor in chat and read its recommendation. If a reviewer times out, Nexa shows which replies arrived and lets the main agent continue with the available evidence.
+- Give workers short names in chat. The board keeps those names when you reopen a task and numbers duplicate names so you can tell them apart.
+- Saved research and review assignments can start alongside the main agent on eligible tasks. Copilot, Codex, ACP and API connections use the same role assignments.
+- Send a correction during a tool call, approval or worker wait. Nexa stops supported work, including host-managed ACP terminals, keeps completed results and checks uncertain actions before continuing.
+- Chat spends less time preparing history, tools and model details. Large archives and long tool histories render with less work while keeping the original text animation.
+- Compatible ACP agents can reuse an initialized process. Each new tool session receives fresh access, and the model picker reuses recent results for the same connection.
+- Updated model availability and retirement notices, refreshed ACP adapters and added Baseten and TokenHub options. Team settings flag models that the active subscription no longer offers.
+- The Office editor keeps scratch files and automatic checks in .nexa. It applies ordered operations to a candidate, verifies the selected file version and preserves unrelated content when editing existing Word, Excel and PowerPoint files.
+- Preview Word headers, footers, pictures and merged tables. Jump to a sheet, cell or slide by number, inspect formulas and cached chart data, or open a CSV or TSV in the grid. Desktop builds with PDF rendering can load individual pages.
+- New Qwen Audio 4 options cover live conversation, streaming transcription and speech synthesis. Existing defaults are unchanged. OpenRouter’s retired Fish Audio Transcribe 1 and S1 remain identifiable in older settings and cannot be selected for new work.
 
 ### Features
 
