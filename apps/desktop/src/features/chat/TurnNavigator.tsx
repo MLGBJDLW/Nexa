@@ -2,7 +2,6 @@ import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type KeyboardEvent, type PointerEvent,
 } from 'react';
-import { Clock3, GripVertical, MessageSquareText } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import './turnNavigator.css';
 
@@ -17,8 +16,7 @@ const MAX_TICKS = 39;
 const clamp = (x: number, min: number, max: number) => Math.min(max, Math.max(min, x));
 
 /** Sample only the paint surface. All indices remain individually addressable. */
-function visibleStops(count: number, active: number, preview: number | null) {
-  const length = Math.min(count, MAX_TICKS);
+function visibleStops(count: number, active: number, preview: number | null, length: number) {
   if (count <= length) return Array.from({ length }, (_, index) => index);
   const last = count - 1;
   const pinned = new Set([0, last, active]);
@@ -77,7 +75,11 @@ export const TurnNavigator = memo(function TurnNavigator({
   const swallowClick = useRef(false);
   const [peek, setPeek] = useState<Preview | null>(null);
   const preview = peek && peek.index < count ? peek : null;
-  const stops = useMemo(() => visibleStops(count, active, preview?.index ?? null), [count, active, preview?.index]);
+  // Make each phone mark distinct even with the keyboard or composer open.
+  // The drag still reaches every turn, including those between sampled marks.
+  const totalSlots = Math.min(count, MAX_TICKS, compact ? Math.max(4, Math.floor(compact.height / 9)) : MAX_TICKS);
+  const stops = useMemo(() => visibleStops(count, active, preview?.index ?? null, totalSlots),
+    [count, active, preview?.index, totalSlots]);
   const activeSlot = stops.indexOf(active);
   const previewSlot = preview ? stops.indexOf(preview.index) : -1;
   const date = useMemo(() => compact ? null : new Intl.DateTimeFormat(locale, {
@@ -98,7 +100,7 @@ export const TurnNavigator = memo(function TurnNavigator({
   const lastId = items[count - 1]?.id;
   useLayoutEffect(() => {
     hide();
-  }, [hide, firstId, lastId, count]);
+  }, [hide, firstId, lastId, count, totalSlots]);
   useEffect(() => {
     window.addEventListener('blur', hide);
     return () => {
@@ -164,7 +166,7 @@ export const TurnNavigator = memo(function TurnNavigator({
     state.moved = true;
     // Moving away from the edge switches to single-turn increments. This
     // gives even a 5,000-turn thread precise control without tiny hit boxes.
-    if (count > MAX_TICKS && event.clientX < state.left - 22) {
+    if (count > totalSlots && event.clientX < state.left - 22) {
       state.precision ??= { index: state.index, y: event.clientY };
       state.index = clamp(state.precision.index + Math.round((event.clientY - state.precision.y) / 5), 0, count - 1);
     } else {
@@ -199,14 +201,11 @@ export const TurnNavigator = memo(function TurnNavigator({
     onSelect(items[index].id);
   }
 
-  const totalSlots = stops.length;
   const step = 100 / totalSlots;
   const position = (slot: number) => String((slot + 0.5) * step) + '%';
   const style = {
-    '--turn-height': Math.min(compact?.height ?? 332, (compact ? 24 : 22) * totalSlots) + 'px',
+    '--turn-height': Math.min(compact?.height ?? 332, (compact ? 24 : 17) * totalSlots) + 'px',
     top: compact?.top,
-    '--turn-inset': String(step / 2) + '%',
-    '--turn-progress': activeSlot / (totalSlots - 1),
     '--turn-active': position(activeSlot),
     '--turn-preview': position(previewSlot >= 0 ? previewSlot : activeSlot),
   } as CSSProperties;
@@ -223,10 +222,7 @@ export const TurnNavigator = memo(function TurnNavigator({
       onPointerCancel={event => { if (drag.current?.id === event.pointerId) { swallowClick.current = true; hide(); } }}
       onLostPointerCapture={event => { if (drag.current?.id === event.pointerId) hide(); }}>
       <div className="turn-navigator__scale">
-        <div className="turn-navigator__spine" aria-hidden="true">
-          <span data-testid="chat-turn-minimap-progress"/>
-        </div>
-        <span className="turn-navigator__current" aria-hidden="true"/>
+        <span className="turn-navigator__current" data-testid="chat-turn-minimap-progress" aria-hidden="true"/>
         {stops.map((index, slot) => {
           const item = items[index];
           const text = excerpt(item);
@@ -235,7 +231,7 @@ export const TurnNavigator = memo(function TurnNavigator({
           const distance = Math.abs(slot - (previewSlot < 0 ? activeSlot : previewSlot));
           const near = Math.max(0, 1 - distance / 4);
           const large = slot % 5 === 0 || slot === totalSlots - 1;
-          const length = pointed ? 27 : current ? 20 : (large ? 11 : 6) + near * near * (preview ? 18 : 6);
+          const length = pointed ? 28 : (large ? 12 : 7) + near * near * (preview ? 19 : 6);
           const timestamp = pointed && item.createdAt ? Date.parse(item.createdAt) : NaN;
           return <button key={slot} type="button" aria-label={'#' + (index + 1) + ' · ' + text}
             aria-current={current ? 'step' : undefined} aria-posinset={index + 1} aria-setsize={count}
@@ -252,16 +248,17 @@ export const TurnNavigator = memo(function TurnNavigator({
             }}>
             <span className="turn-navigator__tick" aria-hidden="true"
               data-testid="chat-turn-minimap-marker" data-active={current} data-pointed={pointed}
-              style={{ transform: 'scaleX(' + length / 28 + ')', opacity: current || pointed ? 1 : (large ? 0.52 : 0.32) + near * 0.34 }}/>
-            {pointed && <span className="turn-navigator__card" data-testid="chat-turn-preview" aria-hidden="true">
+              style={{ transform: 'scaleX(' + length / 28 + ')', opacity: pointed ? 1 : current ? 0 : (large ? 0.55 : 0.34) + near * 0.32 }}/>
+            {pointed && <span className="turn-navigator__preview" data-testid="chat-turn-preview" aria-hidden="true">
               <span className="turn-navigator__meta">
-                <span className="turn-navigator__number"><MessageSquareText size={13}/> {index + 1}<span>/ {count}</span></span>
-                {date && Number.isFinite(timestamp) && <span className="turn-navigator__time"><Clock3 size={11}/> {date.format(timestamp)}</span>}
+                {date && Number.isFinite(timestamp) && <span>{date.format(timestamp)}</span>}
+                <span className="turn-navigator__number">{index + 1}</span> / {count}
               </span>
               <span dir="auto" className="turn-navigator__excerpt">{text}</span>
-              {count > MAX_TICKS && <span className="turn-navigator__fine">
-                <GripVertical size={12}/>{t(preview?.mode === 'precision' ? 'chat.turnFineActive' : 'chat.turnFineHint')}
-              </span>}
+              {count > totalSlots && (preview?.mode === 'drag' || preview?.mode === 'precision') &&
+                <span className="turn-navigator__fine">
+                  {t(preview.mode === 'precision' ? 'chat.turnFineActive' : 'chat.turnFineHint')}
+                </span>}
             </span>}
           </button>;
         })}
