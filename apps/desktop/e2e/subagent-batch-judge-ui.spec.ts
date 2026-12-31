@@ -384,6 +384,7 @@ test('renders batch subagent and judgement artifacts', async ({ page }) => {
   await expect(chatLog.getByText('Choose the safer approach').first()).toBeVisible();
   await expect(chatLog.getByText('single_best')).toBeVisible();
   await expect(chatLog.getByText('Approach B is the safer choice.')).toBeVisible();
-  await expect(chatLog.getByText('winners worker-b')).toBeVisible();
+  await expect(chatLog.getByText('winners Approach B', { exact: true })).toBeVisible();
+  await expect(chatLog.getByText('winners worker-b')).toHaveCount(0);
   await expect(chatLog.getByText('Rubric')).toBeVisible();
 });
