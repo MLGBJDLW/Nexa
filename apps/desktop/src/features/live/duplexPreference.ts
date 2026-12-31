@@ -37,6 +37,7 @@ export function isLiveProtocol(value: unknown): value is LiveProtocol {
 
 export function supportsDuplex(connection: LiveConnection, protocol: LiveProtocol) {
   return connection.voiceConversation && connection.nativeProtocols.includes(protocol)
+    && (protocol !== 'qwenAudioLive' || !!duplexModels(connection,protocol).length)
     && (protocol !== 'openRouterRealtime' || (!connection.externalAgent && !!duplexModels(connection,protocol).length));
 }
 
@@ -50,7 +51,7 @@ export function sessionDelegationHandler(connection: LiveConnection, protocol: L
 
 export function duplexModels(connection: LiveConnection, protocol: LiveProtocol) {
   const models = connection.duplexModels?.[protocol] ?? [duplexProviders[protocol].model];
-  if (protocol !== 'openRouterRealtime') return models;
+  if (protocol !== 'openRouterRealtime' && protocol !== 'qwenAudioLive') return models;
   // Voice gateways list transcription and synthesis endpoints too. Keep the
   // host's order and only offer models with a reviewed conversation profile.
   return models.filter(model => {
@@ -60,7 +61,7 @@ export function duplexModels(connection: LiveConnection, protocol: LiveProtocol)
 }
 
 export function supportsLiveFrames(connection: LiveConnection, protocol: LiveProtocol, model: string) {
-  if (connection.audioOnlyModels?.includes(model)) return false;
+  if (protocol === 'qwenAudioLive' || connection.audioOnlyModels?.includes(model)) return false;
   if (protocol !== 'openRouterRealtime') return true;
   return !!supportsDuplex(connection,protocol) && duplexModels(connection,protocol).includes(model)
     && liveModelInfo(protocol,model)?.capabilities?.frames === true;
@@ -78,7 +79,7 @@ export function routerAcceptsText(model: string) {
 
 export function supportsLiveTools(connection: LiveConnection, protocol:LiveProtocol, model:string) {
   if (!connection.toolModels?.includes(model)) return false;
-  return protocol !== 'openRouterRealtime' || (!!supportsDuplex(connection,protocol)
+  return (protocol !== 'openRouterRealtime' && protocol !== 'qwenAudioLive') || (!!supportsDuplex(connection,protocol)
     && duplexModels(connection,protocol).includes(model)
     && liveModelInfo(protocol,model)?.capabilities?.functionTools === true);
 }
@@ -166,7 +167,7 @@ export async function resolveDuplexPreference(transport: LiveTransport, connecti
     // A deleted or unsupported voice-only credential must never silently
     // move a call to a different provider or the active text account.
     if (chatConnectionId === undefined || saved.connectionId.startsWith('voice-account:')
-      || saved.protocol === 'openRouterRealtime') return null;
+      || saved.protocol === 'openRouterRealtime' || saved.protocol === 'qwenAudioLive') return null;
     const account = connections.find(connection => connection.id === saved.connectionId);
     if (account && isLiveProtocol(saved.protocol) && supportsDuplex(account, saved.protocol)) {
       const model = duplexModels(account, saved.protocol)[0];

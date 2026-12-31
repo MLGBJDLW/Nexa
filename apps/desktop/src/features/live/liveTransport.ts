@@ -40,6 +40,8 @@ export interface LiveTransportMetrics {
   responseStarts?: number;
 }
 export interface LiveMetrics {
+  /** Latest cumulative provider snapshot, independent of local microphone audioMs. */
+  providerUsage?: { seconds: number; activeSeconds?: number; pausedSeconds?: number; finalized: boolean };
   framesReceived: number;
   framesSubmitted: number;
   framesReplaced: number;

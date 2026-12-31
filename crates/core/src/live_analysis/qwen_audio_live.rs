@@ -1,21 +1,101 @@
 //! Model Studio's Audio Live service uses a continuous PCM stream, frontend
 //! functions and client delegations. Their IDs occupy separate namespaces.
-use super::protocol::NativeEvent;
+use super::{
+    protocol::NativeEvent, LiveEventKind, LiveProviderUsage, NativeLiveConfig, NativeLiveProtocol,
+    Session,
+};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde_json::{json, Value};
 
-pub(super) fn setup(model: &str, instructions: &str) -> Value {
-    let mut session = json!({
-        "model":model,"instructions":instructions,"modalities":["text","audio"],
-        "input_audio_format":"pcm","output_audio_format":"pcm","delegation":{"type":"client"}
-    });
-    if super::NativeLiveProtocol::QwenAudioLive
+const LIVE: NativeLiveProtocol = NativeLiveProtocol::QwenAudioLive;
+
+// The legacy picker ID selects the session model on the 3.1 service. On
+// 4-Live it selects the service itself and session.model selects a variant.
+pub(super) fn service(model: &str) -> Result<&str, &'static str> {
+    let profile = LIVE
         .profile(model)
-        .is_some_and(|p| p.duplex_vad)
-    {
+        .filter(|_| model.trim() == model)
+        .ok_or("Choose a supported Qwen Audio Live model")?;
+    if profile.session_model.is_some() {
+        Ok(model)
+    } else {
+        LIVE.route()
+            .service_model
+            .as_deref()
+            .ok_or("Missing Audio Live service model")
+    }
+}
+
+impl NativeLiveConfig {
+    pub(super) fn qwen_frontend_only(&self) -> bool {
+        self.protocol == LIVE && !LIVE.supports_session_delegation(&self.model)
+    }
+}
+
+pub(super) fn setup(model: &str, instructions: &str) -> Value {
+    let profile = LIVE.profile(model);
+    let variant = profile
+        .and_then(|p| p.session_model.as_deref())
+        .unwrap_or(model);
+    let delegation = if profile.is_some_and(|p| p.delegation) {
+        "client"
+    } else {
+        "none"
+    };
+    let mut session = json!({
+        "model":variant,"instructions":instructions,"modalities":["text","audio"],
+        "input_audio_format":"pcm","output_audio_format":"pcm","delegation":{"type":delegation}
+    });
+    if profile.is_some_and(|p| p.duplex_vad) {
         session["turn_detection"] = json!({"type":"duplex"});
     }
     json!({"type":"session.update","event_id":uuid::Uuid::new_v4(),"session":session})
+}
+
+pub(super) fn foreground_tool(name: &str) -> bool {
+    !matches!(name, super::delegation::TOOL | "delegate_agent_task")
+}
+
+pub(super) fn confirm_session(model: &str, value: &Value) -> Result<(), &'static str> {
+    let session = &value["session"];
+    let variant = LIVE
+        .profile(model)
+        .and_then(|profile| profile.session_model.as_deref());
+    if variant.is_none()
+        || session["model"].as_str() != variant
+        || session["delegation"]["type"] != "none"
+    {
+        return Err("Qwen Audio Live did not confirm the selected foreground model with delegation disabled");
+    }
+    Ok(())
+}
+
+// Snapshots are cumulative. Never add them to each other or to local mic duration.
+pub(super) fn record_usage(session: &Session, value: &Value) {
+    let finalized = match value["type"].as_str() {
+        Some("session.usage.updated") => false,
+        Some("session.closed") => true,
+        _ => return,
+    };
+    let duration = |k: &str| {
+        value["usage"][k]
+            .as_f64()
+            .filter(|n| *n >= 0.0 && n.is_finite())
+    };
+    let Some(seconds) = duration("seconds") else {
+        return;
+    };
+    session.update(|snapshot| {
+        snapshot.metrics.provider_usage = Some(LiveProviderUsage {
+            seconds,
+            active_seconds: duration("active_seconds"),
+            paused_seconds: duration("paused_seconds"),
+            finalized,
+        });
+        LiveEventKind::Metrics {
+            metrics: Box::new(snapshot.metrics.clone()),
+        }
+    });
 }
 
 pub(super) fn close() -> Value {
@@ -43,6 +123,8 @@ pub(super) fn decode(
             Some("expired") => Some("The Qwen Audio Live session expired."),
             Some("content") => Some("Qwen Audio Live ended the session after a content review."),
             Some("connection_lost") => Some("The connection to Qwen Audio Live was lost."),
+            Some("error") => Some("Qwen Audio Live ended the session after a provider error."),
+            Some("remote_hangup") => Some("Qwen Audio Live ended the call."),
             _ => None,
         }),
         Some("session.input_transcript.delta" | "session.output_transcript.delta") => {

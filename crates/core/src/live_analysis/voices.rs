@@ -1,5 +1,5 @@
-//! Speech output choices for the native duplex protocols. Model Studio exposes
-//! the same Audio 3.1 Flash model through two APIs with different voice IDs.
+//! Speech output choices for the native duplex protocols. Model Studio's
+//! Audio Live services and Realtime API have distinct voice sets.
 use super::NativeLiveProtocol;
 use serde::Serialize;
 use serde_json::{json, Value};

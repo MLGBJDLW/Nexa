@@ -108,9 +108,22 @@ pub struct LiveEntry {
     pub complete: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveProviderUsage {
+    pub seconds: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_seconds: Option<f64>,
+    pub finalized: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_usage: Option<LiveProviderUsage>,
     #[serde(default, skip_serializing_if = "TransportMetrics::empty")]
     pub transport: TransportMetrics,
     pub frames_received: u64,

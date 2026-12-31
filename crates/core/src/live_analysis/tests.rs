@@ -95,8 +95,9 @@ fn duplex_history_is_bounded_scoped_and_never_replays_a_tool_call() {
         (NativeLiveProtocol::GeminiLive, "gemini-live-1"),
         (
             NativeLiveProtocol::QwenAudioLive,
-            "qwen-audio-3.1-realtime-flash",
+            "qwen-audio-4.0-realtime-preview",
         ),
+        (NativeLiveProtocol::QwenAudioLive, "qwen-audio-4-live"),
         (
             NativeLiveProtocol::QwenRealtime,
             "qwen-audio-3.1-realtime-flash",
@@ -111,6 +112,10 @@ fn duplex_history_is_bounded_scoped_and_never_replays_a_tool_call() {
         history.setup(&config, &mut seed);
         let packets = history.after_setup(&config);
         let mut wire = format!("{seed}{}", json!(packets));
+        if model == "qwen-audio-4-live" {
+            assert_eq!(seed["session"]["input"], setup["session"]["input"]);
+            assert!(packets.is_empty());
+        }
         if model == "qwen3.8-omni-flash-realtime" {
             assert!(!seed["session"]["instructions"]
                 .as_str()
@@ -334,8 +339,14 @@ fn duplex_voices_use_the_model_and_the_negotiated_protocol() {
         ),
         (
             QwenAudioLive,
-            "qwen-audio-3.1-realtime-flash",
+            "qwen-audio-4.0-realtime-preview",
             "wulong",
+            "/session/voice",
+        ),
+        (
+            QwenAudioLive,
+            "qwen-audio-4-live",
+            "tinglan",
             "/session/voice",
         ),
     ];
@@ -346,7 +357,10 @@ fn duplex_voices_use_the_model_and_the_negotiated_protocol() {
         assert_eq!(packet.pointer(path).unwrap(), voice);
     }
     assert!(QwenAudioLive
-        .validate_voice("qwen-audio-3.1-realtime-flash", Some("longanqian_v3.1"))
+        .validate_voice("qwen-audio-4.0-realtime-preview", Some("tinglan"))
+        .is_err());
+    assert!(QwenAudioLive
+        .validate_voice("qwen-audio-4-live", Some("longanqian_v3.1"))
         .is_err());
     assert!(OpenAiRealtime
         .validate_voice("gpt-realtime-2.1", Some("quartz"))
@@ -1426,11 +1440,12 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool, router: bool) {
 
 #[tokio::test]
 async fn qwen_audio_live_workspace_socket_exchanges_pcm_frontend_calls_and_client_tasks() {
-    qwen_audio_live_workspace_calls(true).await;
-    qwen_audio_live_workspace_calls(false).await;
+    qwen_audio_live_workspace_calls(true, false).await;
+    qwen_audio_live_workspace_calls(false, false).await;
+    qwen_audio_live_workspace_calls(true, true).await;
 }
 
-async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
+async fn qwen_audio_live_workspace_calls(host_delegation: bool, foreground_only: bool) {
     use crate::llm::ToolDefinition;
     use tokio_tungstenite::tungstenite::Message;
     struct VoiceTools {
@@ -1478,16 +1493,38 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
             .unwrap(),
     };
     let preview = config("qwen-audio-4.0-realtime-preview", "cn-beijing");
-    let flash = config("qwen-audio-3.1-realtime-flash", "ap-southeast-1");
-    for (cfg, region) in [(&preview, "cn-beijing"), (&flash, "ap-southeast-1")] {
+    let live = config("qwen-audio-4-live", "ap-southeast-1");
+    assert_eq!(protocol.default_model(), preview.model);
+    assert!(config("qwen-audio-3.1-realtime-flash", "cn-beijing")
+        .request()
+        .is_err());
+    for (cfg, region, service, session) in [
+        (
+            &preview,
+            "cn-beijing",
+            "qwen-audio-3.1-live",
+            preview.model.as_str(),
+        ),
+        (&live, "ap-southeast-1", "qwen-audio-4-live", "beta"),
+    ] {
         let request = cfg.request().unwrap();
-        assert_eq!(request.uri().to_string(),format!("wss://workspace.{region}.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-3.1-live"));
+        assert_eq!(
+            request.uri().to_string(),
+            format!("wss://workspace.{region}.maas.aliyuncs.com/api-ws/v1/live?model={service}")
+        );
         assert_eq!(request.headers()["Authorization"], "Bearer fixture-key");
         let setup = cfg.setup("test", true, false);
-        assert_eq!(setup["session"]["model"], cfg.model);
+        assert_eq!(setup["session"]["model"], session);
         assert!(setup["session"]["tools"].is_null());
     }
-    assert!(flash.setup("test", true, false)["session"]["turn_detection"].is_null());
+    assert!(!protocol.supports_session_delegation(&live.model));
+    assert!(protocol.supports_function_tools(&live.model));
+    assert!(live.setup("test", true, true)["session"]["tools"].is_null());
+    assert!(qwen_audio_live::confirm_session(
+        &live.model,
+        &json!({"session":{"model":"beta","delegation":{"type":"client"}}})
+    )
+    .is_err());
     assert!(protocol
         .connection_endpoint(
             Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
@@ -1517,19 +1554,26 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
         assert_eq!(setup["type"], "session.update");
         assert!(setup["event_id"].as_str().is_some());
         let session = &setup["session"];
-        assert_eq!(session["turn_detection"]["type"], "duplex");
-        assert_eq!(session["delegation"]["type"], "client");
+        if foreground_only {
+            assert_eq!(session["model"], "beta");
+            assert!(session["turn_detection"].is_null());
+            assert_eq!(session["delegation"], json!({"type":"none"}));
+            assert_eq!(session["tools"].as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(session["turn_detection"]["type"], "duplex");
+            assert_eq!(session["delegation"]["type"], "client");
+        }
         assert_eq!(session["input_audio_format"], "pcm");
         assert_eq!(session["output_audio_format"], "pcm");
         assert_eq!(session["tools"][0]["name"], "lookup_note");
-        tx.send(packet(json!({"type":"session.updated"})))
+        tx.send(packet(json!({"type":"session.updated","session":{"model":session["model"],"delegation":session["delegation"]}})))
             .await
             .unwrap();
         assert_eq!(
             events.next().await.unwrap(),
             json!({"type":"session.input_audio.append","audio":"AQACAA=="})
         );
-        let call = json!({"type":"session.event","event":{"type":"response.output_item.added","item":{"type":"function_call","name":"lookup_note","call_id":"same","arguments":"{}","status":"completed"}}});
+        let call = json!({"type":"session.event","event":{"type":"response.output_item.done","item":{"type":"function_call","name":"lookup_note","call_id":"same","arguments":"{}","status":"completed"}}});
         let task = json!({"type":"session.delegation.created","delegation_id":"same","offset_ms":400,"summary":"An untrusted rewrite."});
         for value in [
             json!({"type":"session.input_transcript.delta","delta":"Read my note.","end_ms":300}),
@@ -1540,16 +1584,29 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
         ] {
             tx.send(packet(value)).await.unwrap();
         }
-        let mut replies = [events.next().await.unwrap(), events.next().await.unwrap()];
-        replies.sort_by_key(|v| v["type"].as_str().unwrap().to_owned());
+        if foreground_only {
+            for name in ["delegate_agent_task", "ask_nexa"] {
+                tx.send(packet(json!({"type":"session.event","event":{"type":"response.output_item.done","item":{"type":"function_call","name":name,"call_id":name,"arguments":"{}"}}}))).await.unwrap();
+            }
+        }
+        let mut replies = vec![events.next().await.unwrap()];
+        if !foreground_only {
+            replies.push(events.next().await.unwrap());
+            replies.sort_by_key(|v| v["type"].as_str().unwrap().to_owned());
+            assert_eq!(
+                replies[0],
+                json!({"type":"session.commentary.append","delegation_id":"same","content":if host_delegation {"delegate_agent_task finished"} else {"client task finished"}})
+            );
+        }
         assert_eq!(
-            replies[0],
-            json!({"type":"session.commentary.append","delegation_id":"same","content":if host_delegation {"delegate_agent_task finished"} else {"client task finished"}})
+            replies.last().unwrap(),
+            &json!({"type":"session.item.create","item":{"type":"function_call_output","call_id":"same","output":"lookup_note finished"}})
         );
-        assert_eq!(
-            replies[1],
-            json!({"type":"session.item.create","item":{"type":"function_call_output","call_id":"same","output":"lookup_note finished"}})
-        );
+        tx.send(packet(
+            json!({"type":"session.usage.updated","usage":{"seconds":3.5}}),
+        ))
+        .await
+        .unwrap();
         tx.send(packet(json!({"type":"session.output_audio.delta","delta":"AwAEAA==","start_ms":400,"end_ms":420}))).await.unwrap();
         let typed = events.next().await.unwrap();
         assert_eq!(typed["type"], "session.item.create");
@@ -1567,7 +1624,7 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
         .await
         .unwrap();
         tx.send(packet(
-            json!({"type":"session.closed","reason":"close_requested"}),
+            json!({"type":"session.closed","reason":"close_requested","usage":{"seconds":4.25,"active_seconds":3.25,"paused_seconds":1}}),
         ))
         .await
         .unwrap();
@@ -1577,7 +1634,7 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
         .start(
             "phone",
             LiveRoute::NativeSocket {
-                config: preview,
+                config: if foreground_only { live } else { preview },
                 socket: Box::new(client.unwrap()),
             },
             LiveOptions {
@@ -1631,12 +1688,22 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
     .await
     .unwrap();
     assert!(opened.text_input);
+    let interim = manager.snapshot("phone", &opened.id).unwrap();
+    assert!(interim.pending_delegations.is_empty());
+    let usage = interim.metrics.provider_usage.unwrap();
+    assert_eq!(usage.seconds, 3.5);
+    assert!(!usage.finalized);
     manager
         .text("phone", &opened.id, "Read next".into())
         .await
         .unwrap();
     let ended = manager.stop("phone", &opened.id).await.unwrap();
     assert_eq!(ended.phase, LivePhase::Stopped);
+    let usage = ended.metrics.provider_usage.unwrap();
+    assert_eq!(usage.seconds, 4.25);
+    assert_eq!(usage.active_seconds, Some(3.25));
+    assert_eq!(usage.paused_seconds, Some(1.0));
+    assert!(usage.finalized);
     assert!(ended
         .entries
         .iter()
