@@ -847,14 +847,14 @@ impl RemoteHost for DesktopHost {
             PhoneControlResult { .. } => Err("Phone results are owned by the authenticated transport.".into()),
             PreviewHtml { html } => value(app.state::<RemoteState>().server()?.create_html_preview(owner, html)?),
             ReleasePreview { id } => { app.state::<RemoteState>().server()?.release_html_preview(owner, &id); value(()) },
-            FilePreview { path, verify_content_hash, start_line, focus_slide } => {
+            FilePreview { path, verify_content_hash, start_line, focus_slide, sheet_window } => {
                 let db=state.db.clone();let data=app.path().app_data_dir().map_err(|e|e.to_string())?;
                 let preview=tokio::task::spawn_blocking(move|| -> Result<_,String>{
                     use std::io::Seek;
                     let (mut original,canonical)=nexa_core::portable_workspace::open_paired_file(&db,&path).map_err(|e|e.to_string())?;
                     let file=original.try_clone().map_err(|e|e.to_string())?;
                     let resolved=commands::ResolvedLocalFile{canonical,source:None};
-                    let mut preview=commands::build_resolved_preview(&db,resolved,file,Some(&data),start_line,focus_slide,true)?;
+                    let mut preview=commands::build_resolved_preview(&db,resolved,file,Some(&data),start_line,focus_slide,sheet_window,true)?;
                     if matches!(&preview.structured_preview, Some(nexa_core::preview::StructuredPreview::Document { assets, .. }) if !assets.is_empty()) {
                         // Source sharing may change during parsing. Images and document
                         // text leave the host together, under the current parent grant.

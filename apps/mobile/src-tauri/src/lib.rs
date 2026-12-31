@@ -1156,6 +1156,7 @@ async fn mobile_files(
     verify_content_hash: Option<bool>,
     start_line: Option<u32>,
     focus_slide: Option<u32>,
+    sheet_window: Option<[u32; 3]>,
     expected_hash: Option<String>,
 ) -> Result<Value, String> {
     let state = runtime.get(&app).await?;
@@ -1234,6 +1235,7 @@ async fn mobile_files(
                 verify_hash: verify_content_hash.unwrap_or(false),
                 start_line,
                 focus_slide,
+                sheet_window,
                 expected_hash: expected_hash.as_deref(),
             };
             if path.starts_with("pocket://") {
