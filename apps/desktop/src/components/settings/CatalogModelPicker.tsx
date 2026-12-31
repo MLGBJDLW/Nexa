@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import type { TranslationKey } from '../../i18n';
 
 import { useTranslation } from '../../i18n';
 import { hasVisibleContributorDisclosure, type ModelCatalogSurface, type ModelDescriptor } from '../../lib/modelCatalog';
@@ -23,16 +24,18 @@ interface CatalogModelPickerProps {
   placeholder?: string;
 }
 
+const modalityKeys: Record<string, TranslationKey> = {
+  text: 'settings.modelModalityText',
+  image: 'settings.modelModalityImage',
+  audio: 'settings.modelModalityAudio',
+  video: 'settings.modelModalityVideo',
+  file: 'settings.modelModalityFile',
+  embedding: 'settings.modelModalityEmbedding',
+};
+
 function modalityLabel(modality: string, t: ReturnType<typeof useTranslation>['t']): string {
-  const labels: Record<string, string> = {
-    text: t('settings.modelModalityText'),
-    image: t('settings.modelModalityImage'),
-    audio: t('settings.modelModalityAudio'),
-    video: t('settings.modelModalityVideo'),
-    file: t('settings.modelModalityFile'),
-    embedding: t('settings.modelModalityEmbedding'),
-  };
-  return labels[modality] ?? modality;
+  const key = modalityKeys[modality];
+  return key ? t(key) : modality;
 }
 
 export function catalogModelOptionDescription(

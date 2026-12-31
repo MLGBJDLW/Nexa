@@ -26,6 +26,7 @@ import { checkExternalAgentUpdates, useExternalAgentRegistry } from '../../lib/e
 import * as api from '../../lib/api';
 import {
   findProviderPreset,
+  presetModelMetadata,
   PROVIDER_PRESETS,
   type ProviderPreset,
 } from '../../lib/providerPresets';
@@ -61,6 +62,24 @@ interface RegistrySummaryState {
 
 function normalizeProviderSearch(value: string): string {
   return value.trim().toLocaleLowerCase();
+}
+
+// Replacing an ACP directory entry replaces its identity, so old names
+// and aliases can be collected without invalidating unrelated presets.
+const providerSearch = new WeakMap<ProviderPreset, { text: string; compact: string[] }>();
+function matchesProvider(preset: ProviderPreset, query: string, compactQuery: string) {
+  let index = providerSearch.get(preset);
+  if (!index) {
+    const models = presetModelMetadata(preset);
+    index = {
+      text: normalizeProviderSearch([preset.name, preset.id, preset.provider, preset.description,
+        ...models.map(model => `${model.id} ${model.name}`)].join(' ')),
+      compact: models.flatMap(model => [model.name, model.id, ...(model.descriptor?.aliases ?? model.aliases ?? [])])
+        .map(compactModelSearch),
+    };
+    providerSearch.set(preset, index);
+  }
+  return index.text.includes(query) || Boolean(compactQuery && index.compact.some(name => name.includes(compactQuery)));
 }
 
 interface ProvidersSettingsTabProps {
@@ -239,14 +258,7 @@ export function ProvidersSettingsTab({
       if (preset.retired || preset.registryId === 'opencode-v2') return false;
       if (Boolean(preset.runtime) !== (connectionKind === 'agents')) return false;
       if (!normalizedProviderQuery) return true;
-      return normalizeProviderSearch([
-        preset.name,
-        preset.id,
-        preset.provider,
-        preset.description,
-        ...preset.models.map((model) => `${model.id} ${model.name}`),
-      ].join(' ')).includes(normalizedProviderQuery) || Boolean(compactQuery && preset.models.some(model =>
-        [model.name, model.id, ...model.descriptor.aliases].some(name => compactModelSearch(name).includes(compactQuery))));
+      return matchesProvider(preset, normalizedProviderQuery, compactQuery);
     })
     .sort((left, right) => (
       Number(configuredPresetIds.has(right.id)) - Number(configuredPresetIds.has(left.id))

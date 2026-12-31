@@ -24,7 +24,7 @@ import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { Section } from './SettingsSection';
 import { SettingsRow, settingsSelectClass } from './SettingsRow';
-import { PROVIDER_PRESETS } from '../../lib/providerPresets';
+import { presetModelMetadata, PROVIDER_PRESETS } from '../../lib/providerPresets';
 import { bailianSearchProvider, deepSeekSearchProvider, searchAccountOptions, searchActivation, type SearchAccount } from '../../lib/webSearchConnections';
 import type { NativeWebSearchCapability } from '../../lib/modelCatalog';
 
@@ -152,8 +152,9 @@ type NativeSearchSupportEntry = {
 };
 
 const NATIVE_SEARCH_SUPPORT: NativeSearchSupportEntry[] = PROVIDER_PRESETS.flatMap((preset) => {
-  const modelCapabilities = preset.models.flatMap((model) => {
-    const capability = model.descriptor.capabilities.nativeWebSearch ?? preset.nativeWebSearch;
+  const modelCapabilities = presetModelMetadata(preset).flatMap((model) => {
+    const capability = model.descriptor?.capabilities.nativeWebSearch ?? model.capabilities?.nativeWebSearch
+      ?? model.nativeWebSearch ?? preset.nativeWebSearch;
     return capability ? [capability] : [];
   });
   const capability = modelCapabilities[0] ?? preset.nativeWebSearch;

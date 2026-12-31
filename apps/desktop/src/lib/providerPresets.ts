@@ -63,33 +63,58 @@ export interface ProviderPreset {
 type RawProviderPreset = Omit<ProviderPreset, 'models'> & { models: LegacyCatalogModel[] };
 
 const apiPresets = providerPresets as RawProviderPreset[];
+const apiById = new Map(apiPresets.map(preset => [preset.id, preset]));
+
+/** Built-in provider search needs names and published flags, not a materialized
+ * descriptor for every model on every other endpoint. */
+export function presetModelMetadata(preset: ProviderPreset): readonly LegacyCatalogModel[] {
+  const source = apiById.get(preset.id);
+  if (!source || source.provider !== preset.provider) return preset.models;
+  return source.models.filter(model => model.status !== 'removed');
+}
 export const retiredProviderTypes: ReadonlySet<string> = new Set(
   apiPresets
     .filter(preset => preset.retired && !apiPresets.some(active => active.provider === preset.provider && !active.retired))
     .map(preset => preset.provider),
 );
 
-const retiredModels = new Map(apiPresets.map(preset => {
-  const index = new Map<string, LegacyCatalogModel>();
-  for (const model of preset.models.filter(model => model.status === 'removed')) {
-    for (const id of [model.id, ...(model.aliases ?? [])]) index.set(normalizeModelId(id), model);
-  }
-  return [preset.id, index] as const;
-}));
+const retiredModels = new Map<string, Map<string, LegacyCatalogModel>>();
 
 export function removedProviderModel(presetId: string, modelId: string): LegacyCatalogModel | undefined {
   const normalized = normalizeModelId(modelId);
   const id = presetId === 'google' ? normalized.replace(/^models\//, '') : normalized;
-  return retiredModels.get(presetId)?.get(id);
+  let index = retiredModels.get(presetId);
+  if (!index) {
+    const preset = apiById.get(presetId);
+    if (!preset) return undefined;
+    index = new Map();
+    for (const model of preset.models) {
+      if (model.status !== 'removed') continue;
+      for (const name of [model.id, ...(model.aliases ?? [])]) index.set(normalizeModelId(name), model);
+    }
+    retiredModels.set(presetId, index);
+  }
+  return index.get(id);
 }
 
 export function isRemovedProviderModel(presetId: string, modelId: string): boolean {
   return Boolean(removedProviderModel(presetId, modelId));
 }
 
-export const PROVIDER_PRESETS: ProviderPreset[] = ([...providerPresets, ...subscriptionPresets, ...externalAgentPresets] as RawProviderPreset[]).map((preset) => ({
-  ...preset,
-  models: attachModelDescriptors(preset.models.filter(model => model.status !== 'removed'), {
+// Navigation, icons and connection lists need only endpoint metadata. Keep
+// the synchronous array contract and a stable identity on first access.
+function projectPreset(preset: RawProviderPreset): ProviderPreset {
+  let models: ProviderModelPreset[] | undefined;
+  return {
+    ...preset,
+    get models() {
+      return models ??= projectModels(preset);
+    },
+  };
+}
+
+function projectModels(preset: RawProviderPreset) {
+  return attachModelDescriptors(preset.models.filter(model => model.status !== 'removed'), {
     surface: 'text',
     providerId: canonicalModelProviderId(preset.id, preset.provider),
     endpointId: modelEndpointId('text', preset.id),
@@ -101,8 +126,16 @@ export const PROVIDER_PRESETS: ProviderPreset[] = ([...providerPresets, ...subsc
         : preset.provider === 'ollama'
           ? 'ollama_chat'
           : 'openai_chat'),
-  }) as ProviderModelPreset[],
-}));
+  }) as ProviderModelPreset[];
+}
+
+export const PROVIDER_PRESETS = ([...apiPresets, ...subscriptionPresets, ...externalAgentPresets] as RawProviderPreset[]).map(projectPreset);
+const apiByEndpoint = new Map<string, ProviderPreset>();
+for (const preset of PROVIDER_PRESETS) {
+  if (!preset.baseUrl) continue;
+  const key = JSON.stringify([preset.provider, normalizePresetBaseUrl(preset.baseUrl)]);
+  if (!apiByEndpoint.has(key)) apiByEndpoint.set(key, preset);
+}
 
 /** The backend owns ACP versions and new directory entries. Keep the shared
  * fallback for offline/browser startup, then replace that slice atomically. */
@@ -123,10 +156,8 @@ export function normalizePresetBaseUrl(baseUrl: string | null | undefined): stri
 
 function providerKeyForPresetLookup(provider: string, normalizedBaseUrl: string): string {
   const isLegacyQwenPayg = provider === "qwen"
-    && (alibabaWorkspaceRegion(normalizedBaseUrl) !== null || PROVIDER_PRESETS.some(
-      (preset) => preset.provider === 'alibaba_model_studio'
-        && normalizePresetBaseUrl(preset.baseUrl) === normalizedBaseUrl,
-    ));
+    && (alibabaWorkspaceRegion(normalizedBaseUrl) !== null ||
+      apiByEndpoint.has(JSON.stringify(['alibaba_model_studio', normalizedBaseUrl])));
   return isLegacyQwenPayg ? "alibaba_model_studio" : provider;
 }
 
@@ -160,11 +191,7 @@ export function findProviderPreset(input: {
   const lookupProvider = providerKeyForPresetLookup(provider, normalizedBaseUrl);
 
   if (normalizedBaseUrl) {
-    const exactMatch = PROVIDER_PRESETS.find(
-      (preset) =>
-        preset.provider === lookupProvider &&
-        normalizePresetBaseUrl(preset.baseUrl) === normalizedBaseUrl,
-    );
+    const exactMatch = apiByEndpoint.get(JSON.stringify([lookupProvider, normalizedBaseUrl]));
     if (exactMatch) {
       return exactMatch;
     }
@@ -204,21 +231,33 @@ function normalizeModelId(model: string | null | undefined): string {
   return (model ?? "").trim().toLowerCase();
 }
 
+const modelIndexes = new WeakMap<ProviderModelPreset[], Map<string, ProviderModelPreset>>();
+
+function lookupModel(preset: ProviderPreset, modelId?: string | null): ProviderModelPreset | null {
+  const normalized = normalizeModelId(modelId);
+  if (!normalized) return null;
+  const models = preset.models;
+  let index = modelIndexes.get(models);
+  if (!index) {
+    index = new Map();
+    for (const model of models) {
+      for (const name of [model.id, ...model.descriptor.aliases]) {
+        const key = normalizeModelId(name);
+        if (!index.has(key)) index.set(key, model);
+      }
+    }
+    modelIndexes.set(models, index);
+  }
+  return index.get(normalized) ?? null;
+}
+
 export function findProviderModelPreset(input: {
   provider: string;
   baseUrl?: string | null;
   model?: string | null;
 }): ProviderModelPreset | null {
   const preset = findProviderPreset(input);
-  const model = normalizeModelId(input.model);
-  if (!preset || !model) {
-    return null;
-  }
-  return (
-    preset.models.find((candidate) => [candidate.id, ...candidate.descriptor.aliases]
-      .some((id) => normalizeModelId(id) === model)) ??
-    null
-  );
+  return preset ? lookupModel(preset, input.model) : null;
 }
 
 function hasCapabilities(capabilities: ProviderCapabilities): boolean {
@@ -253,7 +292,7 @@ export function getProviderModelCapabilities(input: {
 
   return mergeCapabilities(
     preset.capabilities,
-    findProviderModelPreset(input)?.capabilities,
+    lookupModel(preset, input.model)?.capabilities,
   );
 }
 

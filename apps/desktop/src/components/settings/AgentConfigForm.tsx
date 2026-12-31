@@ -350,22 +350,31 @@ export function AgentConfigForm({
     && catalogMatchesProvider(modelCatalog, provider, baseUrl, apiKey)
     ? modelCatalog
     : null;
+  // Native retirements are calendar-bound. Typing unrelated form fields
+  // should not reproject an entire account inventory.
+  const catalogDay = new Date().toISOString().slice(0, 10);
+  const catalogModels = useMemo(() => matchingModelCatalog ? catalogModelsForSnapshot(matchingModelCatalog) : null,
+    [matchingModelCatalog, catalogDay]);
   const activePreset = useMemo(() => {
-    if (!matchingModelCatalog) return curatedPreset;
+    if (!catalogModels) return curatedPreset;
     if (curatedPreset) {
-      return { ...curatedPreset, models: catalogModelsForSnapshot(matchingModelCatalog) };
+      return { ...curatedPreset, models: catalogModels };
     }
     return {
       id: `discovered-${provider}`,
       name: name || provider,
       provider,
       baseUrl,
-      models: catalogModelsForSnapshot(matchingModelCatalog),
+      models: catalogModels,
       requiresApiKey: !keyOptional,
       icon: "",
       description: "",
     } satisfies ProviderPreset;
-  }, [baseUrl, curatedPreset, matchingModelCatalog, name, provider, keyOptional]);
+  }, [baseUrl, curatedPreset, catalogModels, name, provider, keyOptional]);
+  const pickerModels = useMemo(() => activePreset?.models.map(candidate => ({
+    ...candidate,
+    secondary: candidate.tagKey ? t(candidate.tagKey as TranslationKey) : null,
+  })) ?? [], [activePreset?.models, t]);
   const activePresetDefaultModel = selectImplicitDefault(activePreset?.models ?? [])?.id ?? "";
   const selectedPresetModel =
     activePreset?.models.find((candidate) => candidate.id === model) ?? null;
@@ -948,10 +957,7 @@ export function AgentConfigForm({
               setModel(nextModel);
               setContextWindow(null);
             }}
-            models={activePreset.models.map((candidate) => ({
-              ...candidate,
-              secondary: candidate.tagKey ? t(candidate.tagKey as TranslationKey) : null,
-            }))}
+            models={pickerModels}
             surface="text"
             dataTestId="default-model-picker"
           />
