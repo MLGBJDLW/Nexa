@@ -156,7 +156,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       switch (method) {
         case 'chat.fleet':
           actions.push({ method, params });
-          value = [{ id:'run-1', conversationId:'chat-1', title:'Prepare board brief', status:'running', phase:'tooling', workers:1 }];
+          value = [{ id:'run-1', conversationId:'chat-1', title:'Prepare board brief', status:'running', phase:'tooling', workers:1, workerNames:['Atlas'] }];
           break;
         case 'workspace.exchange':
           actions.push({ method, params });
@@ -679,6 +679,7 @@ for (const sharing of [true, false]) {
       await expect(sheet).toContainText('owning desktop');
     } else {
       await expect(sheet).toContainText('Prepare board brief');
+      await expect(sheet).toContainText('Atlas');
       expect(app.counts().actions.filter(item => item.method === 'workspace.exchange')).toHaveLength(0);
     }
     await page.keyboard.press('Escape');

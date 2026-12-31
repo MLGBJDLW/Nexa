@@ -5,6 +5,8 @@ import type {
 } from '../types/conversation';
 import type { ToolCallEvent } from './streaming/protocol';
 import { taskTimelinePayloadFromTaskEvent } from './streaming/taskTimeline';
+import { workerText, distinctWorkerLabels } from './workerLabels';
+export { compactTaskLabel } from './workerLabels';
 
 export type PlanStepStatus = 'pending' | 'in_progress' | 'completed';
 export type VerificationStatus = 'pending' | 'passed' | 'failed' | 'skipped';
@@ -60,6 +62,7 @@ export interface VerificationArtifact {
 }
 
 export interface SubtaskRunArtifact {
+  name?: string | null;
   isolation?: string | null;
   id: string;
   label: string;
@@ -74,14 +77,6 @@ export interface SubtaskRunArtifact {
   lifecycleId?: string | null;
   rowId?: string | null;
   runtimeState?: 'live' | 'terminal' | 'unverified';
-}
-
-export function compactTaskLabel(value: string, maxCharacters = 72): string {
-  const firstLine = value.trim().split(/\r?\n/).find(line => line.trim()) ?? '';
-  const normalized = firstLine.replace(/^\s*(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ').trim();
-  const sentence = normalized.match(/^(.{12,}?[。！？.!?])(?:\s|$)/u)?.[1] ?? normalized;
-  const points = Array.from(sentence);
-  return points.length <= maxCharacters ? sentence : `${points.slice(0, maxCharacters - 1).join('')}…`;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -251,13 +246,8 @@ function normalizeSubtaskRun(
     asText(record.label);
   const task = asText(input?.task) ?? asText(run?.task);
   const storedLabel = asText(record.label);
-  const label =
-    (storedLabel !== id && storedLabel !== asText(input?.callLabel) ? storedLabel : null) ??
-    asText(input?.task) ??
-    asText(run?.task) ??
-    asText(run?.summary) ??
-    id;
-  if (!id || !label) return null;
+  if (!id) return null;
+  const name = workerText(record.name, input?.name, run?.name);
 
   const rawStatus =
     asText(record.status) ??
@@ -265,17 +255,13 @@ function normalizeSubtaskRun(
     (record.isError === true || run?.isError === true ? 'failed' : null) ??
     'completed';
   const status = subtaskStatus(rawStatus);
-  const role =
-    asText(record.name) ?? asText(input?.name) ?? asText(run?.name) ??
-    asText(record.role) ??
-    asText(input?.roleName) ??
-    asText(input?.role) ??
-    asText(run?.roleName) ??
-    asText(run?.role);
+  const role = workerText(input?.roleName, run?.roleName, record.role, input?.role, run?.role, run?.roleId);
+  const label = workerText(name, storedLabel !== id && storedLabel !== input?.callLabel ? storedLabel : null, task, role);
 
   return {
     id,
-    label: compactTaskLabel(label),
+    name,
+    label: label ?? '',
     isolation: asText(input?.isolation) ?? asText(record.isolation) ?? asText(run?.isolation),
     role,
     status,
@@ -314,6 +300,7 @@ function normalizeSubtaskArtifacts(
     const result = asRecord(worker.result);
     const subtask = normalizeSubtaskRun({
       ...worker, id: worker.agentId, workerId: result?.id,
+      name: workerText(worker.name, result?.name), task: worker.task ?? result?.task,
       result: result?.result, errorMessage: worker.errorMessage,
     }, true);
     return subtask ? [subtask] : null;
@@ -327,7 +314,8 @@ function normalizeSubtaskArtifacts(
     return record.runs.map(run => {
       const item = asRecord(run);
       const worker = workers.find(worker => worker && (worker.workerId === item?.id || worker.agentId === item?.id));
-      return normalizeSubtaskRun({ ...item, agentId: worker?.agentId }, true);
+      return normalizeSubtaskRun({ ...item, agentId: worker?.agentId, name: workerText(item?.name, worker?.name),
+        task: item?.task ?? worker?.task, role: item?.role ?? worker?.role }, true);
     }).filter((run): run is SubtaskRunArtifact => Boolean(run));
   }
 
@@ -368,6 +356,7 @@ function mergeSubtaskArtifacts(
       ? {
           ...previous,
           ...subtask,
+          name: subtask.name ?? previous.name,
           role: subtask.role ?? previous.role,
           isolation: subtask.isolation ?? previous.isolation,
           task: subtask.task ?? previous.task,
@@ -376,7 +365,7 @@ function mergeSubtaskArtifacts(
           tokenBudget: subtask.tokenBudget ?? previous.tokenBudget,
           status: keepTerminal ? previous.status : subtask.status,
           phase: keepTerminal ? previous.phase : subtask.phase ?? previous.phase,
-          label: subtask.label === key ? previous.label : subtask.label,
+          label: subtask.name ?? previous.name ?? (subtask.label || previous.label),
           identityAliases: [...new Set([...(previous.identityAliases ?? [previous.id]), ...aliases])],
           lifecycleId: subtask.lifecycleId ?? previous.lifecycleId,
           rowId: subtask.rowId ?? previous.rowId,
@@ -400,11 +389,14 @@ function subtaskArtifactFromTimelineEvent(
   // Usage and judgement telemetry describes an existing worker, not its state.
   if (['telemetry', 'judging', 'judged'].includes(rawStatus)) return null;
   const status = subtaskStatus(rawStatus);
+  const name = workerText(payload?.name, nestedRun?.name);
+  const role = workerText(payload?.role, nestedRun?.roleName, nestedRun?.role);
 
   return {
     id,
-    label: compactTaskLabel(task ?? callLabel ?? timeline.label ?? event.label),
-    role: asText(payload?.name) ?? asText(nestedRun?.name) ?? asText(payload?.role) ?? asText(nestedRun?.roleName) ?? asText(nestedRun?.role),
+    name,
+    label: workerText(name, task, role, timeline.label, event.label) ?? '',
+    role,
     status,
     phase: asText(payload?.phase),
     task,
@@ -506,6 +498,7 @@ export function findLatestSubtaskArtifacts(
   taskArtifacts?: unknown,
   taskEvents: AgentTaskRunEvent[] = [],
   parentRunActive = false,
+  fallbackLabel = '',
 ): SubtaskRunArtifact[] {
   const merged = new Map<string, SubtaskRunArtifact>();
   const isSubagentTool = (name: string | null | undefined) => matchesSubagentToolName(name);
@@ -537,8 +530,11 @@ export function findLatestSubtaskArtifacts(
     if (isSubagentTool(call.toolName)) mergeSubtaskArtifacts(merged, lifecycleSubtasks(call.activityEvents));
   }
 
-  return [...merged.values()].map(subtask => ({
+  const rows = [...merged.values()];
+  const labels = distinctWorkerLabels(rows.map(row => row.label || fallbackLabel));
+  return rows.map((subtask, index) => ({
     ...subtask,
+    label: labels[index],
     runtimeState: ['completed', 'failed', 'cancelled'].includes(subtask.status)
       ? 'terminal' : parentRunActive ? 'live' : 'unverified',
   }));
@@ -564,7 +560,8 @@ function lifecycleSubtasks(events: ActivityEvent[] | undefined): SubtaskRunArtif
       phase: detail?.status ?? status,
       task: detail?.task ?? result?.task ?? workers.get(agentId)?.task,
       label: detail?.task ?? result?.task ?? workers.get(agentId)?.label ?? agentId,
-      role: detail?.name ?? result?.name ?? workers.get(agentId)?.role ?? detail?.role ?? result?.roleName ?? result?.role,
+      name: workerText(detail?.name, result?.name, workers.get(agentId)?.name),
+      role: detail?.role ?? result?.roleName ?? result?.role ?? workers.get(agentId)?.role,
       errorMessage: detail?.errorMessage,
     }, true);
     if (worker) mergeSubtaskArtifacts(workers, [worker]);

@@ -30,6 +30,8 @@ impl Restored {
                 let excerpt = |s: &str| truncate_excerpt(s, limit);
                 return Ok(Some(serde_json::json!({
                     "workerId": row.label,
+                    "name": run.and_then(|r| r["name"].as_str())
+                        .or_else(|| row.input.as_ref().and_then(|input| input["name"].as_str())),
                     "status": row.status,
                     "result": run.and_then(|r| r["result"].as_str()).map(excerpt),
                     "error": row.error_message.as_deref().map(excerpt),

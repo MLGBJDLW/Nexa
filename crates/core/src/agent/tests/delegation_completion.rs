@@ -213,7 +213,7 @@ async fn assigned_short_code_review_starts_once_without_a_model_tool_request() {
         fn parameters_schema(&self) -> serde_json::Value {
             serde_json::json!({"type":"object","properties":{
                 "allowed_tools":{"type":"array","items":{"enum":["read_file","run_shell"]}},
-                "role_id":{"enum":["critic"]}, "context":{"type":"string"}, "task":{"type":"string"},
+                "name":{"type":"string"}, "role_id":{"enum":["critic"]}, "context":{"type":"string"}, "task":{"type":"string"},
                 "expected_output":{"type":"string"}
             }})
         }
@@ -223,6 +223,7 @@ async fn assigned_short_code_review_starts_once_without_a_model_tool_request() {
         ) -> Result<ToolResult, CoreError> {
             let args: serde_json::Value = serde_json::from_str(ctx.arguments).unwrap();
             assert_eq!(args["role_id"], "critic");
+            assert_eq!(args["name"], "Regression review");
             assert_eq!(args["allowed_tools"], serde_json::json!(["read_file"]));
             assert!(args.get("agent_config_id").is_none() && args.get("model").is_none());
             self.0.fetch_add(1, Ordering::SeqCst);

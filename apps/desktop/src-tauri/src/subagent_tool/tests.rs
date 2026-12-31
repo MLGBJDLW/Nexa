@@ -4552,6 +4552,9 @@ fn parent_named_subagents_preserve_unicode_name_separately_from_role_and_identit
     let invalid: SpawnSubagentArgs =
         serde_json::from_value(serde_json::json!({"task":"Review","name":"bad\nname"})).unwrap();
     assert!(normalize_spawn_args(invalid).is_err());
+    let spoof: SpawnSubagentArgs =
+        serde_json::from_value(serde_json::json!({"task":"Review","name":"A\u{202e}B"})).unwrap();
+    assert!(normalize_spawn_args(spoof).is_err());
     let blank: SpawnSubagentArgs =
         serde_json::from_value(serde_json::json!({"task":"Review","name":"  "})).unwrap();
     assert!(normalize_spawn_args(blank).unwrap().name.is_none());
@@ -4581,6 +4584,12 @@ fn resuming_a_worker_inherits_its_name_unless_explicitly_renamed() {
     args.name = Some("星河".into());
     runtime.inherit_worker_name(&db, &mut args);
     assert_eq!(args.name.as_deref(), Some("星河"));
+    let mut unnamed: SpawnSubagentArgs = serde_json::from_value(
+        serde_json::json!({"task":"Private instructions","role_id":"critic"}),
+    )
+    .unwrap();
+    runtime.inherit_worker_name(&db, &mut unnamed);
+    assert_eq!(unnamed.name.as_deref(), Some("Critic"));
 }
 
 #[tokio::test]
@@ -4653,6 +4662,8 @@ async fn resumed_delegation_restores_owned_spend_once_and_inherits_durable_names
     let earlier = runtime.worker_handles.collect(false).await.unwrap();
     assert_eq!(earlier.len(), 1);
     assert_eq!(earlier[0]["result"], "Owned evidence");
+    assert_eq!(earlier[0]["name"], "星河");
+    assert_eq!(earlier[0]["workerId"], "first");
     assert!(runtime.worker_handles.outstanding());
     let initial = runtime.budget.snapshot().await;
     assert_eq!(initial.calls_started, 2);

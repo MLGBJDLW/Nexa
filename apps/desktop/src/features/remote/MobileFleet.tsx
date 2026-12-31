@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Layers3 } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+import { workerNames, workerReceipt } from '../../lib/workerLabels';
 import { CandidateCards } from '../fleet/CandidateCards';
 import { type CandidateClient, useFleetRead, type WorkerCandidate } from '../fleet/fleetData';
 import { MobileDialog } from './MobileChatShell';
 import type { RemoteChatClient } from './remoteClient';
 import '../fleet/fleet.css';
 
-type Run = { id: string; conversationId: string; title: string; status: string; phase: string; workers: number };
+type Run = { id: string; conversationId: string; title: string; status: string; phase: string; workers: number; workerNames?: string[] };
 type Binding = { conversationId: string; title: string };
 type Props = {
   open: boolean;
@@ -76,11 +77,13 @@ function MobileFleetContent({ client, conversationId, revision, requests, onChat
           setOpen(false);
           requestAnimationFrame(() => document.getElementById('attention-' + item.id)?.scrollIntoView({ block: 'center' }));
         }}>{item.title}</button>)}
-        {waitingRuns.map(run => <button key={run.id} className="mobile-task-row" onClick={() => openRun(run)}>{run.title}</button>)}
+        {waitingRuns.map(run => <button key={run.id} className="mobile-task-row" onClick={() => openRun(run)}>
+          <span>{workerReceipt(run.title, t('chat.helperDefaultLabel'))}<small>{workerNames(run.workerNames)}</small></span>
+        </button>)}
       </section>}
       {active.length > 0 && <section className="space-y-2 py-2"><h3 className="font-semibold">{t('taskCenter.running')}</h3>
         {active.map(run => <button key={run.id} className="mobile-task-row" onClick={() => openRun(run)}>
-          <span><strong>{run.title}</strong>{run.workers > 0 && <small>{t('chat.subtasksRunningCount', { count: String(run.workers) })}</small>}</span>
+          <span><strong>{workerReceipt(run.title, t('chat.helperDefaultLabel'))}</strong>{run.workers > 0 && <small>{[t('chat.subtasksRunningCount', { count: String(run.workers) }), workerNames(run.workerNames)].filter(Boolean).join(' · ')}</small>}</span>
         </button>)}
       </section>}
       {leases.length > 0 && <section className="space-y-2 py-2"><h3 className="font-semibold">{t('chat.worktreeTitle')}</h3>

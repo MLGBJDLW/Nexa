@@ -474,7 +474,15 @@ impl DelegationRuntime {
                 .task_id
                 .as_deref()
                 .and_then(|id| self.restore_session_snapshot(db, id))
-                .and_then(|session| session.name);
+                .and_then(|session| session.name)
+                // Templates and legacy clients may supply only a role. Use
+                // its static title without forwarding task text to Fleet.
+                .or_else(|| {
+                    args.role_id
+                        .as_deref()
+                        .and_then(role_profile_by_id)
+                        .map(|profile| profile.label.to_owned())
+                });
         }
     }
 

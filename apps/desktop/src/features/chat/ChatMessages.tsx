@@ -5,6 +5,7 @@ import { WorkspaceErrorRecovery } from '../../components/chat/WorkspaceErrorReco
 import { AdvisorReviewRow } from '../../components/chat/AdvisorReviewRow';
 import { readMoaRoles } from '../../lib/agentChatRequest';
 import { useRunAdvisorReview } from '../../lib/useStreamSelector';
+import { requestedWorkerName, workerReceipt } from '../../lib/workerLabels';
 import type { AdvisorReview } from '../../lib/streaming/taskTimeline';
 import {
   Fragment,
@@ -996,7 +997,9 @@ export function ChatMessages(props: ChatMessagesProps) {
         case "tool":
           return {
             text: "",
-            summary: visibleToolProgress(section.toolCall.progressNote) || section.toolCall.toolName.replace(/_/g, ' '),
+            summary: requestedWorkerName(section.toolCall.toolName, section.toolCall.arguments)
+              || workerReceipt(visibleToolProgress(section.toolCall.progressNote), t('chat.helperDefaultLabel'))
+              || section.toolCall.toolName.replace(/_/g, ' '),
             node: (
               <TimelineToolCallCard
                 key={section.id}

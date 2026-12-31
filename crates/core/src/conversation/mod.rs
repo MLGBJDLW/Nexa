@@ -939,6 +939,8 @@ pub struct AgentTaskRunListItem {
     pub subtask_completed: u32,
     pub subtask_failed: u32,
     pub subtask_running: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worker_names: Vec<String>,
     pub artifact_kinds: Vec<String>,
 }
 
@@ -1209,6 +1211,34 @@ const TOKEN_PLAN_GLOBAL_ENDPOINT: &str =
 const ALIBABA_PAYG_CN_ENDPOINT: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 const ALIBABA_PAYG_GLOBAL_ENDPOINT: &str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
 
+// One correlated scan supplies both the count and names. Keep null entries
+// for old/unnamed workers so the count stays exact. Never return prompts,
+// tool inputs or an internal control handle to Fleet as a fallback name.
+const ACTIVE_WORKERS_SQL: &str = "(SELECT json_group_array(
+    CASE WHEN json_valid(s.input_json) THEN
+        CASE WHEN json_type(s.input_json,'$.name') = 'text'
+            THEN substr(json_extract(s.input_json,'$.name'),1,80) END
+    END) FROM agent_subtask_runs s
+    WHERE s.parent_run_id = r.id AND s.status IN ('queued','running','cancelling'))";
+
+fn active_workers(row: &rusqlite::Row<'_>, col: usize) -> rusqlite::Result<(u32, Vec<String>)> {
+    let json = row.get_ref(col)?.as_str()?;
+    if json == "[]" {
+        return Ok((0, Vec::new()));
+    }
+    let names = serde_json::from_str::<Vec<Option<String>>>(json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    Ok((
+        names.len() as u32,
+        names
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .collect(),
+    ))
+}
+
 // Keep the cursor and single-run forms directly seekable. Optional OR
 // predicates on these keys would rescan the index from its beginning.
 fn task_run_summary_query(has_cursor: bool, by_run_id: bool) -> String {
@@ -1231,7 +1261,7 @@ fn task_run_summary_query(has_cursor: bool, by_run_id: bool) -> String {
             (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id),
             (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status = 'completed'),
             (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status = 'failed'),
-            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status IN ('queued', 'running')),
+            {ACTIVE_WORKERS_SQL},
             (SELECT json_group_array(DISTINCT a.kind) FROM agent_task_artifacts a WHERE a.run_id = r.id)
      FROM agent_task_runs r
      JOIN conversations c ON c.id = r.conversation_id
@@ -3645,7 +3675,7 @@ impl Database {
     ) -> Result<Vec<AgentTaskRunListItem>, CoreError> {
         let bounded_limit = i64::from(limit.clamp(1, 200));
         let conn = self.conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT r.id, r.conversation_id, r.turn_id, r.user_message_id, r.status, r.phase,
                     r.title, r.route_kind, r.summary, r.error_message, r.provider, r.model,
                     r.plan_json, nexa_snapshot_json_v1(r.artifacts_json), r.created_at, r.updated_at, r.started_at,
@@ -3658,15 +3688,15 @@ impl Database {
                     (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id) AS subtask_total,
                     (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status = 'completed') AS subtask_completed,
                     (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status = 'failed') AS subtask_failed,
-                    (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status IN ('queued', 'running')) AS subtask_running
+                    {ACTIVE_WORKERS_SQL} AS subtask_running
              FROM agent_task_runs r
              JOIN conversations c ON c.id = r.conversation_id
              JOIN conversation_turns t ON t.id = r.turn_id
              LEFT JOIN projects p ON p.id = t.launch_project_id
              LEFT JOIN messages m ON m.id = r.user_message_id
              ORDER BY r.updated_at DESC, r.created_at DESC, r.id DESC
-             LIMIT ?1",
-        )?;
+             LIMIT ?1"
+        ))?;
         let rows = stmt.query_map(rusqlite::params![bounded_limit], |row| {
             let artifacts = json_value_from_sql(row.get(13)?, 13)?;
             let run = AgentTaskRun {
@@ -3690,6 +3720,7 @@ impl Database {
                 finished_at: row.get(17)?,
             };
             let user_message_content: String = row.get(21)?;
+            let (subtask_running, worker_names) = active_workers(row, 26)?;
             Ok(AgentTaskRunListItem {
                 run,
                 conversation_title: row.get(18)?,
@@ -3700,7 +3731,8 @@ impl Database {
                 subtask_total: row.get::<_, i64>(23)?.max(0) as u32,
                 subtask_completed: row.get::<_, i64>(24)?.max(0) as u32,
                 subtask_failed: row.get::<_, i64>(25)?.max(0) as u32,
-                subtask_running: row.get::<_, i64>(26)?.max(0) as u32,
+                subtask_running,
+                worker_names,
                 artifact_kinds: task_artifact_kinds(&artifacts),
             })
         })?;
@@ -3784,6 +3816,7 @@ impl Database {
                     .get::<_, Option<String>>(25)?
                     .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
                     .unwrap_or_default();
+                let (subtask_running, worker_names) = active_workers(row, 24)?;
                 Ok(AgentTaskRunListItem {
                     run: AgentTaskRun {
                         id: row.get(0)?,
@@ -3813,7 +3846,8 @@ impl Database {
                     subtask_total: row.get::<_, i64>(21)?.max(0) as u32,
                     subtask_completed: row.get::<_, i64>(22)?.max(0) as u32,
                     subtask_failed: row.get::<_, i64>(23)?.max(0) as u32,
-                    subtask_running: row.get::<_, i64>(24)?.max(0) as u32,
+                    subtask_running,
+                    worker_names,
                     artifact_kinds,
                 })
             },
@@ -8223,12 +8257,25 @@ mod tests {
                 &run.id,
                 "Collect market facts",
                 "researcher",
-                None,
+                Some(&serde_json::json!({"name":"星河", "context":"private worker context"})),
                 Some(1600),
             )
             .unwrap();
+        let queued = db.get_agent_task_run_summary(&run.id).unwrap().unwrap();
+        assert_eq!(queued.worker_names, ["星河"]);
+        assert_eq!(queued.subtask_running, 1);
         db.mark_agent_subtask_run_started(&researcher.id, "research")
             .unwrap();
+        let fleet = db.remote_fleet(&conv.id, false).unwrap();
+        assert_eq!(fleet[0]["workerNames"], serde_json::json!(["星河"]));
+        assert!(!fleet.to_string().contains("private worker context"));
+        let tasks = db.remote_tasks(None).unwrap();
+        assert_eq!(tasks["items"][0]["workerNames"], fleet[0]["workerNames"]);
+        assert!(!tasks.to_string().contains("private worker context"));
+        assert_eq!(
+            db.list_recent_agent_task_runs(1).unwrap()[0].worker_names,
+            ["星河"]
+        );
         db.finish_agent_subtask_run(
             &researcher.id,
             "completed",
@@ -8268,6 +8315,7 @@ mod tests {
         );
         assert_eq!(row.event_count, 1);
         assert_eq!(row.subtask_total, 2);
+        assert!(row.worker_names.is_empty());
         assert_eq!(row.subtask_completed, 1);
         assert_eq!(row.subtask_failed, 1);
         assert_eq!(row.artifact_kinds, vec!["brief", "files", "verification"]);

@@ -181,11 +181,12 @@ pub(super) fn normalize_spawn_args(
         ));
     }
     args.name = trim_optional(args.name);
-    if args
-        .name
-        .as_ref()
-        .is_some_and(|name| name.chars().count() > 80 || name.chars().any(char::is_control))
-    {
+    if args.name.as_ref().is_some_and(|name| {
+        name.chars().count() > 80
+            || name.chars().any(|c| {
+                c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+    }) {
         return Err(CoreError::InvalidInput(
             "Subagent name must be plain text of at most 80 characters".into(),
         ));

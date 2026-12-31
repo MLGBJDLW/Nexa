@@ -914,7 +914,13 @@ impl WorkflowIr {
             .pointer("/items/enum")
             .and_then(serde_json::Value::as_array);
         let maximum = scope["maxItems"].as_u64().unwrap_or(u64::MAX);
+        let supports_name = batch_schema
+            .pointer("/properties/tasks/items/properties/name")
+            .is_some();
         for task in args["tasks"].as_array_mut()? {
+            if !supports_name {
+                task.as_object_mut()?.remove("name");
+            }
             let tools = task["allowed_tools"].as_array_mut()?;
             tools.retain(|name| offered.is_some_and(|names| names.contains(name)));
             tools.truncate(usize::try_from(maximum).unwrap_or(usize::MAX));
@@ -962,6 +968,7 @@ impl WorkflowIr {
                     .collect::<Vec<_>>();
                 serde_json::json!({
                     "id": node.id,
+                    "name": reconnaissance_name(&self.route_kind, user_objective, node.model_policy == ModelRoutingClass::IndependentReviewer),
                     "task": format!("{} Do not edit files; return independent findings for the parent agent.", node.title),
                     "role_id": if node.model_policy == ModelRoutingClass::IndependentReviewer { "critic" } else { "researcher" },
                     "model_policy": &node.model_policy,
@@ -3711,6 +3718,34 @@ fn tool_may_mutate_workspace(tool: &str) -> bool {
     )
 }
 
+// The host can queue work before the first model request. Use job titles
+// instead of copying user text, file names or credentials into the board.
+fn reconnaissance_name(route: &str, objective: &str, review: bool) -> &'static str {
+    let (english, chinese) = match (route, review) {
+        ("WebLookup" | "KnowledgeRetrieval" | "CollectionFocused", false) => {
+            ("Source research", "资料检索")
+        }
+        ("WebLookup" | "KnowledgeRetrieval" | "CollectionFocused", true) => {
+            ("Evidence review", "证据核查")
+        }
+        ("FileOperation", false) => ("File analysis", "文件分析"),
+        ("FileOperation", true) => ("Format review", "格式复核"),
+        (_, false) => ("Code exploration", "代码勘察"),
+        (_, true) => ("Regression review", "回归排查"),
+    };
+    if objective
+        .chars()
+        .any(|c| matches!(c, '\u{4e00}'..='\u{9fff}'))
+        && !objective
+            .chars()
+            .any(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7af}'))
+    {
+        chinese
+    } else {
+        english
+    }
+}
+
 /// Prepare detached worker calls for the same dispatch and completion
 /// pipeline used by model-initiated work. Never infer an account from text.
 pub fn assigned_worker_calls(
@@ -3732,23 +3767,29 @@ pub fn assigned_worker_calls(
     if let Some(max) = scope["maxItems"].as_u64() {
         tools.truncate(usize::try_from(max).unwrap_or(usize::MAX));
     }
-    roles.into_iter().filter(|role|
-        properties["role_id"]["enum"].as_array().is_none_or(|names| names.iter().any(|n| n.as_str() == Some(*role)))
-    ).map(|role| {
-        let task = if role == "critic" { review } else { research };
-        crate::llm::ToolCallRequest {
-            id: format!("assigned-{}", uuid::Uuid::new_v4()),
-            name: spawn.name.clone(),
-            arguments: serde_json::json!({
-                "role_id":role,
-                "task":format!("{task} Work independently. Do not edit files, send messages, delegate or operate the desktop."),
-                "context":format!("Parent objective: {}",plan.objective),
-                "expected_output":"Report concrete findings, sources, uncertainties and one check for the parent. State any access limitation.",
-                "allowed_tools":tools,
-            }).to_string(),
-            thought_signature: None,
-        }
-    }).collect()
+    let offered_roles = properties["role_id"]["enum"].as_array();
+    roles.into_iter()
+        .filter(|role| offered_roles.is_none_or(|names| names.iter().any(|n| n.as_str() == Some(*role))))
+        .map(|role| {
+            let task = if role == "critic" { review } else { research };
+            let mut args = serde_json::json!({
+                "role_id": role,
+                "task": format!("{task} Work independently. Do not edit files, send messages, delegate or operate the desktop."),
+                "context": format!("Parent objective: {}", plan.objective),
+                "expected_output": "Report concrete findings, sources, uncertainties and one check for the parent. State any access limitation.",
+                "allowed_tools": tools,
+            });
+            if properties.get("name").is_some() {
+                args["name"] = reconnaissance_name(&plan.route_kind, &plan.objective, role == "critic").into();
+            }
+            crate::llm::ToolCallRequest {
+                id: format!("assigned-{}", uuid::Uuid::new_v4()),
+                name: spawn.name.clone(),
+                arguments: args.to_string(),
+                thought_signature: None,
+            }
+        })
+        .collect()
 }
 
 // Shape automatic tasks from their source policy. The parent registry

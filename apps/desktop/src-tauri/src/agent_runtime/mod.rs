@@ -462,7 +462,7 @@ impl AgentRuntimeTurnRequest {
             } else {
                 "Omit routing to inherit the current connection and model. Use an alternate route only at the user's request."
             };
-            sections.push(format!("Use the {host} spawn_subagent tool for independent work. {route} Check launch receipts before delegating. Never count a launch or advisory suggestion as worker evidence. Child workers cannot recursively delegate."));
+            sections.push(format!("Use the {host} spawn_subagent tool for independent work. Give each new worker a short, distinct name describing its job in the user's language. {route} Check launch receipts before delegating. Never count a launch or advisory suggestion as worker evidence. Child workers cannot recursively delegate."));
         }
         let images = self
             .user_parts

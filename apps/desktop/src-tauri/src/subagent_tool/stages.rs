@@ -745,6 +745,7 @@ pub(super) async fn admit_subagent_worker(
     } = prepared.metrics;
     let parent_task_run_id = runtime.parent_task_run_id.clone();
     let role_label = subtask_role_label(args, role_profile, "Subagent");
+    let display = args.name.as_deref().unwrap_or(&role_label);
     let mut subtask = SubtaskRecorder::create(
         db,
         parent_task_run_id.as_deref(),
@@ -752,9 +753,10 @@ pub(super) async fn admit_subagent_worker(
         &role_label,
         subtask_input,
         reserved_tokens,
-        format!("Subagent queued: {call_label}"),
+        format!("Subagent queued: {display}"),
         serde_json::json!({
             "callLabel": &call_label,
+            "name": &args.name,
             "role": role_label,
             "task": &args.task,
             "modelPolicy": &args.model_policy,
@@ -800,6 +802,7 @@ pub(super) async fn admit_subagent_worker(
             let output = serde_json::json!({
                 "kind": "subagent_run_error",
                 "callLabel": &call_label,
+                "name": &args.name,
                 "error": err.to_string(),
                 "preflight": subagent_preflight_failure_from_error(&err),
             });
@@ -807,17 +810,18 @@ pub(super) async fn admit_subagent_worker(
                 "failed",
                 Some(&output),
                 Some(&err.to_string()),
-                Some(format!("Subagent failed: {call_label}")),
+                Some(format!("Subagent failed: {display}")),
             );
             return Err(err);
         }
     };
     if let Err(err) = subtask.mark_started(
         "running",
-        format!("Subagent started: {call_label}"),
+        format!("Subagent started: {display}"),
         serde_json::json!({
             "subtaskRunId": &subtask_run_id,
             "callLabel": &call_label,
+            "name": &args.name,
             "reservedTokens": reserved_tokens,
             "queueWaitMs": execution_slots.queue_wait_ms,
         }),
@@ -826,11 +830,12 @@ pub(super) async fn admit_subagent_worker(
         return Err(err);
     }
     subtask.emit(
-        format!("Subagent connecting: {call_label}"),
+        format!("Subagent connecting: {display}"),
         "connecting",
         &serde_json::json!({
             "subtaskRunId": &subtask_run_id,
             "callLabel": &call_label,
+            "name": &args.name,
         }),
     );
     Ok(AdmittedSubagentWorker {

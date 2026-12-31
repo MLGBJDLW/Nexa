@@ -198,6 +198,7 @@ export interface AgentTaskRun {
 }
 
 export interface AgentTaskRunListItem {
+  workerNames?: string[];
   run: AgentTaskRun;
   conversationTitle?: string | null;
   projectId?: string | null;

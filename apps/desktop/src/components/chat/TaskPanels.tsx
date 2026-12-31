@@ -2,6 +2,7 @@ import type { WorkflowAutomation } from "../../types/workflows";
 import { ConversationScheduleBadge, ConversationSchedules } from "./ConversationSchedules";
 import { AlertTriangle, CheckCircle2, ChevronDown, Circle, ClipboardList, GitBranch, Loader2, ShieldCheck, Target, XCircle } from 'lucide-react';
 import { advisorPending, type AdvisorReceipt } from '../../lib/streaming/taskTimeline';
+import { workerReceipt, workerText } from '../../lib/workerLabels';
 import {
   useCallback,
   useEffect,
@@ -184,6 +185,8 @@ function VerificationRow({ check }: { check: VerificationCheckArtifact }) {
 
 export function SubtaskRow({ subtask, onOpen }: { subtask: SubtaskRunArtifact; onOpen?: (subtask: SubtaskRunArtifact) => void }) {
   const { t } = useTranslation();
+  const title = subtask.label || t('chat.helperDefaultLabel');
+  const task = subtask.name && workerText(subtask.task);
   let icon = <Circle className="h-3 w-3 text-text-tertiary" />;
   let tone = 'text-text-secondary';
 
@@ -203,10 +206,11 @@ export function SubtaskRow({ subtask, onOpen }: { subtask: SubtaskRunArtifact; o
       title={subtask.runtimeState === 'unverified' ? t('chat.subagentUnverifiedHint') : undefined}>
       <span className="mt-0.5 shrink-0">{icon}</span>
       <div className="min-w-0 flex-1">
-        {onOpen ? <button type="button" onClick={() => onOpen(subtask)} className={`block w-full rounded text-left text-xs underline-offset-2 hover:underline focus-visible:outline-accent ${tone}`} title={t('chat.subagentWorkspace')}><span className="line-clamp-2 break-words">{compactTaskLabel(subtask.label)}</span></button>
-          : <div className={`line-clamp-2 break-words text-xs ${tone}`}>{compactTaskLabel(subtask.label)}</div>}
+        {onOpen ? <button type="button" onClick={() => onOpen(subtask)} className={`block w-full rounded text-left text-xs underline-offset-2 hover:underline focus-visible:outline-accent ${tone}`} title={t('chat.subagentWorkspace')}><span className="line-clamp-2 break-words">{title}</span></button>
+          : <div className={`line-clamp-2 break-words text-xs ${tone}`}>{title}</div>}
+        {task && task !== title && <div className="mt-0.5 truncate text-[11px] text-text-secondary">{task}</div>}
         <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-text-tertiary">
-          {subtask.role && <span>{compactTaskLabel(subtask.role, 32)}</span>}
+          {subtask.role && subtask.role !== title && <span>{compactTaskLabel(subtask.role, 32)}</span>}
           <span>{subtask.runtimeState === 'unverified' ? t('chat.subagentStatusUnverified') : subtaskStatusLabel(subtask.status, t)}</span>
           {subtask.tokenBudget != null && (
             <span>{t('chat.subtasksTokenBudget', { count: subtask.tokenBudget.toLocaleString() })}</span>
@@ -214,7 +218,7 @@ export function SubtaskRow({ subtask, onOpen }: { subtask: SubtaskRunArtifact; o
         </div>
         {(subtask.errorMessage || subtask.result) && (
           <div className="mt-0.5 line-clamp-2 text-[11px] text-text-tertiary">
-            {compactTaskLabel(subtask.errorMessage || subtask.result || '', 120)}
+            {compactTaskLabel(workerReceipt(subtask.errorMessage || subtask.result || '', title), 120)}
           </div>
         )}
       </div>

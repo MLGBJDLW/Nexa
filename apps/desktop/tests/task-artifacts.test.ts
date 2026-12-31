@@ -102,3 +102,14 @@ assert(unverified[0].status === 'running' && unverified[0].runtimeState === 'unv
 const liveCapsule = findLatestSubtaskArtifacts([], [spawn], undefined, [], true);
 assert(liveCapsule[0].runtimeState === 'live', 'active parent authority permits live capsule feedback');
 assert(findLatestSubtaskArtifacts([], [spawn, observed])[0].runtimeState === 'terminal', 'observed terminal state remains verified after parent ends');
+
+const handles = ['subagent-a8923ebe-7616-4869-8f3e-db55a17e9aa4','subagent-0123456789abcdef0123456789abcdef'];
+const restoredNames = findLatestSubtaskArtifacts([], [], {subtasks:handles.map((agentId, index) => ({
+  id:'row-' + index, parentRunId:'parent', label:agentId, role:'researcher', status:'completed',
+  input:{callLabel:agentId, agentId, task:longTask, name:index ? undefined : '星河'},
+  output:{run:{name:'星河'}},
+}))});
+assert(restoredNames.map(row => row.label).join('/') === '星河/星河 · 2', 'same-name workers retain distinct visible labels');
+assert(restoredNames.every((row, i) => row.lifecycleId === handles[i] && row.rowId === 'row-'+i), 'display names never change control IDs');
+const legacy = extractSubtaskArtifacts({subtasks:[{id:'row',label:handles[0],role:'Reviewer',input:{task:handles[1]}}]});
+assert(legacy[0].label === 'Reviewer', 'opaque names and tasks fall back to the semantic role');

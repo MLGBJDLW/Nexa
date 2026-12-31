@@ -2,6 +2,7 @@ import { Link } from 'react-router';
 import { Activity, ClipboardCheck, MessageCircleQuestion } from 'lucide-react';
 import { useCallback, type ReactNode } from 'react';
 import { useTranslation } from '../../i18n';
+import { workerNames, workerReceipt } from '../../lib/workerLabels';
 import { useAttentionInbox } from '../../lib/useAttentionInbox';
 import type { AttentionItem } from '../../lib/attentionInbox';
 import type { AgentTaskRunListItem } from '../../types/conversation';
@@ -27,11 +28,11 @@ export function AttentionRows({ items, onOpen }: { items: readonly AttentionItem
 
 function RunRows({ runs }: { runs: AgentTaskRunListItem[] }) {
   const { t } = useTranslation();
-  return runs.map(({ run, projectName, conversationTitle, subtaskRunning }) => <Link key={run.id}
+  return runs.map(({ run, projectName, conversationTitle, subtaskRunning, workerNames: names }) => <Link key={run.id}
     to={'/tasks?runId=' + encodeURIComponent(run.id)} className="block space-y-1 rounded-lg border border-border bg-surface-1 p-3 hover:border-accent/45">
-    <p className="break-words text-sm font-semibold">{run.title || conversationTitle || run.id}</p>
+    <p className="break-words text-sm font-semibold">{workerReceipt(run.title || conversationTitle || t('remote.conversation'), t('chat.helperDefaultLabel'))}</p>
     <p className="break-words text-xs text-text-secondary">{[projectName, run.model].filter(Boolean).join(' · ')}</p>
-    {subtaskRunning > 0 && <p className="text-xs text-accent">{t('chat.subtasksRunningCount', { count: String(subtaskRunning) })}</p>}
+    {subtaskRunning > 0 && <p className="break-words text-xs text-accent">{[t('chat.subtasksRunningCount', { count: String(subtaskRunning) }), workerNames(names)].filter(Boolean).join(' · ')}</p>}
   </Link>);
 }
 

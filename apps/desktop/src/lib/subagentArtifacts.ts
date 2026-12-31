@@ -1,5 +1,6 @@
 import type { ActivityEvent, ArtifactPayload, ConversationMessage } from '../types/conversation';
 import type { ToolCallEvent } from './streaming/protocol';
+import { workerText } from './workerLabels';
 
 export interface SubagentUsage {
   promptTokens?: number;
@@ -267,6 +268,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 export interface SubagentLifecycleProjection {
+  name?: string | null;
   effectiveModel: string | null;
   runtimeIdentity: SubagentRuntimeIdentity | null;
   preflight: SubagentPreflightReport | null;
@@ -300,6 +302,7 @@ export function projectSubagentLifecycle(
   let runtimeIdentity: SubagentRuntimeIdentity | null = null;
   let preflight: SubagentPreflightReport | null = null;
   let effectiveModelBudgets: SubagentEffectiveModelBudgets | null = null;
+  let name: string | null = null;
   const seen = new Set<string>();
 
   for (const event of [...(events ?? [])].sort((a, b) => a.seq - b.seq)) {
@@ -313,6 +316,7 @@ export function projectSubagentLifecycle(
     if (status === 'done' || status === 'error' || status === 'cancelled') continue;
     const kind = typeof envelope.subagentEvent === 'string' ? envelope.subagentEvent : '';
     const detail = asRecord(envelope.detail);
+    if (kind === 'spawned') name = workerText(detail?.name);
     if (kind === 'progress' && detail) {
       runtimeIdentity = parseRuntimeIdentity(detail.runtimeIdentity) ?? runtimeIdentity;
       effectiveModel = typeof detail.effectiveModel === 'string' ? detail.effectiveModel : effectiveModel;
@@ -357,7 +361,7 @@ export function projectSubagentLifecycle(
     }
   }
   if (status !== 'running') lifecyclePhase = null;
-  return { status, artifact, streamedResult, thinking, errorMessage, lifecyclePhase, effectiveModel, runtimeIdentity, preflight, effectiveModelBudgets };
+  return { status, name, artifact, streamedResult, thinking, errorMessage, lifecyclePhase, effectiveModel, runtimeIdentity, preflight, effectiveModelBudgets };
 }
 
 /** Project each worker independently when a batch shares one parent tool call. */
@@ -395,7 +399,7 @@ export function projectSubagentLifecycleRuns(
       runs.push({
         ...buildRunFromArtifact(projection.artifact, agentId),
         runtimeIdentity: projection.artifact.runtimeIdentity ?? projection.runtimeIdentity,
-        name: projection.artifact.name ?? name,
+        name: workerText(projection.artifact.name, name),
         status: projection.status ?? 'done',
         runtimeState: projection.status === 'running' ? 'live' : 'terminal',
         lifecyclePhase: projection.lifecyclePhase,
@@ -862,7 +866,10 @@ export function extractSubagentBatchArtifact(value: unknown): SubagentBatchArtif
     failedRuns: asNumber(record.failedRuns) ?? undefined,
     budgetBefore: parseBudgetSnapshot(record.budgetBefore),
     budgetAfter: parseBudgetSnapshot(record.budgetAfter),
-    runs,
+    runs: runs.map(run => {
+      const worker = lifecycleWorkers?.find(worker => worker.workerId === run.id || worker.agentId === run.id);
+      return { ...run, name: workerText(run.name, worker?.name) };
+    }),
   };
 }
 
@@ -944,7 +951,7 @@ export function buildSubagentRun(
     lifecyclePhase: lifecycle.lifecyclePhase
       ?? (artifact?.status === 'queued' ? 'queued' : null),
     task,
-    name: artifact?.name ?? parsedArgs?.name ?? null,
+    name: workerText(artifact?.name, lifecycle.name, initialArtifact?.name, parsedArgs?.name),
     roleId: artifact?.roleId ?? parsedArgs?.roleId ?? null,
     roleName: artifact?.roleName ?? null,
     role: artifact?.role ?? parsedArgs?.role ?? null,

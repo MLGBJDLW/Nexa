@@ -78,8 +78,9 @@ export const TaskBoard = memo(function TaskBoard({
       taskRun?.artifacts,
       taskEvents,
       isStreaming,
+      t('chat.helperDefaultLabel'),
     ),
-    [taskMessages, taskEvents, taskRun?.artifacts, toolCalls, isStreaming],
+    [taskMessages, taskEvents, taskRun?.artifacts, toolCalls, isStreaming, t],
   );
 
   const launch = taskMessages.find(row=>row.id===taskRun?.userMessageId)?.artifacts;

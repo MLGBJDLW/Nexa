@@ -2,6 +2,7 @@ import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } 
 import { Check, ChevronDown, CircleAlert, Loader2, Terminal } from 'lucide-react';
 import { StreamingMarkdown } from '../../components/chat/StreamingMarkdown';
 import { AdvisorReviewRow } from '../../components/chat/AdvisorReviewRow';
+import { requestedWorkerName, workerReceipt } from '../../lib/workerLabels';
 import type { AdvisorReview } from '../../lib/streaming/taskTimeline';
 import { useTranslation } from '../../i18n';
 import { stripFollowupBlocks } from '../../lib/followupSuggestions';
@@ -75,7 +76,8 @@ function mergeActivity(saved: RemoteTimelineItem[], live: RemoteTimelineItem[]) 
 function ToolStep({ tool, running }: { tool: Extract<RemoteTimelineItem, { kind: 'tool' }>['tool']; running: boolean }) {
   const { t } = useTranslation();
   const plan = tool.toolName === 'update_plan';
-  const progress = visibleToolProgress(tool.progressNote);
+  const name = requestedWorkerName(tool.toolName, tool.arguments);
+  const progress = workerReceipt(visibleToolProgress(tool.progressNote), name || t('chat.helperDefaultLabel'));
   const details = Boolean(progress || tool.arguments || tool.content);
   const label = <>
     {tool.isError || isUnsuccessfulToolCallStatus(tool.status)
@@ -83,7 +85,7 @@ function ToolStep({ tool, running }: { tool: Extract<RemoteTimelineItem, { kind:
       : tool.status === 'completed' ? <Check size={15} className="shrink-0 text-success" />
         : running && tool.status !== 'recorded' ? <Loader2 size={15} className="shrink-0 animate-spin text-accent" />
           : <Terminal size={15} className="shrink-0 text-text-tertiary" />}
-    <span className="min-w-0 flex-1 break-words font-mono text-xs">{plan ? t('chat.taskBoardDetails') : tool.toolName}</span>
+    <span className="min-w-0 flex-1 break-words font-mono text-xs">{plan ? t('chat.taskBoardDetails') : [tool.toolName, name].filter(Boolean).join(' · ')}</span>
   </>;
   if (!details) return <div className="remote-tool flex items-center gap-2.5" data-timeline-kind="tool">{label}</div>;
   return <details className="remote-tool" data-timeline-kind="tool">
@@ -103,7 +105,7 @@ function activitySummary(items: RemoteTimelineItem[]): string {
       const previous = items[index - 1];
       const note = compactActivityLabel(visibleToolProgress(item.tool.progressNote))
         || (previous?.kind === 'thinking' ? thinkingSummary(previous.text) : '');
-      return note || compactActivityLabel(item.tool.toolName.replace(/_/g, ' '));
+      return requestedWorkerName(item.tool.toolName, item.tool.arguments) || note || compactActivityLabel(item.tool.toolName.replace(/_/g, ' '));
     }
     if (item.kind === 'thinking') {
       const summary = thinkingSummary(item.text);
@@ -117,7 +119,7 @@ type ActivityItem = Exclude<RemoteTimelineItem, { kind: 'advisorReview' }>;
 function ActivityGroup({ items, running }: { items: ActivityItem[]; running: boolean }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const summary = !expanded && activitySummary(items);
+  const summary = !expanded && workerReceipt(activitySummary(items), t('chat.helperDefaultLabel'));
   return <details className="remote-activity" data-testid="remote-turn-activity" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs text-text-secondary">
       <ChevronDown aria-hidden="true" size={14} className={expanded ? 'shrink-0' : 'shrink-0 -rotate-90'} />

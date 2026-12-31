@@ -233,22 +233,21 @@ impl Database {
     ) -> Result<Value, CoreError> {
         self.require_remote_conversation(conversation_id)?;
         let conn = self.conn();
-        let mut query = conn.prepare(
-            "SELECT r.id,c.id,r.title,r.status,r.phase,
-                (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id=r.id
-                    AND s.status IN ('queued','running','cancelling'))
+        let mut query = conn.prepare(&format!(
+            "SELECT r.id,c.id,r.title,r.status,r.phase,{}
              FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
              WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*'
              AND (c.id=?1 OR (?2 AND c.project_id=(SELECT project_id FROM conversations WHERE id=?1)))
              AND r.status IN ('running','queued','cancelling','waiting_approval','awaiting_user_input','paused')
-             ORDER BY r.updated_at DESC,r.id DESC"
-        )?;
+             ORDER BY r.updated_at DESC,r.id DESC", super::ACTIVE_WORKERS_SQL
+        ))?;
         let runs = query
             .query_map(params![conversation_id, include_project], |row| {
+                let (workers, names) = super::active_workers(row, 5)?;
                 Ok(json!({
                     "id":row.get::<_,String>(0)?, "conversationId":row.get::<_,String>(1)?,
                     "title":row.get::<_,String>(2)?, "status":row.get::<_,String>(3)?,
-                    "phase":row.get::<_,String>(4)?, "workers":row.get::<_,i64>(5)?
+                    "phase":row.get::<_,String>(4)?, "workers":workers, "workerNames":names
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -286,27 +285,29 @@ impl Database {
         scheduled_today: bool,
     ) -> Result<Value, CoreError> {
         let conn = self.conn();
-        let mut query = conn.prepare(
+        let mut query = conn.prepare(&format!(
             "SELECT r.id, r.conversation_id, substr(COALESCE(NULLIF(r.title,''), NULLIF(c.title,''), r.model),1,180),
-                    r.status, r.updated_at, r.created_at
+                    r.status, r.updated_at, r.created_at, CASE WHEN r.finished_at IS NULL THEN {} ELSE '[]' END
              FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
              WHERE c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*' AND c.archived_at IS NULL
                AND (?4 = 0 OR EXISTS (SELECT 1 FROM workflow_automation_runs w
                     WHERE w.task_run_id = r.id AND w.scheduled_for IS NOT NULL
                       AND date(COALESCE(w.finished_at, w.created_at),'localtime') = date('now','localtime')))
                AND (?1 IS NULL OR (r.updated_at,r.created_at,r.id)<(?1,?2,?3))
-             ORDER BY r.updated_at DESC,r.created_at DESC,r.id DESC LIMIT 51"
-        )?;
+             ORDER BY r.updated_at DESC,r.created_at DESC,r.id DESC LIMIT 51", super::ACTIVE_WORKERS_SQL
+        ))?;
         let [updated, created, id] = before
             .as_ref()
             .map(|cursor| cursor.each_ref().map(String::as_str).map(Some))
             .unwrap_or([None; 3]);
         let mut items = query
             .query_map(params![updated, created, id, scheduled_today], |row| {
+                let (_, names) = super::active_workers(row, 6)?;
                 Ok(json!({
                     "id":row.get::<_,String>(0)?, "conversationId":row.get::<_,String>(1)?,
                     "title":row.get::<_,Option<String>>(2)?, "status":row.get::<_,String>(3)?,
-                    "updatedAt":row.get::<_,String>(4)?, "createdAt":row.get::<_,String>(5)?
+                    "updatedAt":row.get::<_,String>(4)?, "createdAt":row.get::<_,String>(5)?,
+                    "workerNames":names
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;

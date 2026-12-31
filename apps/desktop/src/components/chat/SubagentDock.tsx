@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeft, Bot, Loader2, RefreshCw, Send, Square } from 'lucide-react';
 import { useTranslation } from '../../i18n';
-import { compactTaskLabel, type SubtaskRunArtifact } from '../../lib/taskArtifacts';
+import type { SubtaskRunArtifact } from '../../lib/taskArtifacts';
+import { workerText } from '../../lib/workerLabels';
 import { subagentRecord, SubagentJournalProjection, type SubagentWorkspacePage } from '../../lib/subagentWorkspace';
 import { subagentRouteIdentity } from '../../lib/subagentArtifacts';
 import { StreamingMarkdown } from './StreamingMarkdown';
@@ -102,6 +103,9 @@ export function SubagentDock({ conversationId, subtask, onClose, onStatus, draft
   const legacyOutputOuter = subagentRecord(page?.legacyRun?.output);
   const legacyOutput = subagentRecord(legacyOutputOuter.run ?? legacyOutputOuter);
   const task = projection.task || (typeof legacyInput.task === 'string' ? legacyInput.task : '');
+  const current = workers.find(item => (item.rowId || item.lifecycleId || item.id) === id);
+  const title = (current?.name && current.label) || workerText(projection.name, legacyInput.name, legacyOutput.name,
+    current?.label, task, projection.role, page?.legacyRun?.role) || t('chat.subagentWorkspace');
   const result = projection.result || (typeof legacyOutput.result === 'string' ? legacyOutput.result : '');
   const identity = projection.identity ?? subagentRouteIdentity(legacyOutput) ?? subagentRouteIdentity(legacyInput);
   const routeLabel = identity ? `${identity.provider} · ${identity.model}` : '';
@@ -112,7 +116,7 @@ export function SubagentDock({ conversationId, subtask, onClose, onStatus, draft
         <button ref={closeRef} type="button" className="rounded p-2 hover:bg-surface-3" aria-label={t('chat.subagentClose')} title={t('chat.subagentCloseHint')} onClick={onClose}><ArrowLeft size={16} /></button>
         <Bot className="h-5 w-5 shrink-0 text-accent" />
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold">{compactTaskLabel(task) || t('chat.subagentWorkspace')}</h2>
+          <h2 className="truncate text-sm font-semibold">{title}</h2>
           {routeLabel && <p data-testid="subagent-workspace-route" title={routeLabel} className="mt-1 break-words text-xs font-medium text-text-primary [overflow-wrap:anywhere]">{routeLabel}</p>}
           <div className="mt-1 flex items-center gap-1.5 text-xs text-text-secondary" role="status">{page?.canControl && <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />}{projection.role && `${projection.role} · `}{statusLabel}</div>
           {projection.pendingParentVerification.length > 0 && <p className="mt-1 text-[11px] text-text-tertiary">{t('chat.subagentParentVerification')}</p>}
@@ -122,7 +126,7 @@ export function SubagentDock({ conversationId, subtask, onClose, onStatus, draft
       {workers.length > 1 && onSelect && <select aria-label={t('chat.subtasksLabel')} value={id}
         className="mx-3 mt-2 shrink-0 rounded-md border border-border bg-surface-2 px-2 py-1 text-xs"
         onChange={event => { const next = workers.find(task => (task.rowId || task.lifecycleId || task.id) === event.target.value); if (next) onSelect(next); }}>
-        {workers.map(task => { const key = task.rowId || task.lifecycleId || task.id; return <option key={key} value={key}>{compactTaskLabel(task.label) || key}</option>; })}
+        {workers.map(task => { const key = task.rowId || task.lifecycleId || task.id; return <option key={key} value={key}>{task.label || t('chat.helperDefaultLabel')}</option>; })}
       </select>}
       <div ref={scrollRef} className="min-h-0 flex-auto space-y-4 overflow-y-auto p-4 text-sm" onScroll={event => { const el = event.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
         <details open className="rounded-lg border border-border bg-surface-2 p-3"><summary className="cursor-pointer text-xs font-medium text-text-secondary">{t('chat.subagentTask')}</summary><p className="mt-2 whitespace-pre-wrap break-words">{task}</p></details>

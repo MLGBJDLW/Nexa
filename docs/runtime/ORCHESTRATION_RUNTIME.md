@@ -400,9 +400,12 @@ adopted or automatically replayed. Isolated write verification retains its own
 source scope.
 
 `spawn_subagent` and each batch worker accept an optional plain-text `name`.
-Names may contain Unicode and may repeat. Stable agent/session IDs still own
-controls, accounting and history; a resumed session inherits its saved display
-name unless the caller supplies a new one.
+The parent chooses a short job title in the user's language. Host-initiated
+research and review receive job titles before dispatch. The board disambiguates
+repeated names with a number and uses a brief task or role for unnamed workers.
+A resumed session inherits its saved name unless the parent supplies a new one.
+Stable IDs own controls, accounting and history. The Fleet summary projects
+only active worker names and counts without transferring their assignments.
 
 Delegated roles describe the work and never silently select an auxiliary model.
 An omitted route inherits the parent's account, provider and model, including

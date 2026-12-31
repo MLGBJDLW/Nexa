@@ -2,6 +2,7 @@ import { lazy, Suspense, useId, useRef, useState } from 'react';
 import { Link, useInRouterContext } from 'react-router';
 import { Check, ChevronDown, FileDiff, FileText, GitBranch, Trophy, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+import { distinctWorkerLabels, workerText } from '../../lib/workerLabels';
 import { type CandidateClient, candidateKey, desktopCandidates, undecided, type WorkerCandidate } from './fleetData';
 const CandidateDocumentReview = lazy(() => import('./CandidateDocumentReview').then(module => ({ default: module.CandidateDocumentReview })));
 
@@ -10,19 +11,21 @@ export function CandidateCards({ candidates, client = desktopCandidates, onDecis
   client?: CandidateClient;
   onDecision: () => void;
 }) {
-  const pending = new Map(candidates.filter(undecided).map(row => [candidateKey(row), row.label || row.id]));
+  const { t } = useTranslation();
+  const titles = distinctWorkerLabels(candidates.map(row => workerText(row.label) || t('taskCenter.candidates')));
+  const pending = new Map(candidates.flatMap((row, i) => undecided(row) ? [[candidateKey(row), titles[i]] as const] : []));
   return <div className="grid min-w-0 grid-cols-1 items-start gap-2 md:[grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr))]">
-    {candidates.map(candidate => {
+    {candidates.map((candidate, i) => {
       const prerequisites = (candidate.prerequisiteIds ?? []).flatMap(id => {
         const label = pending.get(candidateKey({ conversationId: candidate.conversationId, id }));
         return label ? [label] : [];
       });
-      return <CandidateCard key={candidateKey(candidate) + (candidate.privacyRevision ?? '')} candidate={candidate} prerequisites={prerequisites} client={client} onDecision={onDecision}/>;
+      return <CandidateCard key={candidateKey(candidate) + (candidate.privacyRevision ?? '')} candidate={candidate} title={titles[i]} prerequisites={prerequisites} client={client} onDecision={onDecision}/>;
     })}
   </div>;
 }
 
-function CandidateCard({ candidate, prerequisites, client, onDecision }: { candidate: WorkerCandidate; prerequisites: string[]; client: CandidateClient; onDecision: () => void }) {
+function CandidateCard({ candidate, title, prerequisites, client, onDecision }: { candidate: WorkerCandidate; title: string; prerequisites: string[]; client: CandidateClient; onDecision: () => void }) {
   const { t, locale } = useTranslation();
   const canNavigate = useInRouterContext();
   const blockerDescription = useId();
@@ -71,8 +74,8 @@ function CandidateCard({ candidate, prerequisites, client, onDecision }: { candi
   };
   const Icon = candidate.mode === 'git_worktree' ? GitBranch : FileText;
   const button = 'inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-surface-2 disabled:opacity-50';
-  return <article data-testid="fleet-candidate" className={'min-w-0 space-y-2 rounded-lg border border-border bg-surface-1 p-3' + (open ? ' md:col-span-full' : '')}>
-    <h3 className="flex items-start gap-2 break-words text-sm font-semibold"><Icon size={15} className="mt-0.5 shrink-0 text-accent"/>{candidate.label || t('taskCenter.candidates')}</h3>
+  return <article aria-label={title} data-testid="fleet-candidate" className={'min-w-0 space-y-2 rounded-lg border border-border bg-surface-1 p-3' + (open ? ' md:col-span-full' : '')}>
+    <h3 className="flex items-start gap-2 break-words text-sm font-semibold"><Icon size={15} className="mt-0.5 shrink-0 text-accent"/>{title}</h3>
     {canNavigate && candidate.conversationTitle && <Link className="block truncate text-xs text-accent hover:underline" to={'/chat/' + encodeURIComponent(candidate.conversationId)}>{candidate.conversationTitle}</Link>}
     {review && <div className="space-y-2 text-xs">
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-text-secondary">

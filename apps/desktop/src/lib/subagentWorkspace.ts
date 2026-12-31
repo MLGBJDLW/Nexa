@@ -4,6 +4,7 @@ import { appendReplyTraceEvent, appendThinkingTraceEvent, applyStreamBlockDelta,
 import { appendStatusTraceEvent, applyStreamResetProjection, finishProjectedTools } from './streaming/terminalProjection';
 import { applyToolRunEvent } from './streaming/toolProjection';
 import { parseRuntimeIdentity, subagentRouteIdentity, type SubagentRuntimeIdentity } from './subagentArtifacts';
+import { workerText } from './workerLabels';
 
 export interface SubagentWorkspacePage {
   agentId: string | null;
@@ -23,6 +24,7 @@ function text(value: unknown): string { return typeof value === 'string' ? value
 export class SubagentJournalProjection {
   readonly state = createDefaultState();
   task = '';
+  name = '';
   role = '';
   result = '';
   cursor = 0;
@@ -50,8 +52,13 @@ export class SubagentJournalProjection {
       const observed = parseRuntimeIdentity(detail.runtimeIdentity) ?? parseRuntimeIdentity(result.runtimeIdentity);
       if (observed) { this.identity = observed; this.observedIdentity = true; }
       else if (!this.observedIdentity) this.identity = subagentRouteIdentity(detail) ?? subagentRouteIdentity(result) ?? this.identity;
-      if (kind === 'spawned') { this.task = text(detail.task); this.role = text(detail.role); }
-      else if (kind === 'stream') {
+      if (kind === 'spawned' || kind === 'completed' || kind === 'failed' || kind === 'cancelled') {
+        this.name = workerText(detail.name, result.name) || this.name;
+        this.role = workerText(detail.role, result.roleName, result.role) || this.role;
+        this.task = text(detail.task) || text(result.task) || this.task;
+      }
+      if (kind === 'spawned') continue;
+      if (kind === 'stream') {
         const event = record(detail.event);
         const channel = event.channel === 'thinking' ? 'thinking' : 'answer';
         if (event.type === 'streamBlockDelta' || event.type === 'streamBlockSnapshot') {
