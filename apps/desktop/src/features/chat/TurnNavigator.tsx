@@ -1,6 +1,6 @@
 import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type CSSProperties, type KeyboardEvent, type PointerEvent,
+  type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject,
 } from 'react';
 import { useTranslation } from '../../i18n';
 import './turnNavigator.css';
@@ -13,6 +13,7 @@ export interface TurnNavigationItem {
 }
 
 const MAX_TICKS = 39;
+const DESKTOP_HEIGHT = 332;
 const clamp = (x: number, min: number, max: number) => Math.min(max, Math.max(min, x));
 
 /** Sample only the paint surface. All indices remain individually addressable. */
@@ -49,7 +50,8 @@ function excerpt(item: TurnNavigationItem) {
 }
 
 type Gesture = {
-  id: number; x: number; y: number; initial: number;
+  id: number; y: number; initial: number;
+  slot: number; stops: number[];
   top: number; height: number; left: number;
   index: number; moved: boolean; precision: { index: number; y: number } | null;
 };
@@ -57,13 +59,14 @@ type Gesture = {
 type Preview = { index: number; mode: 'hover' | 'focus' | 'drag' | 'precision' };
 
 export const TurnNavigator = memo(function TurnNavigator({
-  items, activeId, onSelect, messageAreaLabel, compact,
+  items, activeId, onSelect, messageAreaLabel, compact, viewport,
 }: {
   items: readonly TurnNavigationItem[];
   activeId: string | null;
   onSelect: (id: string) => void;
   messageAreaLabel: string;
-  compact?: { top: number; height: number };
+  compact?: { top: number; height: number; right: number };
+  viewport?: RefObject<HTMLElement | null>;
 }) {
   const { t, locale } = useTranslation();
   const count = items.length;
@@ -75,9 +78,27 @@ export const TurnNavigator = memo(function TurnNavigator({
   const swallowClick = useRef(false);
   const [peek, setPeek] = useState<Preview | null>(null);
   const preview = peek && peek.index < count ? peek : null;
-  // Make each phone mark distinct even with the keyboard or composer open.
-  // The drag still reaches every turn, including those between sampled marks.
-  const totalSlots = Math.min(count, MAX_TICKS, compact ? Math.max(4, Math.floor(compact.height / 9)) : MAX_TICKS);
+  // A short window, a tall composer or an open panel can leave much less
+  // usable height than the window suggests. Keep both endpoints and the
+  // two-line preview inside the actual scroller.
+  const [desktopHeight, setDesktopHeight] = useState(DESKTOP_HEIGHT);
+  const multiple = count > 1;
+  useEffect(() => {
+    const view = viewport?.current;
+    if (!view || !multiple) return;
+    const measure = () => setDesktopHeight(Math.floor(Math.min(DESKTOP_HEIGHT, view.clientHeight - 116, window.innerHeight * 0.42)));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(view);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [multiple, viewport]);
+  const height = compact?.height ?? desktopHeight;
+  const visible = multiple && height >= Math.min(count, 4) * 8;
+  const totalSlots = Math.min(count, MAX_TICKS, Math.max(4, Math.floor(height / (compact ? 9 : 8.5))));
   const stops = useMemo(() => visibleStops(count, active, preview?.index ?? null, totalSlots),
     [count, active, preview?.index, totalSlots]);
   const activeSlot = stops.indexOf(active);
@@ -90,6 +111,7 @@ export const TurnNavigator = memo(function TurnNavigator({
     if (frame.current != null) cancelAnimationFrame(frame.current);
     frame.current = null;
     pendingFocus.current = null;
+    if (drag.current) swallowClick.current = true;
     drag.current = null;
     setPeek(null);
   }, []);
@@ -100,7 +122,7 @@ export const TurnNavigator = memo(function TurnNavigator({
   const lastId = items[count - 1]?.id;
   useLayoutEffect(() => {
     hide();
-  }, [hide, firstId, lastId, count, totalSlots]);
+  }, [hide, firstId, lastId, count, totalSlots, visible]);
   useEffect(() => {
     window.addEventListener('blur', hide);
     return () => {
@@ -115,8 +137,8 @@ export const TurnNavigator = memo(function TurnNavigator({
     if (!button) return;
     pendingFocus.current = null;
     button.focus({ preventScroll: true });
-  }, [stops]);
-  if (count < 2) return null;
+  }, [stops, preview?.mode]);
+  if (!visible) return null;
 
   function keyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key === 'Escape') {
@@ -154,7 +176,8 @@ export const TurnNavigator = memo(function TurnNavigator({
     swallowClick.current = false;
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = {
-      id: event.pointerId, x: event.clientX, y: event.clientY, initial: index, index,
+      id: event.pointerId, y: event.clientY, initial: index, index,
+      stops, slot: stops.indexOf(index),
       moved: false, precision: null, top: rect.top, height: rect.height, left: rect.left,
     };
     setPeek({ index, mode: 'drag' });
@@ -162,17 +185,22 @@ export const TurnNavigator = memo(function TurnNavigator({
 
   function update(event: PointerEvent<HTMLElement>, state: Gesture) {
     const dy = event.clientY - state.y;
-    if (!state.moved && Math.hypot(event.clientX - state.x, dy) < 3) return;
+    const precise = count > state.stops.length && event.clientX < state.left - 22;
+    if (!state.moved && !precise && Math.abs(dy) < 3) return;
     state.moved = true;
     // Moving away from the edge switches to single-turn increments. This
     // gives even a 5,000-turn thread precise control without tiny hit boxes.
-    if (count > totalSlots && event.clientX < state.left - 22) {
+    if (precise) {
       state.precision ??= { index: state.index, y: event.clientY };
       state.index = clamp(state.precision.index + Math.round((event.clientY - state.precision.y) / 5), 0, count - 1);
     } else {
       state.precision = null;
-      const slot = (event.clientY - state.top) * stops.length / state.height - 0.5;
-      state.index = clamp(Math.round(slot * (count - 1) / (stops.length - 1)), 0, count - 1);
+      // Active and preview markers displace sampled indices. Interpolate
+      // between the actual markers present at pointer-down so moving into
+      // precision mode cannot jump to a different turn on the same line.
+      const slot = clamp(state.slot + dy * state.stops.length / state.height, 0, state.stops.length - 1);
+      const lo = Math.floor(slot), hi = Math.ceil(slot);
+      state.index = Math.round(state.stops[lo] + (slot - lo) * (state.stops[hi] - state.stops[lo]));
     }
   }
 
@@ -196,6 +224,9 @@ export const TurnNavigator = memo(function TurnNavigator({
     const index = state.moved ? state.index : state.initial;
     swallowClick.current = true;
     hide();
+    if (event.pointerType === 'mouse' && event.currentTarget.contains(document.activeElement)) {
+      pendingFocus.current = index;
+    }
     if (event.pointerType === 'mouse' && event.clientX >= state.left && event.clientY >= state.top &&
         event.clientY <= state.top + state.height) setPeek({ index, mode: 'hover' });
     onSelect(items[index].id);
@@ -204,7 +235,8 @@ export const TurnNavigator = memo(function TurnNavigator({
   const step = 100 / totalSlots;
   const position = (slot: number) => String((slot + 0.5) * step) + '%';
   const style = {
-    '--turn-height': Math.min(compact?.height ?? 332, (compact ? 24 : 17) * totalSlots) + 'px',
+    '--turn-height': Math.min(height, (compact ? 24 : 17) * totalSlots) + 'px',
+    '--turn-right': compact && compact.right + 'px',
     top: compact?.top,
     '--turn-active': position(activeSlot),
     '--turn-preview': position(previewSlot >= 0 ? previewSlot : activeSlot),

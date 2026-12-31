@@ -221,7 +221,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('navigates to every conversation turn from the right-side timeline', async ({ page }) => {
+test('navigates to every conversation turn from the right-side timeline', async ({ page }, testInfo) => {
   await page.goto('/chat/conv-turn-navigation');
 
   const log = page.getByRole('log');
@@ -251,7 +251,7 @@ test('navigates to every conversation turn from the right-side timeline', async 
   await expect(navigator.getByRole('button', { name: /^#1 ·/ }).getByTestId('chat-turn-preview')).toBeVisible();
   // The designed preview is the sole hover hint; title adds a second native box.
   await expect(navigator.getByRole('button', { name: /^#1 ·/ })).not.toHaveAttribute('title');
-  await page.screenshot({ path: '.artifacts/chat-turn-navigator-refined.png' });
+  await page.screenshot({ path: testInfo.outputPath('chat-turn-navigator-refined.png') });
 
   await navigator.getByRole('button', { name: /^#1 ·/ }).focus();
   await navigator.getByRole('button', { name: /^#1 ·/ }).press('End');
@@ -270,6 +270,9 @@ test('navigates to every conversation turn from the right-side timeline', async 
   await page.mouse.up();
   await expect(navigator).toHaveAttribute('data-active-index', '0');
   await expect.poll(() => log.evaluate(element => element.scrollTop)).toBeLessThan(120);
+  await expect(navigator.getByRole('button', { name: /^#1 ·/ })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(navigator).toHaveAttribute('data-active-index', '1');
 });
 
 test('virtualizes a 10000-message conversation below the DOM row budget', async ({ page }) => {
@@ -318,6 +321,13 @@ test('sparse turn timeline keeps keyboard focus on newly rendered adjacent marke
   const following = navigator.locator(`[data-turn-navigation-index="${sparseIndex! + 2}"]`);
   await expect(following).toHaveAttribute('aria-current', 'step');
   await expect(following).toBeFocused();
+  const pinned = (await following.boundingBox())!;
+  const pinnedX = pinned.x + pinned.width / 2, pinnedY = pinned.y + pinned.height / 2;
+  await page.mouse.move(pinnedX, pinnedY);
+  await page.mouse.down();
+  await page.mouse.move(pinnedX - 5, pinnedY);
+  await page.mouse.up();
+  await expect(following).toHaveAttribute('aria-current', 'step');
   const middle = await buttons.nth(Math.floor((await buttons.count()) / 2)).boundingBox();
   const x = middle!.x + middle!.width / 2, y = middle!.y + middle!.height / 2;
   await page.mouse.move(x, y);
@@ -331,6 +341,13 @@ test('sparse turn timeline keeps keyboard focus on newly rendered adjacent marke
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await expect(navigator).toHaveAttribute('data-active-index', String(sparseIndex! + 2));
+  await page.setViewportSize({ width: 1040, height: 510 });
+  for (const edge of [buttons.first(), buttons.last()]) {
+    await expect.poll(() => edge.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === button;
+    })).toBe(true);
+  }
 });
 
 test('keeps the compact turn timeline out of narrow chat layouts', async ({ page }) => {

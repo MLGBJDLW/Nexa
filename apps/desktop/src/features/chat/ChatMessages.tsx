@@ -2079,6 +2079,7 @@ export function ChatMessages(props: ChatMessagesProps) {
       {props.hasOlderMessages && <div className="mb-3 flex justify-center"><button type="button" data-testid="chat-load-older" disabled={props.loadingOlderMessages} onClick={() => void loadOlderMessages()} className="rounded-md border border-border px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-2 disabled:opacity-60">{props.loadingOlderMessages ? t('common.loading') : t('chat.loadOlderMessages')}</button></div>}
       {props.hasNewerMessages && <div className="mb-3 flex justify-center"><button type="button" data-testid="chat-load-latest" onClick={loadLatestMessages} className="rounded-md border border-border px-3 py-1.5 text-xs text-text-secondary hover:bg-surface-2">{t('chat.loadLatestMessages')}</button></div>}
       <TurnNavigator
+        viewport={scrollContainerRef}
         items={turnNavigationItems}
         activeId={activeTurnNavigationId}
         onSelect={scrollToTurn}

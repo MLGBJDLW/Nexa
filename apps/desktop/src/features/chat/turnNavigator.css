@@ -138,14 +138,14 @@
 .turn-navigator[data-compact] {
   --turn-edge: 1px;
   position: fixed;
-  right: max(3px, env(safe-area-inset-right));
+  right: max(var(--turn-right, 3px), env(safe-area-inset-right));
   width: 24px;
   margin: 0;
 }
 .turn-navigator[data-compact] .turn-navigator__current { width: 12px; }
 .turn-navigator[data-compact] .turn-navigator__tick { width: 15px; }
 .turn-navigator[data-compact] .turn-navigator__preview { max-width: min(220px, 66vw); }
-.turn-navigator[data-compact] .turn-navigator__stop { min-height: 0; min-width: 0; }
+.turn-navigator[data-compact] .turn-navigator__stop { min-height: 0; min-width: 0; touch-action: none; }
 .turn-navigator[data-mode="drag"] .turn-navigator__scale,
 .turn-navigator[data-mode="precision"] .turn-navigator__scale { transition-duration: 60ms; }
 :where(html[data-nexa-motion="reduce"]) {

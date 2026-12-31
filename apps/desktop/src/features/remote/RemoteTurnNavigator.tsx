@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { memo, useLayoutEffect, useMemo, useState, type RefObject } from 'react';
+import { memo, useEffect, useMemo, useState, type RefObject } from 'react';
 import { useTranslation } from '../../i18n';
 import { TurnNavigator } from '../chat/TurnNavigator';
 import type { ChatMessage } from './RemoteTranscript';
@@ -19,8 +19,10 @@ export const RemoteTurnNavigator = memo(function RemoteTurnNavigator({
   const items = useMemo(() => messages
     .filter(message => message.role === 'user' && !message.steering && !message.continuesTurn)
     .map(({ id, content }) => ({ id, userMessageId: id, content })), [messages]);
-  const [position, setPosition] = useState<{ id: string; top: number; height: number } | null>(null);
-  useLayoutEffect(() => {
+  const [position, setPosition] = useState<{ id: string; top: number; height: number; right: number } | null>(null);
+  // On a populated first render the transcript and scrollport are ancestors.
+  // Their refs are attached after child layout effects have already run.
+  useEffect(() => {
     const host = content.current;
     const view = native ? scroll.current : document.scrollingElement;
     if (items.length < 2 || !view || !host) { setPosition(null); return; }
@@ -41,6 +43,7 @@ export const RemoteTurnNavigator = memo(function RemoteTurnNavigator({
       if (space < 210 || view.scrollHeight <= view.clientHeight + 2) { setPosition(null); return; }
       const top = Math.round((y1 + y2) / 2);
       const height = Math.min(188, Math.floor(space - 148));
+      const right = area ? Math.max(3, Math.ceil(window.innerWidth - area.right) + 3) : 3;
       const line = y1 + Math.min(160, space * 0.3);
       let id = items[0].id;
       if (view.scrollHeight - view.scrollTop - view.clientHeight < 24) {
@@ -51,8 +54,8 @@ export const RemoteTurnNavigator = memo(function RemoteTurnNavigator({
           if (element.dataset.messageId) id = element.dataset.messageId;
         }
       }
-      setPosition(previous => previous?.id === id && previous.top === top && previous.height === height
-        ? previous : { id, top, height });
+      setPosition(previous => previous?.id === id && previous.top === top && previous.height === height && previous.right === right
+        ? previous : { id, top, height, right });
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(read); };
     const observer = new ResizeObserver(schedule);
@@ -70,7 +73,9 @@ export const RemoteTurnNavigator = memo(function RemoteTurnNavigator({
       if (frame) cancelAnimationFrame(frame);
     };
   }, [content, scroll, items, native]);
-  // A transformed message list must not become the fixed ruler's containing block.
+  // Stay outside the transformed transcript but inherit the native shell's
+  // local palette, including its default light theme on dark system settings.
+  const portal = native ? content.current?.closest('.mobile-app') : null;
   return position ? createPortal(<TurnNavigator compact={position} items={items} activeId={position.id} onSelect={onSelect}
-    messageAreaLabel={t('chat.messageArea')}/>, document.body) : null;
+    messageAreaLabel={t('chat.messageArea')}/>, portal ?? document.body) : null;
 });
