@@ -1137,6 +1137,51 @@ test('models with thinking but no effort control keep thinking enabled', async (
   await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1))).toMatchObject({reasoningEnabled:true,reasoningEffort:null,thinkingBudget:null});
 });
 
+test('advisor choices honor the current account, including an empty catalog, without losing offline selections', async ({ page }) => {
+  await page.goto('/chat/conv-model-switch');
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    let reads = 0;
+    host.invoke = async (cmd: string, args: {connectionId: string}) => {
+      if (cmd !== 'model_choices_cmd') return original(cmd, args);
+      const {connectionId} = args;
+      const current = connectionId === 'cfg-subscription' ? ++reads : 0;
+      if (current === 1) await new Promise<void>(resolve => { (window as any).__oldAdvisorRead = resolve; });
+      const ids = current === 1 ? ['old-account'] : current === 2 ? ['allowed'] : current === 4 ? ['restored'] : [];
+      return {connectionId, discoverySucceeded: connectionId !== 'cfg-codex', models: ids.map(id => ({id, name:id}))};
+    };
+  });
+  await page.getByTestId('chat-architecture').click();
+  const menu = page.getByTestId('architecture-menu');
+  const roles = menu.getByTestId('architecture-role-reviewer');
+  const account = menu.getByTestId('architecture-connection');
+  const options = menu.getByTestId('architecture-models');
+  await menu.getByTestId('architecture-custom').click();
+  await roles.click();
+  await expect(options.locator('[data-model="tiny-context"]')).toBeVisible();
+  await selectControl(account, 'cfg-codex');
+  await expect(options.locator('[data-model="gpt-native"]')).toBeVisible();
+  await selectControl(account, 'cfg-subscription');
+  await page.waitForFunction(() => !!(window as any).__oldAdvisorRead);
+  await expect(options.locator('[data-model]')).toHaveCount(0);
+  await page.evaluate(() => (window as any).__changeModelInOtherWindow());
+  await expect(options.locator('[data-model="allowed"]')).toBeVisible();
+  await page.evaluate(() => (window as any).__oldAdvisorRead());
+  await expect(options.locator('[data-model]')).toHaveCount(1);
+  await options.locator('[data-model="allowed"]').click();
+  await roles.click();
+  await page.evaluate(() => (window as any).__changeModelInOtherWindow());
+  await expect(menu.getByRole('status')).toContainText('allowed · Unavailable for this credential');
+  await expect(options.locator('[data-model]')).toHaveCount(0);
+  await menu.getByRole('button', { name: 'Multi-agent orchestrator' }).click();
+  await expect(menu.getByTestId('architecture-apply')).toBeDisabled();
+  await roles.click();
+  await menu.getByRole('button', { name: 'Refresh models' }).click();
+  await options.locator('[data-model="restored"]').click();
+  await expect(menu.getByTestId('architecture-apply')).toBeEnabled();
+});
+
 test('ACP actor can opt in to one pinned review without sending credentials or changing actor', async ({ page }) => {
   await page.goto('/chat/conv-model-switch');
   await openProviderModels(page, 'cfg-acp');

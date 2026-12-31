@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Link } from 'react-router';
 import { ArrowLeft, Check, ChevronRight, Search, ShieldCheck, Users, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
-import { desktopModelChoices } from '../../features/models/desktopModelChoices';
+import { desktopModelChoices, subscriptionModelUnavailable } from '../../features/models/desktopModelChoices';
 import { credentialFingerprint } from '../../lib/credentialFingerprint';
 import { workerJobs, type WorkerJob, type WorkerRoute, type WorkerRoutes } from '../../lib/agentChatRequest';
 import type { AgentConfig } from '../../types/conversation';
@@ -52,6 +52,7 @@ const action = 'rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-surfac
 function matches(profile: Profile, pick: WorkerRoute) {
   return !profile.reason && profile.binding === pick.binding && profile.connectionId === pick.connectionId
     && profile.provider === pick.provider && (profile.providerEndpointId ?? null) === pick.providerEndpointId
+    && !subscriptionModelUnavailable(pick)
     && (profile.runtime !== 'acp' || !!profile.models?.includes(pick.model));
 }
 
