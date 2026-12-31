@@ -3996,6 +3996,27 @@ impl LlmProvider for OpenAiProvider {
         Ok(self.live_capability_catalog_snapshot().await)
     }
 
+    async fn model_preflight(
+        &self,
+        model: &str,
+        include_limits: bool,
+    ) -> Result<super::ModelPreflight, CoreError> {
+        if let Some(mut known) = self.known_cloud_preflight(model) {
+            if !include_limits {
+                known.limits = None;
+            }
+            return Ok(known);
+        }
+        let Some(catalog) = self.model_catalog_snapshot().await? else {
+            return Ok(super::ModelPreflight::default());
+        };
+        Ok(super::ModelPreflight::from_catalog(
+            &catalog,
+            model,
+            include_limits,
+        ))
+    }
+
     async fn model_limits(
         &self,
         model: &str,
@@ -4004,9 +4025,7 @@ impl LlmProvider for OpenAiProvider {
         if let Some(route) = self.gateway_segment_limits(model) {
             return Ok(Some(route));
         }
-        Ok(self.model_catalog_snapshot().await?.and_then(|snapshot| {
-            super::model_contract::ResolvedCatalogLimits::from_snapshot(&snapshot, model)
-        }))
+        Ok(self.model_preflight(model, true).await?.limits)
     }
 
     async fn discover_picker_catalog(

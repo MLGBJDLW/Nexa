@@ -1058,6 +1058,28 @@ pub struct ModelPreflight {
     pub requires_remote_policy: bool,
 }
 
+impl ModelPreflight {
+    fn from_catalog(
+        catalog: &crate::provider_catalog::ProviderModelCatalogSnapshot,
+        model: &str,
+        include_limits: bool,
+    ) -> Self {
+        Self {
+            native_images: catalog
+                .descriptors
+                .iter()
+                .find(|row| row.id == model)
+                .map(|row| row.capabilities.vision),
+            limits: if include_limits {
+                model_contract::ResolvedCatalogLimits::from_snapshot(catalog, model)
+            } else {
+                None
+            },
+            requires_remote_policy: false,
+        }
+    }
+}
+
 /// Trait implemented by each LLM backend.
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
@@ -1179,19 +1201,11 @@ pub trait LlmProvider: Send + Sync {
         let Some(catalog) = self.model_catalog_snapshot().await? else {
             return Ok(ModelPreflight::default());
         };
-        Ok(ModelPreflight {
-            native_images: catalog
-                .descriptors
-                .iter()
-                .find(|row| row.id == model)
-                .map(|row| row.capabilities.vision),
-            limits: if include_limits {
-                model_contract::ResolvedCatalogLimits::from_snapshot(&catalog, model)
-            } else {
-                None
-            },
-            requires_remote_policy: false,
-        })
+        Ok(ModelPreflight::from_catalog(
+            &catalog,
+            model,
+            include_limits,
+        ))
     }
 
     /// A negative declaration excludes schemas before prompt accounting.

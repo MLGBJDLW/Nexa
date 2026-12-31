@@ -75,6 +75,22 @@ pub(super) fn requests_multi_source_research(query: &str) -> bool {
     MULTI_SOURCE.is_match(query)
 }
 
+/// A narrow exception for standalone conversational turns. Only affects
+/// optional reviews and initial tool visibility, never model selection.
+pub fn independent_question(query: &str) -> bool {
+    if query.len() > 288 {
+        return false;
+    }
+    let words = query
+        .trim()
+        .trim_end_matches(['!', '！', '.', '。', '?', '？']);
+    matches!(
+        words.to_ascii_lowercase().as_str(),
+        "hi" | "hello" | "hey" | "thanks" | "thank you" | "你好" | "您好" | "在吗" | "谢谢" | "嗨"
+    ) || crate::nexa_mode::simple_fact_question(query)
+        || crate::nexa_mode::quick_reply(query).is_some()
+}
+
 pub(crate) fn route_user_turn(
     query: &str,
     system_prompt: &str,

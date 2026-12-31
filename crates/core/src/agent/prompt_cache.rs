@@ -955,16 +955,11 @@ impl AgentExecutor {
         let Some(conversation_id) = conversation_id else {
             return;
         };
-        let Ok(observations) =
-            db.recent_prompt_cache_observations(conversation_id, current_turn_id)
-        else {
-            return;
-        };
-        let Some((previous_turn_id, seed)) =
-            observations.into_iter().find_map(|(turn_id, observation)| {
-                prompt_cache_seed_from_observation(&observation).map(|seed| (turn_id, seed))
-            })
-        else {
+        let Ok(Some((previous_turn_id, seed))) = db.find_prompt_cache_observation(
+            conversation_id,
+            current_turn_id,
+            prompt_cache_seed_from_observation,
+        ) else {
             return;
         };
         if let Ok(mut tracker) = self.prompt_cache_tracker.lock() {

@@ -894,6 +894,66 @@ impl OpenAiProvider {
         .map_err(|_| CoreError::Llm("Model discovery timed out".into()))?
     }
 
+    // An interactive request for an exact, known cloud model should not
+    // block on /models or rebuild the entire picker. Prefer the signed-in
+    // account's recent row. Unknown models and mutable local deployments
+    // still need their live preflight before any prompt can be sent.
+    pub(super) fn known_cloud_preflight(&self, model: &str) -> Option<crate::llm::ModelPreflight> {
+        if !self.uses_live_capability_catalog()
+            || (!self.uses_native_deepseek_catalog()
+                && !crate::llm::provider_boundary::is_openrouter_public_endpoint(
+                    self.config.provider_type,
+                    self.config.base_url.as_deref(),
+                ))
+        {
+            return None;
+        }
+        let provider = crate::provider_registry::canonical_provider_key(self.config.provider_type);
+        let preset = crate::provider_catalog::find_endpoint_model_preset(
+            provider,
+            self.config.base_url.as_deref(),
+            model,
+        )?;
+        if preset.id != model
+            || preset.context_tokens.is_none()
+            || matches!(
+                preset.status,
+                Some(ModelLifecycleStatus::Removed | ModelLifecycleStatus::Deprecated)
+            )
+        {
+            return None;
+        }
+        let mut limits = crate::llm::model_contract::resolve_configured_model_contract(
+            self.config.provider_type,
+            self.config.base_url.as_deref(),
+            model,
+        )
+        .catalog_limits()?;
+        let mut native_images = preset.capabilities.as_ref().and_then(|caps| caps.vision);
+        if let Some(models) = fresh_gateway_models(self) {
+            for row in models.iter().filter(|entry| entry.id == model) {
+                if let Some(tokens) = row.context_length.filter(|n| *n > 0) {
+                    limits.limits.context_tokens = Some(tokens);
+                }
+                if let Some(tokens) = row.max_output_tokens.filter(|n| *n > 0) {
+                    limits.limits.max_output_tokens = Some(tokens);
+                }
+                if let Some(inputs) = row
+                    .architecture
+                    .as_ref()
+                    .and_then(|a| a.input_modalities.as_ref())
+                {
+                    native_images = Some(known_modalities(inputs).contains(&ModelModality::Image));
+                }
+            }
+        }
+        Some(crate::llm::ModelPreflight {
+            limits: Some(limits),
+            native_images,
+            requires_remote_policy: false,
+        })
+    }
+
     pub(super) async fn live_capability_catalog_snapshot(
         &self,
     ) -> Option<ProviderModelCatalogSnapshot> {
@@ -2549,6 +2609,49 @@ mod tests {
             .capabilities
             .reasoning
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn cloud_turn_uses_exact_route_without_waiting_for_catalog_and_honors_cached_limits() {
+        use crate::llm::LlmProvider;
+        let mut direct = provider();
+        direct.config.provider_type = ProviderType::DeepSeek;
+        direct.config.api_key = Some("preflight-fixture".into());
+        direct.config.base_url = Some("https://api.deepseek.com".into());
+        let model = "deepseek-flash";
+        let cache = account_cache(&direct);
+        let mut busy = cache.lock().await;
+        let cached = tokio::time::timeout(
+            Duration::from_millis(100),
+            direct.model_preflight(model, true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(cached.limits.unwrap().limits.context_tokens.is_some());
+        assert!(direct
+            .known_cloud_preflight("deepseek-flash:unknown")
+            .is_none());
+        assert!(direct
+            .known_cloud_preflight("different-deployment")
+            .is_none());
+        let test_row: RawModelEntry = serde_json::from_value(serde_json::json!({
+            "id":model,"context_window":64000,"max_output_tokens":4000,
+            "architecture":{"input_modalities":["text"]}
+        }))
+        .unwrap();
+        busy.models = Some(Arc::new(vec![test_row.into_model(Some("deepseek"))]));
+        busy.checked_at = Some(Instant::now());
+        busy.refresh_succeeded = true;
+        drop(busy);
+        let preflight = direct.model_preflight(model, false).await.unwrap();
+        assert!(preflight.limits.is_none());
+        assert_eq!(preflight.native_images, Some(false));
+        let limits = direct.model_limits(model, true).await.unwrap().unwrap();
+        assert_eq!(limits.limits.context_tokens, Some(64000));
+        assert_eq!(limits.limits.max_output_tokens, Some(4000));
+        direct.config.base_url = Some("https://private.example/v1".into());
+        assert!(direct.known_cloud_preflight(model).is_none());
     }
 
     #[tokio::test]

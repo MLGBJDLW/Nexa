@@ -3,42 +3,51 @@
 use crate::{db::Database, error::CoreError};
 
 impl Database {
-    pub(crate) fn recent_prompt_cache_observations(
+    /// Stop at the first usable seed. Sorting a materialized set of traces
+    /// used to decompress up to eight long tool histories for every send.
+    pub(crate) fn find_prompt_cache_observation<T>(
         &self,
         conversation_id: &str,
         exclude_turn_id: Option<&str>,
-    ) -> Result<Vec<(String, serde_json::Value)>, CoreError> {
+        mut decode: impl FnMut(&serde_json::Value) -> Option<T>,
+    ) -> Result<Option<(String, T)>, CoreError> {
         let conn = self.conn();
-        let mut statement = conn.prepare(
+        // Keep the index cursor open for a consistent snapshot. The inner
+        // query projects only cache observations from one turn at a time.
+        let mut turns = conn.prepare_cached(
+            "SELECT rowid, id FROM conversation_turns
+             WHERE conversation_id = ?1 AND (?2 IS NULL OR id <> ?2)
+                AND finished_at IS NOT NULL AND trace_json IS NOT NULL
+             ORDER BY created_at DESC, rowid DESC LIMIT 8",
+        )?;
+        let mut select = conn.prepare_cached(
             "WITH recent AS MATERIALIZED (
-                SELECT id, nexa_snapshot_json_v1(trace_json) AS trace_json, created_at, rowid AS ordinal
-                FROM conversation_turns
-                WHERE conversation_id = ?1 AND (?2 IS NULL OR id <> ?2)
-                    AND finished_at IS NOT NULL AND trace_json IS NOT NULL
-                ORDER BY created_at DESC, rowid DESC LIMIT 8
+                SELECT nexa_snapshot_json_v1(trace_json) AS trace_json
+                FROM conversation_turns WHERE rowid = ?1
              )
-             SELECT recent.id, json_extract(item.value, '$.observation')
+             SELECT json_extract(item.value, '$.observation')
              FROM recent, json_each(
                 CASE WHEN json_valid(recent.trace_json)
                     THEN json_extract(recent.trace_json, '$.items') ELSE '[]' END
              ) AS item
              WHERE CASE WHEN item.type = 'object'
                 THEN json_extract(item.value, '$.kind') END = 'promptCache'
-             ORDER BY recent.created_at DESC, recent.ordinal DESC, CAST(item.key AS INTEGER) DESC
-             LIMIT 16",
+             ORDER BY CAST(item.key AS INTEGER) DESC LIMIT 16",
         )?;
-        let rows = statement
-            .query_map(rusqlite::params![conversation_id, exclude_turn_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-            })?;
-        let mut observations = Vec::new();
-        for row in rows {
-            let (turn, json) = row?;
-            if let Some(observation) = json.and_then(|json| serde_json::from_str(&json).ok()) {
-                observations.push((turn, observation));
+        let mut recent = turns.query(rusqlite::params![conversation_id, exclude_turn_id])?;
+        while let Some(turn) = recent.next()? {
+            let mut observations = select.query([turn.get::<_, i64>(0)?])?;
+            while let Some(row) = observations.next()? {
+                if let Ok(raw) = row.get_ref(0)?.as_str() {
+                    if let Ok(value) = serde_json::from_str(raw) {
+                        if let Some(seed) = decode(&value) {
+                            return Ok(Some((turn.get(1)?, seed)));
+                        }
+                    }
+                }
             }
         }
-        Ok(observations)
+        Ok(None)
     }
 }
 
@@ -94,13 +103,25 @@ mod tests {
                 .unwrap();
             ids.push(turn.id);
         }
-        let observations = db
-            .recent_prompt_cache_observations(&chat.id, Some(&ids[10]))
+        let mut visited = 0;
+        let (turn, seed) = db
+            .find_prompt_cache_observation(&chat.id, Some(&ids[10]), |value| {
+                visited += 1;
+                Some(value.clone())
+            })
+            .unwrap()
             .unwrap();
-        assert_eq!(observations.len(), 8);
-        assert_eq!(observations[0].0, ids[9]);
-        assert_eq!(observations[0].1["hash"].as_u64(), Some(u64::MAX));
-        assert_eq!(observations[0].1["index"], 9);
-        assert!(!observations[0].1.to_string().contains("unrelated"));
+        assert_eq!(visited, 1);
+        assert_eq!(turn, ids[9]);
+        assert_eq!(seed["hash"].as_u64(), Some(u64::MAX));
+        assert_eq!(seed["index"], 9);
+        assert!(!seed.to_string().contains("unrelated"));
+        let fallback = db
+            .find_prompt_cache_observation(&chat.id, Some(&ids[10]), |value| {
+                (value["index"] == 2).then_some(())
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(fallback.0, ids[2]);
     }
 }
