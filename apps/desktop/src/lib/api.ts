@@ -669,6 +669,8 @@ export interface FilePreview {
   displayName: string;
   sourceId: string | null;
   agentEditAllowed?: boolean;
+  officeSourceSha256?: string;
+  canRenderPdfPage?: boolean;
   sourceName: string;
   extension: string;
   mimeType: string;
@@ -712,17 +714,20 @@ export interface WorkbookStructuredPreview {
 }
 
 export type DocumentPreviewBlock =
-  | { type: 'slide'; number: number; text: string; notes: string }
+  | { type: 'slide'; number: number; text: string; notes: string; slideCount?: number; layout?: import('../features/preview/SlideDeck').SlideLayout }
   | DocumentHeadingBlock
   | DocumentParagraphBlock
   | DocumentListBlock
   | DocumentTableBlock
   | DocumentImageBlock
+  | DocumentSectionBlock
+  | { type: 'wordPart'; id: string; part: string; blocks: DocumentPreviewBlock[] }
   | DocumentPageBreakBlock
   | DocumentUnsupportedBlock;
 
 export interface DocumentHeadingBlock {
   sourceParagraph?: number;
+  format?: DocumentParagraphFormat;
   type: 'heading';
   level: number;
   runs: DocumentPreviewRun[];
@@ -732,6 +737,7 @@ export interface DocumentHeadingBlock {
 export interface DocumentParagraphBlock {
   extractedLineStart?: number;
   extractedLineEnd?: number;
+  format?: DocumentParagraphFormat;
   sourceParagraph?: number;
   type: 'paragraph';
   runs: DocumentPreviewRun[];
@@ -747,6 +753,7 @@ export interface DocumentListBlock {
 
 export interface DocumentTableBlock {
   sourceTable?: number;
+  columns?: number[];
   type: 'table';
   rows: DocumentPreviewTableRow[];
 }
@@ -754,7 +761,31 @@ export interface DocumentTableBlock {
 export interface DocumentImageBlock {
   type: 'image';
   assetId: string;
+  sourceParagraph?: number;
+  width?: number;
+  alignment?: string;
   alt?: string | null;
+}
+
+export interface DocumentSectionBlock {
+  type: 'wordSection';
+  parts: Record<string, string>;
+  titlePage: boolean;
+  evenOdd: boolean;
+  continuous: boolean;
+  width?: number | null;
+  height?: number | null;
+  margins?: [number, number, number, number] | null;
+}
+
+export interface DocumentParagraphFormat {
+  before?: number | null;
+  after?: number | null;
+  left?: number | null;
+  right?: number | null;
+  firstLine?: number | null;
+  line?: number | null;
+  lineRule?: string | null;
 }
 
 export interface DocumentPageBreakBlock {
@@ -775,20 +806,32 @@ export interface DocumentPreviewRun {
   backgroundColor?: string | null;
   fontSize?: string | null;
   hyperlink?: string | null;
+  fontPoints?: number;
+  fontFamily?: string;
+  strike?: boolean;
+  verticalAlign?: string;
+  inlineImage?: Pick<DocumentImageBlock, 'assetId' | 'alt' | 'width'>;
+  pageField?: 'PAGE' | 'NUMPAGES';
 }
 
 export interface DocumentPreviewListItem {
   sourceParagraph?: number;
+  format?: DocumentParagraphFormat;
   runs: DocumentPreviewRun[];
 }
 
 export interface DocumentPreviewTableRow {
   sourceRow?: number;
+  header?: boolean;
   cells: DocumentPreviewTableCell[];
 }
 
 export interface DocumentPreviewTableCell {
   blocks: DocumentPreviewBlock[];
+  rowSpan?: number;
+  colSpan?: number;
+  fill?: string;
+  verticalAlign?: string;
 }
 
 export interface PreviewAsset {
@@ -806,11 +849,35 @@ export interface WorkbookPreviewLimits {
   maxColumns: number;
 }
 
+export type WorkbookWindow = [sheet: number, row: number, column: number];
+
+export interface WorkbookCellStyle {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  wrap?: boolean;
+  fontSize?: number | null;
+  color?: string | null;
+  background?: string | null;
+  horizontal?: string | null;
+  vertical?: string | null;
+  numberFormat?: string | null;
+  borders?: number;
+}
+
 export interface WorkbookPreviewSheet {
   name: string;
   index: number;
   startRow?: number;
   startColumn?: number;
+  originRow?: number;
+  originColumn?: number;
+  loaded?: boolean;
+  hidden?: boolean;
+  rowHeights?: Record<number, number>;
+  columnWidths?: Record<number, number>;
+  styles?: Record<number, WorkbookCellStyle>;
   rowCount: number;
   columnCount: number;
   previewRowCount: number;
@@ -826,6 +893,8 @@ export interface WorkbookPreviewCell {
   value: string;
   dataType: string;
   formula?: string | null;
+  display?: string | null;
+  style?: number;
 }
 
 export interface WorkbookPreviewMergedRange {
@@ -858,13 +927,14 @@ export interface FileSaveResult {
 
 export type { WorkflowCatalogTask, WorkflowCatalogTemplate } from '../types/workflows';
 
-export const previewFile = (path: string, conversationId?: string, verifyContentHash = false, startLine?: number, focusSlide?: number) =>
+export const previewFile = (path: string, conversationId?: string, verifyContentHash = false, startLine?: number, focusSlide?: number, sheetWindow?: WorkbookWindow) =>
   invoke<FilePreview>('preview_file_cmd', {
     path,
     conversationId: conversationId ?? null,
     ...(verifyContentHash ? { verifyContentHash: true } : {}),
     ...(startLine ? { startLine } : {}),
     ...(focusSlide ? { focusSlide } : {}),
+    ...(sheetWindow ? { sheetWindow } : {}),
   });
 
 export const saveTextFile = (

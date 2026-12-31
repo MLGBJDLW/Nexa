@@ -5,7 +5,7 @@ description: Create, edit, analyze, lint, and validate Excel XLSX/XLSM/XLTX/XLTM
 
 ## Workflow
 1. Prefer the `office_artifact` requestVersion 2 lifecycle for XLSX create/modify/verify work; it separates candidates from publication and reports calculation evidence. Use `doc-script-editor` direct commands for focused compatibility operations and OOXML inspection.
-2. For a new workbook, create or edit a JSON spec as a workspace file, then run `create_xlsx`; it delegates to `scripts/xlsx_model_renderer.py`.
+2. For a new workbook, pass the JSON object directly as `operations[0].spec` to the `create` operation. It uses `scripts/xlsx_model_renderer.py`. Existing user-supplied spec paths also work. Leave generated QA in Nexa state unless the user requests a separate report.
 3. Run `scripts/xlsx_audit.py --path <file> --pretty` before editing existing workbooks and after generating formula-heavy files.
 4. Use pandas only for data loading/transforms, then format with `openpyxl`; do not use ad-hoc one-shot Python when the renderer spec covers the task.
 5. For financial or scenario models, put assumptions in input cells and formulas in calculation cells. Do not hardcode derived numbers.
@@ -15,7 +15,7 @@ description: Create, edit, analyze, lint, and validate Excel XLSX/XLSM/XLTX/XLTM
 9. Formula evidence includes a cache-independent definition fingerprint, formula kinds, dependency edges, circular references, unresolved references, cache coverage, and every OOXML `t=e` value including modern/unknown errors. Chart evidence reconciles cache points against referenced worksheet cells whenever those cells have usable cached/literal values. Compatible recalculation is rejected if it changes the formula fingerprint. Dynamic arrays, data tables, spill references, circular/iterative models, unresolved references, or preservation-sensitive packages require the Excel-native adapter for strong calculation guarantees.
 10. Use an OfficeCLI-style ladder: L1 read/audit, L2 structured workbook edits, and L3 raw OOXML only for features the normal writer cannot express. Prefer deterministic workbook state over ad-hoc cell poking.
 11. For user-facing workbooks, render or preview important sheets after creation when tooling is available; fix clipped text, unusable widths, missing formats, and unreadable charts before delivery.
-12. Remove temporary CSV extracts, Python conversion scratch files, rendered previews, and unpacked OOXML folders unless the user requested an audit/debug bundle.
+12. Use `run_shell.stdin` for disposable Python. Isolate generated CSV, preview and unpacked files under a unique workspace `.nexa/tmp/<job>/`. Clean up only that job's temporary files. Keep the requested workbook and any user-requested scripts or reports at their intended paths.
 
 ## Quality Rules
 1. Put an executive summary or dashboard first when the workbook is user-facing.

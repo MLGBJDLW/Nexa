@@ -1833,8 +1833,8 @@ pub fn detect_mime_type(path: &Path) -> String {
         // Source code & config files
         Some(
             "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "json" | "yaml" | "yml" | "toml" | "css"
-            | "scss" | "less" | "csv" | "xml" | "c" | "cpp" | "h" | "hpp" | "java" | "go" | "sh"
-            | "bash" | "zsh" | "rb" | "php" | "swift" | "kt" | "scala" | "r" | "sql" | "lua"
+            | "scss" | "less" | "csv" | "tsv" | "xml" | "c" | "cpp" | "h" | "hpp" | "java" | "go"
+            | "sh" | "bash" | "zsh" | "rb" | "php" | "swift" | "kt" | "scala" | "r" | "sql" | "lua"
             | "vim" | "el" | "clj" | "ex" | "exs" | "erl" | "hs" | "ml" | "ini" | "cfg" | "conf"
             | "env" | "gitignore" | "dockerignore" | "cmake",
         ) => "text/plain".to_string(),

@@ -224,6 +224,45 @@ class DocxReviewEditorTests(unittest.TestCase):
                 self.assertNotIn(b"<w:ins", archive.read("word/document.xml"))
                 self.assertNotIn(b"<w:del", archive.read("word/document.xml"))
 
+    def test_tracked_replace_keeps_story_and_run_boundaries(self) -> None:
+        import docx
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, redline = root / "source.docx", root / "changes.docx"
+            document = docx.Document()
+            document.add_paragraph("Q3 Report")
+            for paragraph in (
+                document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0],
+                document.sections[0].header.paragraphs[0],
+                document.sections[0].footer.paragraphs[0],
+            ):
+                first = paragraph.add_run("Before ")
+                first.bold = True
+                first.add_text("Q3")
+                last = paragraph.add_run(" Report")
+                last.italic = True
+                last.add_text(" after")
+                last.add_tab()
+            document.save(source)
+            docx_review_editor.patch_docx_reviews(source, redline, [
+                {"op": "tracked_replace", "scope": scope, "find": "Q3 Report", "replace": "Q4 Review"}
+                for scope in ("table", "header", "footer")
+            ])
+            for operation, text in (("accept_changes", "Q4 Review"), ("reject_changes", "Q3 Report")):
+                path = root / (operation + ".docx")
+                docx_review_editor.patch_docx_reviews(redline, path, [{"op": operation}])
+                reopened = docx.Document(path)
+                self.assertEqual("Q3 Report", reopened.paragraphs[0].text)
+                for paragraph in (
+                    reopened.tables[0].cell(0, 0).paragraphs[0],
+                    reopened.sections[0].header.paragraphs[0],
+                    reopened.sections[0].footer.paragraphs[0],
+                ):
+                    self.assertEqual("Before " + text + " after\t", paragraph.text)
+                    self.assertEqual("Before " + text[:2], "".join(run.text for run in paragraph.runs if run.bold))
+                    self.assertEqual(text[2:] + " after\t", "".join(run.text for run in paragraph.runs if run.italic))
+
     def test_bookmark_field_content_control_and_protection_are_native_word_objects(self) -> None:
         import docx
 

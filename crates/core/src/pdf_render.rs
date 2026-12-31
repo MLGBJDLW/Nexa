@@ -1,5 +1,5 @@
-//! CPU-only page rasterization for OCR, including text converted to vector paths.
-//! Kept inside the OCR feature; no external executable or platform DLL is needed.
+//! CPU-only preview and OCR rasterization, including text converted to vector paths.
+//! Both callers use the same pixel bounds and parser.
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -19,8 +19,13 @@ pub(crate) struct RenderedPage {
 }
 
 impl PdfRenderer {
+    #[cfg(any(feature = "ocr", test))]
     pub(crate) fn new(bytes: &[u8]) -> Result<Self, CoreError> {
-        catch_unwind(AssertUnwindSafe(|| Pdf::new(bytes.to_vec())))
+        Self::from_owned(bytes.to_vec())
+    }
+
+    pub(crate) fn from_owned(bytes: Vec<u8>) -> Result<Self, CoreError> {
+        catch_unwind(AssertUnwindSafe(|| Pdf::new(bytes)))
             .map_err(|_| CoreError::Parse("PDF rendering parser failed".into()))?
             .map(Self)
             .map_err(|error| CoreError::Parse(format!("PDF rendering parser: {error:?}")))
@@ -112,6 +117,11 @@ mod tests {
         let mut bytes = Vec::new();
         document.save_to(&mut bytes).unwrap();
         let renderer = PdfRenderer::new(&bytes).unwrap();
+        let (count, png, _) = crate::preview::render_pdf_page(bytes.clone(), 2).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(png, renderer.page(1).unwrap().png);
+        assert!(crate::preview::render_pdf_page(bytes.clone(), 0).is_err());
+        assert!(crate::preview::render_pdf_page(bytes, 3).is_err());
         assert_eq!(renderer.page_count(), 2);
         for index in 0..2 {
             let rendered = renderer.page(index).unwrap();

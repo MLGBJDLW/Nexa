@@ -41,11 +41,11 @@ Keep format-specific generation logic in the format skill. In particular, `creat
 ## Tool discipline
 
 - Prefer `office_artifact` for DOCX/PPTX/XLSX create, modify, verify, publish, and restore work. It validates path roles, negotiates guarantees, keeps output as a candidate by default, and publishes only after `decide`.
-- Use `create_file` or `edit_file` for durable text inputs: Markdown bodies, JSON specs, CSV data, and reusable Python scripts.
-- Use `run_shell` only to execute the bundled renderer/editor scripts or a short command against files that already exist on disk.
-- Do not write a large one-off Python program inside a single `run_shell` argument. If custom code is genuinely needed, create a small script file in the workspace, run it, validate the output, then remove only temporary scratch files the user did not ask to keep.
-- For new Office binaries, keep a reviewable source artifact next to the output whenever possible: `.md` for DOCX body content, `.json` for PPTX/XLSX specs, plus validation/audit output for layout-sensitive work.
-- Large generated specs should never be passed through argv or `python -c`. For generated or transient PPTX/HTML-deck specs, prefer the renderer stdin contract (`--spec -` plus `run_shell.stdin`) so raw HTML/CSS/JSON is not embedded in argv. Create a separate JSON spec file only when the spec is meant to remain as a durable, reviewable source artifact.
+- Pass generated Word, workbook and slide specs as JSON objects directly in `operations[0].spec`. The engine stages them privately. Existing user-supplied spec paths are also supported. For a simple DOCX, choose one content source from `body`, `inputMd` or `spec`.
+- For an in-place edit, inspect the file, set both `source` and `destination` to its path, and use `intent: "modify"`. Preserve the original extension and template. Use the requested new destination for a separate copy. Run dependent edits together in order on one candidate. An unexpected zero match fails the sequence. If a precondition fails, inspect again before retrying.
+- Deliver only the requested files. Omit `delivery.manifest` unless a separate report was requested. Keep the signed evidence and recovery history under `.nexa`.
+- Word `replace` supports scope, occurrence and expectedMatches. Use `tracked_replace` for reviewable revisions, optionally scoped to body, table, header or footer. In Excel use typed cell, range and formula operations. In PowerPoint address shapes and tables by the inspected IDs.
+- For a disposable program, use `run_shell.stdin` and `python -B -`. If a renderer needs scratch files, use a new workspace `.nexa/tmp/<job>/` and clean up only that job's own files. Preserve user inputs and expressly requested scripts, source files and review bundles.
 
 ## Preferred OfficeArtifactEngine v2 pattern
 
@@ -99,7 +99,7 @@ For this skill, invoke the bundled document script through `run_shell` with `pyt
    ```
    python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/whitepaper.pdf extract --pages 1-3 --locations
    ```
-   Pair the filename with a printed location and a short quote. PDF line numbers count extracted text lines on each page. Word body paragraph numbers include paragraphs inside tables. PowerPoint labels use the display-order slide, shape ID and paragraph. Excel uses quoted worksheet names and A1 addresses. For a long extraction, add `--output /abs/source/extract.txt` and read the UTF-8 file by line range. The named text file is replaced on success.
+   Pair the filename with a printed location and a short quote. PDF line numbers count extracted text lines on each page. Word body paragraph numbers include paragraphs inside tables. PowerPoint labels use the display-order slide, shape ID and paragraph. Excel uses quoted worksheet names and A1 addresses. For a long extraction, add `--output /abs/source/.nexa/tmp/<job>/extract.txt` and read the UTF-8 file by line range. The named text file is replaced on success.
 3. PPTX slide insert:
    ```
    python <SKILL_DIR>/scripts/edit_doc.py --path /abs/deck.pptx insert_slide --after 2 --title "Results" --body "Revenue up 18% QoQ"
@@ -111,12 +111,12 @@ For this skill, invoke the bundled document script through `run_shell` with `pyt
 5. Create a brand-new Office file with the Python-backed workflow:
    ```
    python <SKILL_DIR>/scripts/edit_doc.py check
-   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/report.docx create_docx --title "Board Report" --input-md /abs/source/report_content.md
-   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/model.xlsx create_xlsx --spec /abs/source/workbook_spec.json
-   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/deck.pptx create_pptx --spec /abs/source/deck_spec.json
-   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/html_deck.pptx create_html_pptx --spec - --outdir /abs/source/html_deck_project --mode hybrid --screenshot auto
+   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/report.docx create_docx --title "Board Report" --input-md /abs/source/.nexa/tmp/<job>/report_content.md
+   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/model.xlsx create_xlsx --spec /abs/source/.nexa/tmp/<job>/workbook_spec.json
+   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/deck.pptx create_pptx --spec /abs/source/.nexa/tmp/<job>/deck_spec.json
+   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/html_deck.pptx create_html_pptx --spec - --outdir /abs/source/.nexa/tmp/<job>/html_deck_project --mode hybrid --screenshot auto
    ```
-   For `create_html_pptx` with `--spec -`, pass the HTML-deck JSON spec through the `run_shell.stdin` field. The `run_shell.args` array should contain only argv tokens, never the raw HTML/CSS/JSON payload. The PPTX commands are wrappers around the PPT skill renderers. `create_xlsx` delegates to the XLSX skill renderer, so complex workbooks should be driven by a reviewable JSON spec rather than one-off Python. Use `create_html_pptx` when the deck needs web-grade layout/CSS exploration plus a PPTX export; it writes `source/*.html`, `manifest.json`, and `qa.json` alongside the final deck.
+   For `create_html_pptx` with `--spec -`, pass the HTML-deck JSON through `run_shell.stdin`. Store `source/*.html`, `manifest.json` and `qa.json` in the temporary project directory unless the user requests those files.
 
    `run_shell` shape for generated HTML-first decks:
    ```json
@@ -130,7 +130,7 @@ For this skill, invoke the bundled document script through `run_shell` with `pyt
        "--spec",
        "-",
        "--outdir",
-       "/abs/source/html_deck_project",
+       "/abs/source/.nexa/tmp/<job>/html_deck_project",
        "--mode",
        "hybrid",
        "--screenshot",
@@ -148,13 +148,13 @@ For this skill, invoke the bundled document script through `run_shell` with `pyt
    ```
 7. Render pages/slides for visual QA:
    ```
-   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/deck.pptx render --outdir /abs/source/rendered --dpi 150 --format png
+   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/deck.pptx render --outdir /abs/source/.nexa/tmp/<job>/rendered --dpi 150 --format png
    ```
 8. Use OOXML workflow for precise template edits:
    ```
-   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/template.pptx unpack --outdir /abs/source/template_unpacked --overwrite
+   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/template.pptx unpack --outdir /abs/source/.nexa/tmp/<job>/template_unpacked --overwrite
    # edit XML/media/relationships inside template_unpacked
-   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/output.pptx pack --input-dir /abs/source/template_unpacked
+   python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/output.pptx pack --input-dir /abs/source/.nexa/tmp/<job>/template_unpacked
    python <SKILL_DIR>/scripts/edit_doc.py --path /abs/source/output.pptx validate
    ```
 9. Lint and verify Excel formulas without LibreOffice:
@@ -166,7 +166,7 @@ For this skill, invoke the bundled document script through `run_shell` with `pyt
 10. Run a legacy transactional Office job only for jobVersion 1 callers:
    ```
    python <SKILL_DIR>/scripts/office_artifact_service.py --preflight
-   python <SKILL_DIR>/scripts/office_artifact_service.py --job /abs/source/office-job.json
+   python <SKILL_DIR>/scripts/office_artifact_service.py --job /abs/source/.nexa/tmp/<job>/office-job.json
    ```
    Use `jobVersion: 1`, `format`, `intent`, `input`/`output`, `operations`, `preservationPolicy`, `validationContract`, and `renderPolicy`. New work should use `office_artifact` requestVersion 2. The default `nexa-openxml` backend is local. `officecli` is an optional installed binary for explicit `create_new` jobs only and also requires `allowNetworkBackend: true`; never select it implicitly because hosted mode may transmit prompts or files. Microsoft Office COM is an explicit Windows-only finalizer.
 

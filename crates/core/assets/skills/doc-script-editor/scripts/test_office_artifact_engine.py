@@ -72,7 +72,8 @@ class OfficeArtifactEngineTests(unittest.TestCase):
         published = self.engine.decide(outcome["candidateId"], "publish")
         self.assertEqual("published", published["status"])
         self.assertTrue(destination.exists())
-        self.assertTrue((self.root / "delivery.docx.manifest.json").exists())
+        self.assertFalse((self.root / "delivery.docx.manifest.json").exists())
+        self.assertTrue((candidate.parent / "execution.json").is_file())
 
         restored = self.engine.restore(published["receiptId"])
         self.assertEqual("restored", restored["status"])
@@ -87,9 +88,110 @@ class OfficeArtifactEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(OfficeArtifactError, "changed after publication"):
             self.engine.restore(published["receiptId"])
 
+    def test_long_body_and_followup_edit_publish_only_the_requested_file(self) -> None:
+        destination = self.root / "报告.docx"
+        sibling = self.root / "报告.docx.manifest.json"
+        sibling.write_text("user-owned", encoding="utf-8")
+        request = self._docx_request(destination)
+        request["operations"][0]["body"] = ("Quarterly report. " * 2200) + "\n\nEnd marker"
+        request["operations"].append({
+            "op": "replace", "find": "End marker",
+            "replace": "--" + ("Extended content. " * 2100) + "Verified body",
+        })
+        request["delivery"] = {"mode": "publish"}
+        result = self.engine.execute(request)
+        self.assertEqual("published", result["status"])
+        self.assertEqual({destination, sibling}, {p for p in self.root.iterdir() if p.name != ".nexa"})
+        self.assertFalse(any((self.root / ".nexa" / "tmp").iterdir()))
+        self.engine.restore(result["receiptId"])
+        self.assertEqual("user-owned", sibling.read_text(encoding="utf-8"))
+
+    def test_internal_directory_links_cannot_redirect_execution_or_cleanup(self) -> None:
+        target = self.root / "user-files"
+        target.mkdir()
+        try:
+            if sys.platform == "win32":
+                import _winapi
+
+                _winapi.CreateJunction(str(target), str(self.root / ".nexa"))
+            else:
+                (self.root / ".nexa").symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"directory symlinks unavailable: {error}")
+        with self.assertRaisesRegex(ValueError, "unsafe Office state"):
+            OfficeArtifactEngine(self.root)
+        self.assertEqual([], list(target.iterdir()))
+
+    def test_publish_and_restore_recheck_each_role_after_staging(self) -> None:
+        destination = self.root / "report.docx"
+        destination.write_bytes(b"earlier")
+        staged = self.root / "staged.docx"
+        staged.write_bytes(b"replacement")
+        with self.assertRaises(FileExistsError):
+            office_artifact_engine._publish_new_file(staged, destination)
+        self.assertEqual(b"earlier", destination.read_bytes())
+        self.assertEqual(b"replacement", staged.read_bytes())
+        candidate = self.engine.execute(self._docx_request(destination))
+        real_write = self.engine._write_journal
+
+        def race_publish(path, journal):
+            real_write(path, journal)
+            if journal["roles"] and not journal["roles"][-1]["published"]:
+                destination.write_bytes(b"concurrent edit")
+
+        with mock.patch.object(self.engine, "_write_journal", side_effect=race_publish):
+            with self.assertRaisesRegex(OfficeArtifactError, "changed during publication"):
+                self.engine.decide(candidate["candidateId"], "publish")
+        self.assertEqual(b"concurrent edit", destination.read_bytes())
+        self.assertFalse(any(self.engine.journals_root.iterdir()))
+        destination.write_bytes(b"earlier")
+        published = self.engine.decide(candidate["candidateId"], "publish")
+        original_copy = office_artifact_engine.shutil.copy2
+
+        def race_restore(source, staged, *args, **kwargs):
+            result = original_copy(source, staged, *args, **kwargs)
+            if "doc-history" in Path(source).parts:
+                destination.write_bytes(b"newer work")
+            return result
+
+        with mock.patch.object(office_artifact_engine.shutil, "copy2", side_effect=race_restore):
+            with self.assertRaisesRegex(ValueError, "changed Office target"):
+                self.engine.restore(published["receiptId"])
+        self.assertEqual(b"newer work", destination.read_bytes())
+        self.assertFalse(any((self.root / ".nexa" / "tmp").iterdir()))
+
+    def test_modify_rejects_source_changed_after_assessment(self) -> None:
+        from docx import Document
+
+        source = self.root / "source.docx"
+        document = Document()
+        document.add_paragraph("original text")
+        document.save(source)
+        request = {
+            "requestVersion": 2, "format": "docx", "intent": "modify",
+            "source": str(source), "destination": str(source),
+            "preconditions": {"sourceSha256": self.engine.inspect(str(source))["sha256"]},
+            "operations": [{"op": "replace", "find": "original", "replace": "updated"}],
+            "delivery": {"mode": "publish"},
+        }
+        real_plan = office_artifact_engine.execute_plan
+
+        def race_stage(plan, workspace):
+            document.add_paragraph("newer changes")
+            document.save(source)
+            return real_plan(plan, workspace)
+
+        with mock.patch.object(office_artifact_engine, "execute_plan", side_effect=race_stage):
+            with self.assertRaisesRegex(OfficeArtifactError, "source changed while staging"):
+                self.engine.execute(request)
+        self.assertEqual(["original text", "newer changes"], [p.text for p in Document(source).paragraphs])
+        self.assertFalse(any((self.root / ".nexa" / "tmp").iterdir()))
+
     def test_restore_refuses_changed_sidecar_and_tampered_receipt(self) -> None:
         destination = self.root / "delivery.docx"
-        candidate = self.engine.execute(self._docx_request(destination))
+        request = self._docx_request(destination)
+        request["delivery"] = {"manifest": "delivery.docx.manifest.json"}
+        candidate = self.engine.execute(request)
         published = self.engine.decide(candidate["candidateId"], "publish")
         manifest = self.root / "delivery.docx.manifest.json"
         manifest.write_text('{"user":"newer manifest"}\n', encoding="utf-8")
@@ -210,10 +312,10 @@ class OfficeArtifactEngineTests(unittest.TestCase):
         published_bytes = destination.read_bytes()
         real_rollback = office_artifact_engine.rollback_published_artifact
 
-        def fail_destination(target, snapshot, workspace_root):
+        def fail_destination(target, snapshot, workspace_root, **checks):
             if Path(target).resolve() == destination.resolve():
                 raise OSError("injected destination restore failure")
-            return real_rollback(target, snapshot, workspace_root)
+            return real_rollback(target, snapshot, workspace_root, **checks)
 
         with mock.patch.object(
             office_artifact_engine,
@@ -397,10 +499,10 @@ class OfficeArtifactEngineTests(unittest.TestCase):
                 raise OSError("injected manifest publication failure")
             return real_publish(journal_path, journal, staged, target, validate=validate)
 
-        def fail_destination_rollback(target, snapshot, workspace_root):
+        def fail_destination_rollback(target, snapshot, workspace_root, **checks):
             if Path(target).resolve() == destination.resolve():
                 raise OSError("injected destination rollback failure")
-            return real_rollback(target, snapshot, workspace_root)
+            return real_rollback(target, snapshot, workspace_root, **checks)
 
         with mock.patch.object(
             self.engine,
@@ -545,6 +647,12 @@ class OfficeArtifactEngineTests(unittest.TestCase):
         self.assertFalse(lock_path.exists())
 
     def test_assessment_reports_unsatisfied_publish_render_backend(self) -> None:
+        request = self._docx_request(self.root / "publish.docx")
+        with mock.patch("office_artifact_runtime.WindowsComBackend.preflight", side_effect=AssertionError("unexpected COM launch")):
+            self.assertTrue(self.engine.assess(request)["ready"])
+        request["guarantees"].pop("render")
+        request["operations"].append({"op": "render"})
+        self.assertIn("libreoffice", self.engine.assess(request)["adapterPlan"]["requiredAdapters"])
         request = self._docx_request(self.root / "publish.docx")
         request["guarantees"]["quality"] = "publish"
         request["guarantees"].pop("render")
@@ -763,14 +871,14 @@ class OfficeArtifactEngineTests(unittest.TestCase):
 
         real_run_editor = office_artifact_service._run_editor
 
-        def inject_header_drift(path, command, arguments, actions, workspace_root, *, timeout=180):
+        def inject_header_drift(path, command, arguments, actions, workspace_root, **options):
             result = real_run_editor(
                 path,
                 command,
                 arguments,
                 actions,
                 workspace_root,
-                timeout=timeout,
+                **options,
             )
             if command == "replace":
                 staged = path.with_name(f"{path.name}.scope-fixture")
@@ -1116,7 +1224,7 @@ class OfficeArtifactEngineTests(unittest.TestCase):
     def test_published_manifest_is_machine_readable_outcome(self) -> None:
         destination = self.root / "manifested.docx"
         request = self._docx_request(destination)
-        request["delivery"] = {"mode": "publish"}
+        request["delivery"] = {"mode": "publish", "manifest": "manifested.docx.manifest.json"}
         outcome = self.engine.execute(request)
 
         manifest = json.loads((self.root / "manifested.docx.manifest.json").read_text(encoding="utf-8"))
@@ -1185,6 +1293,10 @@ class OfficeArtifactEngineTests(unittest.TestCase):
         sheet.append(["Revenue", 100])
         sheet.append(["Cost", 40])
         workbook.create_sheet("Inputs")["A1"] = "=Summary!B2"
+        # A separate part references only the first endpoint of a 3-D
+        # range. Its eligibility cannot depend on a second 2-D reference.
+        workbook.create_sheet("Totals")["A1"] = "=SUM(Summary:Inputs!B2)"
+        workbook.create_sheet("Notes")["A1"] = '=IF(1,"Summary!A1","")'
         workbook.save(source)
         workbook.close()
         outcome = self.engine.execute({
@@ -1206,6 +1318,8 @@ class OfficeArtifactEngineTests(unittest.TestCase):
         self.assertTrue(outcome["preservationEvidence"]["verified"])
         workbook = openpyxl.load_workbook(Path(outcome["candidatePath"]), data_only=False)
         self.assertEqual("=Data!B2", workbook["Inputs"]["A1"].value)
+        self.assertEqual("=SUM('Data:Inputs'!B2)", workbook["Totals"]["A1"].value)
+        self.assertEqual('=IF(1,"Summary!A1","")', workbook["Notes"]["A1"].value)
         self.assertIn("DataTable", workbook["Data"].tables)
         self.assertEqual("0.00", workbook["Data"]["B2"].number_format)
         workbook.close()
@@ -1402,6 +1516,78 @@ class OfficeArtifactEngineTests(unittest.TestCase):
             self.assertEqual(archive.read(chart_parts[0]), archive.read(chart_parts[1]))
             self.assertEqual(archive.read(workbook_parts[0]), archive.read(workbook_parts[1]))
             self.assertIn(b"transition", archive.read("ppt/slides/slide2.xml"))
+
+    def test_pptx_edit_in_place_preserves_rich_text_cells_and_relationships(self) -> None:
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        source = self.root / "team.pptx"
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[5])
+        title = slide.shapes.title
+        title.text = "Unchanged"
+        rich = title.text_frame.add_paragraph()
+        rich.level = 1
+        rich.add_run().text = "Status "
+        linked = rich.add_run()
+        linked.text = "old"
+        linked.font.bold = True
+        linked.hyperlink.address = "https://example.com/report"
+        table = slide.shapes.add_table(2, 2, Inches(1), Inches(2), Inches(6), Inches(3))
+        table.table.cell(0, 0).text = "A"
+        table.table.cell(0, 1).text = "B"
+        table.table.cell(1, 0).text = "Keep this"
+        slide.notes_slide.notes_text_frame.clear()
+        deck.save(source)
+        original = source.read_bytes()
+        with zipfile.ZipFile(source) as archive:
+            untouched = {n: archive.read(n) for n in archive.namelist() if n not in {
+                "ppt/slides/slide1.xml", "ppt/notesSlides/notesSlide1.xml",
+            }}
+        inspection = self.engine.inspect(str(source))
+        operation = {
+            "op": "set_text", "slideIndex": 1, "shapeId": title.shape_id,
+            "paragraphIndex": 2, "expectedText": "Status old", "text": "Status new",
+        }
+        cell = {
+            "op": "set_table_cell", "slideIndex": 1, "shapeId": table.shape_id,
+            "row": 2, "column": 2, "expectedText": "", "text": "Edited & verified",
+        }
+        request = {
+            "requestVersion": 2, "format": "pptx", "intent": "modify",
+            "source": str(source), "destination": str(source),
+            "preconditions": {"sourceSha256": inspection["sha256"]},
+            "delivery": {"mode": "publish"},
+        }
+        for bad, message in [
+            ({"op": "replace", "find": "missing text", "replace": "failed"}, "no matching text"),
+            (dict(cell, expectedText="stale"), "expectedText"),
+            ({"op": "set_text", "slideIndex": 1, "shapeId": table.shape_id, "text": "wipe"}, "set_table_cell"),
+        ]:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(OfficeArtifactError, message):
+                    self.engine.execute({**request, "operations": [operation, bad]})
+                self.assertEqual(original, source.read_bytes())
+        published = self.engine.execute({**request, "operations": [
+            operation, cell,
+            {"op": "set_alt_text", "slideIndex": 1, "shapeId": table.shape_id, "altText": "Overview"},
+            {"op": "set_speaker_notes", "slideIndex": 1, "text": "Line one\nLine two"},
+            {"op": "replace", "find": "Edited & verified", "replace": "Verified", "expectedMatches": 1},
+        ]})
+        reopened = Presentation(source).slides[0]
+        paragraphs = reopened.shapes.title.text_frame.paragraphs
+        self.assertEqual(["Unchanged", "Status new"], [p.text for p in paragraphs])
+        self.assertEqual(1, paragraphs[1].level)
+        self.assertTrue(paragraphs[1].runs[1].font.bold)
+        self.assertEqual("https://example.com/report", paragraphs[1].runs[1].hyperlink.address)
+        self.assertEqual(["A", "B", "Keep this", "Verified"], [c.text for c in reopened.shapes[-1].table.iter_cells()])
+        self.assertEqual("Line one\nLine two", reopened.notes_slide.notes_text_frame.text)
+        with zipfile.ZipFile(source) as archive:
+            for name, data in untouched.items():
+                self.assertEqual(data, archive.read(name), name)
+        self.engine.restore(published["receiptId"])
+        self.assertEqual(original, source.read_bytes())
+        self.assertEqual({source}, {f for f in self.root.iterdir() if f.name != ".nexa"})
 
     def test_pptx_insert_slide_preserves_existing_package_parts_under_strict_mode(self) -> None:
         try:

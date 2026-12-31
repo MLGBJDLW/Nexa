@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import hmac
 import json
@@ -30,6 +31,9 @@ from xml.etree import ElementTree as ET
 
 from office_artifact_runtime import (
     office_dependency_lock_status,
+    office_file_digest as _sha256,
+    office_state_dir,
+    require_atomic_stage,
     office_backend_statuses,
     office_python_dependency_statuses,
     publish_staged_artifact,
@@ -78,7 +82,7 @@ OPERATION_KEYS: dict[str, dict[str, set[str]]] = {
         "reply_comment": {"commentId", "comment", "author", "initials", "date"},
         "resolve_comment": {"commentId", "resolved"},
         "strip_comments": set(),
-        "tracked_replace": {"find", "replace", "author", "date", "occurrence"},
+        "tracked_replace": {"find", "replace", "author", "date", "occurrence", "scope"},
         "add_bookmark": {"find", "bookmarkName", "occurrence"},
         "insert_field": {"find", "instruction", "displayText", "occurrence"},
         "wrap_content_control": {"find", "tag", "title", "lock", "occurrence"},
@@ -117,7 +121,8 @@ OPERATION_KEYS: dict[str, dict[str, set[str]]] = {
         "replace": {"find", "replace", "expectedSha256", "expectedMatches"},
         "redact": {"find", "replace", "expectedSha256", "expectedMatches"},
         "insert_slide": {"after", "title", "body"},
-        "set_text": {"slideId", "slideIndex", "shapeId", "shapeName", "text"},
+        "set_text": {"slideId", "slideIndex", "shapeId", "shapeName", "text", "paragraphIndex", "expectedText"},
+        "set_table_cell": {"slideId", "slideIndex", "shapeId", "shapeName", "row", "column", "text", "expectedText"},
         "clone_slide": {"slideId", "slideIndex", "afterIndex"},
         "reorder_slides": {"order"},
         "set_transition": {"slideId", "slideIndex", "transition", "speed", "direction"},
@@ -156,6 +161,8 @@ REQUIRED_OPERATION_KEYS: dict[str, set[str]] = {
     "set_number_format": {"sheet", "formatCode"},
     "set_chart_title": {"chartPart", "title"},
     "set_chart_data": {"chartPart", "seriesIndex", "categories", "values"},
+    "set_text": {"text"},
+    "set_table_cell": {"row", "column", "text"},
     "set_alt_text": {"altText"},
     "set_speaker_notes": {"text"},
 }
@@ -225,7 +232,7 @@ FORMAT_ADAPTERS: dict[str, LocalOpenXmlFormatAdapter] = {
     })),
     "pptx": LocalOpenXmlFormatAdapter("pptx", frozenset({
         "create", "replace", "redact", "insert_slide", "validate", "render",
-        "set_text", "clone_slide", "reorder_slides", "set_transition",
+        "set_text", "set_table_cell", "clone_slide", "reorder_slides", "set_transition",
         "set_alt_text", "set_speaker_notes", "set_chart_data", "add_comment",
     })),
 }
@@ -236,6 +243,7 @@ class ArtifactRequest:
     format: str
     intent: str
     source: Path | None
+    source_sha256: str | None
     destination: Path
     operations: list[dict[str, Any]]
     quality: str
@@ -244,7 +252,7 @@ class ArtifactRequest:
     render: str
     validation: dict[str, Any] | str | None
     delivery_mode: str
-    manifest: Path
+    manifest: Path | None
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any], workspace_root: Path) -> "ArtifactRequest":
@@ -264,6 +272,8 @@ class ArtifactRequest:
 
         raw_source = payload.get("source")
         source = workspace_path(Path(str(raw_source)), workspace_root, must_exist=True) if raw_source else None
+        if intent == "create" and source is not None:
+            raise OfficeArtifactError("request.unexpected_source", "use modify to edit an existing source or create.template for a template")
         if intent != "create" and source is None:
             raise OfficeArtifactError("request.source_required", f"source is required for intent={intent}")
         if source is not None and source.suffix.lower() not in FORMAT_EXTENSIONS[artifact_format]:
@@ -329,8 +339,12 @@ class ArtifactRequest:
         if not isinstance(raw_operations, list) or not all(isinstance(item, dict) for item in raw_operations):
             raise OfficeArtifactError("request.invalid_operations", "operations must be an array of objects")
         operations = list(raw_operations)
-        if intent == "create" and not operations:
-            raise OfficeArtifactError("request.operations_required", "create requires at least one operation")
+        if intent in {"create", "modify"} and not operations:
+            raise OfficeArtifactError("request.operations_required", f"{intent} requires at least one operation")
+        if intent == "verify" and any(op.get("op") not in {"validate", "render"} for op in operations):
+            raise OfficeArtifactError("verify.read_only", "verify accepts validation and rendering only")
+        if intent != "create" and any(op.get("op") == "create" for op in operations):
+            raise OfficeArtifactError("request.create_order", "a create operation requires intent=create")
         adapter = FORMAT_ADAPTERS[artifact_format]
         unsupported = [str(item.get("op", "")) for item in operations if not adapter.supports(item)]
         if unsupported:
@@ -341,6 +355,11 @@ class ArtifactRequest:
             )
         for index, operation in enumerate(operations):
             _validate_operation(artifact_format, operation, index)
+        if intent == "create" and (
+            operations[0].get("op") != "create"
+            or any(op.get("op") == "create" for op in operations[1:])
+        ):
+            raise OfficeArtifactError("request.create_order", "begin with one create operation, followed by edits")
         if any(str(operation.get("op", "")).lower() == "secure_redact" for operation in operations):
             if destination.exists():
                 raise OfficeArtifactError(
@@ -358,16 +377,23 @@ class ArtifactRequest:
         preservation = str(guarantees.get("preservation", "strict")).lower()
         if preservation not in {"strict", "balanced", "replace"}:
             raise OfficeArtifactError("request.invalid_preservation", "invalid preservation guarantee")
-        calculation = str(guarantees.get("calculation", "static" if artifact_format == "xlsx" else "not_required")).lower()
+        wants_calculation = any(item["op"] == "recalculate" for item in operations)
+        default_calculation = "static" if artifact_format == "xlsx" else "not_required"
+        calculation = str(guarantees.get("calculation", "compatible" if wants_calculation else default_calculation)).lower()
+        if wants_calculation and calculation not in {"compatible", "native"}:
+            raise OfficeArtifactError("request.invalid_calculation", "recalculate requires compatible or native calculation")
         if calculation not in CALCULATION_LEVELS:
             raise OfficeArtifactError("request.invalid_calculation", "invalid calculation guarantee")
         if artifact_format != "xlsx" and calculation != "not_required":
             raise OfficeArtifactError("request.calculation_format", "calculation guarantees only apply to xlsx")
 
-        default_render = "all" if quality in {"publish", "native"} else "none"
+        wants_render = any(item["op"] == "render" for item in operations)
+        default_render = "all" if wants_render or quality in {"publish", "native"} else "none"
         render = str(guarantees.get("render", default_render)).lower()
         if render not in {"none", "important_surfaces", "all"}:
             raise OfficeArtifactError("request.invalid_render", "invalid render guarantee")
+        if wants_render and render == "none":
+            raise OfficeArtifactError("request.render_required", "a render operation requires a render guarantee")
         if quality in {"publish", "native"} and render == "none":
             raise OfficeArtifactError(
                 "request.render_required",
@@ -386,9 +412,9 @@ class ArtifactRequest:
                 "verify.read_only",
                 "verify is read-only and cannot request publication",
             )
-        raw_manifest = delivery.get("manifest") or destination.with_suffix(f"{destination.suffix}.manifest.json")
-        manifest = workspace_path(Path(str(raw_manifest)), workspace_root)
-        if manifest in {destination, source}:
+        raw_manifest = delivery.get("manifest")
+        manifest = workspace_path(Path(str(raw_manifest)), workspace_root) if raw_manifest else None
+        if manifest is not None and manifest in {destination, source}:
             raise OfficeArtifactError(
                 "path.role_conflict",
                 "delivery manifest must be distinct from source and destination",
@@ -443,6 +469,12 @@ class ArtifactRequest:
             input_roles["source"] = source
         for index, operation in enumerate(operations):
             for field in ("spec", "inputMd", "template"):
+                if field == "spec" and isinstance(operation.get(field), dict):
+                    if artifact_format == "docx" and operation[field].get("template"):
+                        input_roles[f"operations[{index}].spec.template"] = workspace_path(
+                            Path(str(operation[field]["template"])), workspace_root, must_exist=True
+                        )
+                    continue
                 if operation.get(field):
                     input_roles[f"operations[{index}].{field}"] = workspace_path(
                         Path(str(operation[field])), workspace_root, must_exist=True
@@ -451,12 +483,7 @@ class ArtifactRequest:
             input_roles["validation"] = Path(validation)
         output_roles = {
             "destination": destination,
-            "manifest": manifest,
-            **(
-                {"xlsxQa": destination.with_suffix(".xlsx.qa.json")}
-                if artifact_format == "xlsx"
-                else {}
-            ),
+            **({"manifest": manifest} if manifest is not None else {}),
         }
         reserved = (workspace_root / ".nexa").resolve()
         for role, path in {**input_roles, **output_roles}.items():
@@ -490,6 +517,7 @@ class ArtifactRequest:
             format=artifact_format,
             intent=intent,
             source=source,
+            source_sha256=expected_source_sha.lower() if expected_source_sha else None,
             destination=destination,
             operations=operations,
             quality=quality,
@@ -503,24 +531,21 @@ class ArtifactRequest:
 
 
 class OfficeArtifactEngine:
-    def __init__(self, workspace_root: Path) -> None:
+    def __init__(self, workspace_root: Path, *, recover: bool = True) -> None:
         self.workspace_root = workspace_root.resolve()
-        self.state_root = self.workspace_root / ".nexa" / "office-artifacts"
-        self.candidates_root = self.state_root / "candidates"
-        self.receipts_root = self.state_root / "receipts"
-        self.locks_root = self.state_root / "locks"
-        self.journals_root = self.state_root / "journals"
+        self.state_root = office_state_dir(self.workspace_root, "office-artifacts")
+        self.candidates_root = office_state_dir(self.workspace_root, "office-artifacts", "candidates")
+        self.receipts_root = office_state_dir(self.workspace_root, "office-artifacts", "receipts")
+        self.locks_root = office_state_dir(self.workspace_root, "office-artifacts", "locks")
+        self.journals_root = office_state_dir(self.workspace_root, "office-artifacts", "journals")
         self.integrity_root = _office_integrity_root()
         self.integrity_key = _load_or_create_integrity_key(self.integrity_root)
-        self._recover_incomplete_journals()
-        self._recover_orphan_locks()
+        if recover:
+            self._recover_incomplete_journals()
+            self._recover_orphan_locks()
 
     def capabilities(self) -> dict[str, Any]:
         backends = office_backend_statuses()
-        local_operations = sorted(
-            {operation for adapter in FORMAT_ADAPTERS.values() for operation in adapter.supported_operations}
-            - {"render", "recalculate"}
-        )
         return {
             "kind": "officeArtifactCapabilities",
             "requestVersion": REQUEST_VERSION,
@@ -541,116 +566,7 @@ class OfficeArtifactEngine:
                 artifact_format: office_python_dependency_statuses(artifact_format)
                 for artifact_format in sorted(FORMATS)
             },
-            "adapters": [
-                {
-                    "adapterVersion": 1,
-                    "id": "nexa-openxml",
-                    "deployment": "local-file",
-                    "formats": sorted(FORMAT_ADAPTERS),
-                    "operations": local_operations,
-                    "guarantees": {
-                        "preservation": ["strict", "balanced", "replace"],
-                        "calculation": ["not_required", "static"],
-                        "render": ["none"],
-                    },
-                    "limitations": [
-                        "Does not prove Microsoft Office native layout without a render/native adapter.",
-                        "Does not execute macros or refresh external data.",
-                    ],
-                    "requires": ["python"],
-                },
-                {
-                    "adapterVersion": 1,
-                    "id": "pptxgenjs",
-                    "deployment": "local-file",
-                    "formats": ["pptx"],
-                    "operations": ["create", "masters", "charts", "svg", "media"],
-                    "guarantees": {
-                        "preservation": ["replace"],
-                        "calculation": ["not_required"],
-                        "render": ["none"],
-                    },
-                    "limitations": [
-                        "New-deck author only; existing decks stay on the OOXML patch/clone adapter.",
-                        "Local reviewed assets only; ICNS/JXL/HEIF and remote resources are blocked.",
-                    ],
-                    "requires": ["node", "pptxgenjs@4.0.1"],
-                },
-                {
-                    "adapterVersion": 1,
-                    "id": "openxml-sdk",
-                    "deployment": "local-file",
-                    "formats": ["docx", "xlsx", "pptx"],
-                    "operations": ["schema-validate"],
-                    "guarantees": {
-                        "preservation": ["strict", "balanced", "replace"],
-                        "calculation": [],
-                        "render": [],
-                    },
-                    "limitations": [
-                        "Validates Open XML schema and semantic constraints; it does not render layout.",
-                    ],
-                    "requires": ["DocumentFormat.OpenXml@3.5.1", ".NET 8 runtime"],
-                },
-                {
-                    "adapterVersion": 1,
-                    "id": "libreoffice",
-                    "deployment": "native-host",
-                    "formats": ["docx", "xlsx", "pptx"],
-                    "operations": ["render", "recalculate"],
-                    "guarantees": {
-                        "preservation": ["balanced"],
-                        "calculation": ["compatible"],
-                        "render": ["important_surfaces", "all"],
-                    },
-                    "limitations": ["Compatible output is not Microsoft Office-native evidence."],
-                    "requires": ["libreoffice", "poppler"],
-                },
-                {
-                    "adapterVersion": 1,
-                    "id": "windows-com",
-                    "deployment": "native-host",
-                    "formats": ["docx", "xlsx", "pptx"],
-                    "operations": ["finalize", "recalculate", "render"],
-                    "guarantees": {
-                        "preservation": ["balanced"],
-                        "calculation": ["native"],
-                        "render": ["all"],
-                    },
-                    "limitations": [
-                        "Explicit local Windows adapter; not an unattended server backend.",
-                        "Requires desktop Microsoft Office and an app-owned COM watchdog process.",
-                    ],
-                    "requires": ["microsoft-office", "pywin32"],
-                },
-                {
-                    "adapterVersion": 1,
-                    "id": "officejs-live",
-                    "deployment": "live-officejs",
-                    "formats": ["docx", "xlsx", "pptx"],
-                    "operations": [
-                        "word-text", "word-comment-thread", "word-change-tracking",
-                        "word-content-control", "excel-range", "excel-table", "excel-chart",
-                        "excel-calculate", "powerpoint-slide", "powerpoint-text",
-                        "powerpoint-shape",
-                    ],
-                    "guarantees": {
-                        "preservation": ["native-host"],
-                        "calculation": ["native"],
-                        "render": ["host-visible"],
-                    },
-                    "limitations": [
-                        "Requires a separately connected and user-authorized Office.js add-in host.",
-                        "Not available through the local-file engine until a host session is registered.",
-                        "Desktop sideload and certificate trust remain an explicit native acceptance step.",
-                    ],
-                    "requires": [
-                        "officejs-host-session", "requirement-set-negotiation", "user-consent",
-                        "trusted-https-origin",
-                    ],
-                    "status": "not-connected",
-                },
-            ],
+            "adapters": self._adapter_manifests(),
             "externalAdapterDeclarations": self._external_adapter_declarations(),
             "schemas": {
                 "request": "references/office-artifact-request-v2.schema.json",
@@ -660,6 +576,123 @@ class OfficeArtifactEngine:
             },
             "lifecycle": ["inspect", "assess", "execute", "decide", "restore"],
         }
+
+    @staticmethod
+    def _adapter_manifests() -> list[dict[str, Any]]:
+        local_operations = sorted(
+            {operation for adapter in FORMAT_ADAPTERS.values() for operation in adapter.supported_operations}
+            - {"render", "recalculate"}
+        )
+        return [
+            {
+                "adapterVersion": 1,
+                "id": "nexa-openxml",
+                "deployment": "local-file",
+                "formats": sorted(FORMAT_ADAPTERS),
+                "operations": local_operations,
+                "guarantees": {
+                    "preservation": ["strict", "balanced", "replace"],
+                    "calculation": ["not_required", "static"],
+                    "render": ["none"],
+                },
+                "limitations": [
+                    "Does not prove Microsoft Office native layout without a render/native adapter.",
+                    "Does not execute macros or refresh external data.",
+                ],
+                "requires": ["python"],
+            },
+            {
+                "adapterVersion": 1,
+                "id": "pptxgenjs",
+                "deployment": "local-file",
+                "formats": ["pptx"],
+                "operations": ["create", "masters", "charts", "svg", "media"],
+                "guarantees": {
+                    "preservation": ["replace"],
+                    "calculation": ["not_required"],
+                    "render": ["none"],
+                },
+                "limitations": [
+                    "New-deck author only; existing decks stay on the OOXML patch/clone adapter.",
+                    "Local reviewed assets only; ICNS/JXL/HEIF and remote resources are blocked.",
+                ],
+                "requires": ["node", "pptxgenjs@4.0.1"],
+            },
+            {
+                "adapterVersion": 1,
+                "id": "openxml-sdk",
+                "deployment": "local-file",
+                "formats": ["docx", "xlsx", "pptx"],
+                "operations": ["schema-validate"],
+                "guarantees": {
+                    "preservation": ["strict", "balanced", "replace"],
+                    "calculation": [],
+                    "render": [],
+                },
+                "limitations": [
+                    "Validates Open XML schema and semantic constraints; it does not render layout.",
+                ],
+                "requires": ["DocumentFormat.OpenXml@3.5.1", ".NET 8 runtime"],
+            },
+            {
+                "adapterVersion": 1,
+                "id": "libreoffice",
+                "deployment": "native-host",
+                "formats": ["docx", "xlsx", "pptx"],
+                "operations": ["render", "recalculate"],
+                "guarantees": {
+                    "preservation": ["balanced"],
+                    "calculation": ["compatible"],
+                    "render": ["important_surfaces", "all"],
+                },
+                "limitations": ["Compatible output is not Microsoft Office-native evidence."],
+                "requires": ["libreoffice", "poppler"],
+            },
+            {
+                "adapterVersion": 1,
+                "id": "windows-com",
+                "deployment": "native-host",
+                "formats": ["docx", "xlsx", "pptx"],
+                "operations": ["finalize", "recalculate", "render"],
+                "guarantees": {
+                    "preservation": ["balanced"],
+                    "calculation": ["native"],
+                    "render": ["all"],
+                },
+                "limitations": [
+                    "Explicit local Windows adapter; not an unattended server backend.",
+                    "Requires desktop Microsoft Office and an app-owned COM watchdog process.",
+                ],
+                "requires": ["microsoft-office", "pywin32"],
+            },
+            {
+                "adapterVersion": 1,
+                "id": "officejs-live",
+                "deployment": "live-officejs",
+                "formats": ["docx", "xlsx", "pptx"],
+                "operations": [
+                    "word-text", "word-comment-thread", "word-change-tracking",
+                    "word-content-control", "excel-range", "excel-table", "excel-chart",
+                    "excel-calculate", "powerpoint-slide", "powerpoint-text",
+                    "powerpoint-shape",
+                ],
+                "guarantees": {
+                    "preservation": ["native-host"],
+                    "calculation": ["native"],
+                    "render": ["host-visible"],
+                },
+                "limitations": [
+                    "Requires a separately connected and user-authorized Office.js add-in host.",
+                    "Not available through the local-file engine until a host session is registered.",
+                    "Desktop sideload and certificate trust remain an explicit native acceptance step.",
+                ],
+                "requires": [
+                    "officejs-host-session", "requirement-set-negotiation", "user-consent",
+                    "trusted-https-origin",
+                ],
+                "status": "not-connected",
+            },
+        ]
 
     def inspect(self, source: str, requested_format: str | None = None) -> dict[str, Any]:
         path = workspace_path(Path(source), self.workspace_root, must_exist=True)
@@ -679,6 +712,7 @@ class OfficeArtifactEngine:
                 "inspect.format_mismatch",
                 f"requested format {artifact_format} does not match {path.name}",
             )
+        inspected_sha = _sha256(path)
         structural = validate_ooxml_package(path).to_dict()
         if structural.get("status") == "fail":
             raise OfficeArtifactError(
@@ -687,14 +721,17 @@ class OfficeArtifactEngine:
                 details={"structural": structural},
             )
         profile = self._inspect_format_profile(path, artifact_format)
+        risk = scan_ooxml_risks(path)
+        if _sha256(path) != inspected_sha:
+            raise OfficeArtifactError("inspect.source_changed", "source changed during inspection", retryable=True)
         return {
             "kind": "officeArtifactInspection",
             "requestVersion": REQUEST_VERSION,
             "format": artifact_format,
             "source": str(path),
-            "sha256": _sha256(path),
+            "sha256": inspected_sha,
             "structural": structural,
-            "risk": scan_ooxml_risks(path),
+            "risk": risk,
             "profile": profile,
         }
 
@@ -878,13 +915,17 @@ class OfficeArtifactEngine:
         }
 
     def assess(self, payload: dict[str, Any]) -> dict[str, Any]:
-        request = ArtifactRequest.from_dict(payload, self.workspace_root)
+        return self._assess_request(ArtifactRequest.from_dict(payload, self.workspace_root))
+
+    def _assess_request(self, request: ArtifactRequest) -> dict[str, Any]:
         adapter_plan = self._adapter_plan(request)
         backend = str(adapter_plan["primaryAdapter"])
-        statuses = {item["id"]: item for item in office_backend_statuses()}
-        adapter_manifests = {
-            item["id"]: item for item in self.capabilities()["adapters"]
+        # A local text edit needs no COM cache, SDK launch, OfficeCLI or
+        # LibreOffice version probe. Full discovery belongs to capabilities.
+        statuses = {
+            item["id"]: item for item in office_backend_statuses(set(adapter_plan["requiredAdapters"]))
         }
+        adapter_manifests = {item["id"]: item for item in self._adapter_manifests()}
         consent_required = [
             adapter_id for adapter_id in adapter_plan["requiredAdapters"]
             if statuses[adapter_id].get("requires_explicit_network_consent")
@@ -1054,7 +1095,18 @@ class OfficeArtifactEngine:
 
     def execute(self, payload: dict[str, Any]) -> dict[str, Any]:
         request = ArtifactRequest.from_dict(payload, self.workspace_root)
-        assessment = self.assess(payload)
+        # Pin all output roles before potentially slow adapter discovery.
+        # In-place edits are bound to the inspected digest, even if another
+        # application saves the document during capability assessment.
+        role_bases = []
+        for role, path in (("destination", request.destination), ("manifest", request.manifest)):
+            if path is None:
+                continue
+            in_place = path == request.source and request.source_sha256 is not None
+            existed = in_place or path.exists()
+            digest = request.source_sha256 if in_place else (_sha256(path) if existed else None)
+            role_bases.append({"role": role, "path": str(path), "existed": existed, "sha256": digest})
+        assessment = self._assess_request(request)
         if not assessment["ready"]:
             raise OfficeArtifactError(
                 "capability.unsatisfied",
@@ -1077,23 +1129,9 @@ class OfficeArtifactEngine:
             "createdAt": _utc_now(),
             "pid": os.getpid(),
             "destination": str(request.destination),
-            "requestedManifest": str(request.manifest),
+            "requestedManifest": str(request.manifest) if request.manifest is not None else None,
             "candidatePath": str(candidate_path),
-            "destinationExistedAtExecute": request.destination.exists(),
-            "destinationBaseSha256": _sha256(request.destination) if request.destination.exists() else None,
-            "publishRoleBases": [
-                {
-                    "role": role,
-                    "path": str(path),
-                    "existed": path.exists(),
-                    "sha256": _sha256(path) if path.exists() else None,
-                }
-                for role, path in (
-                    ("destination", request.destination),
-                    ("manifest", request.manifest),
-                    *(([("xlsxQa", request.destination.with_suffix(".xlsx.qa.json"))]) if request.format == "xlsx" else []),
-                )
-            ],
+            "publishRoleBases": role_bases,
             # Candidate state is durable.  Persist only a content hash and
             # non-sensitive routing metadata; replacement targets, comments,
             # redaction needles, and validation literals must never become a
@@ -1172,15 +1210,16 @@ class OfficeArtifactEngine:
                 "updatedAt": _utc_now(),
             })
             self._write_candidate_state(state_path, state)
-            outcome = self._candidate_outcome(state)
-            if request.delivery_mode == "publish":
-                return self.decide(candidate_id, "publish")
-            return outcome
         except Exception:
             state["status"] = "failed"
             state["updatedAt"] = _utc_now()
             self._write_candidate_state(state_path, state)
             raise
+        # Publication owns its journal and recovery state. Do not overwrite
+        # its result with the earlier in-memory "executing" state on error.
+        if request.delivery_mode == "publish":
+            return self.decide(candidate_id, "publish")
+        return self._candidate_outcome(state)
 
     def decide(self, candidate_id: str, decision: str) -> dict[str, Any]:
         state_path, state = self._load_candidate(candidate_id)
@@ -1210,16 +1249,28 @@ class OfficeArtifactEngine:
             )
 
         candidate = workspace_path(Path(state["candidatePath"]), self.workspace_root, must_exist=True)
-        destination = workspace_path(Path(state["destination"]), self.workspace_root)
-        requested_manifest = workspace_path(Path(state["requestedManifest"]), self.workspace_root)
+        destination = self._bound_path(state["destination"])
+        requested_manifest = (
+            self._bound_path(state["requestedManifest"])
+            if state["requestedManifest"] else None
+        )
         artifact_format = str(state.get("requestSummary", {}).get("format", ""))
         if (
             artifact_format not in FORMATS
             or candidate.suffix.lower() not in FORMAT_EXTENSIONS[artifact_format]
         ):
             raise OfficeArtifactError("candidate.invalid_state_file", "candidate format binding is invalid")
-        role_paths = [destination, requested_manifest]
-        destination_qa = destination.with_suffix(".xlsx.qa.json") if artifact_format == "xlsx" else None
+        role_paths = [destination]
+        if requested_manifest is not None:
+            role_paths.append(requested_manifest)
+        # Only signed candidates created by older releases reserved a public
+        # QA sidecar. New QA and execution evidence stay with the candidate.
+        destination_qa = (
+            destination.with_suffix(".xlsx.qa.json")
+            if artifact_format == "xlsx" and any(
+                role.get("role") == "xlsxQa" for role in state.get("publishRoleBases", [])
+            ) else None
+        )
         if destination_qa is not None:
             role_paths.append(destination_qa)
         self._validate_public_role_paths(role_paths)
@@ -1246,6 +1297,8 @@ class OfficeArtifactEngine:
             "pid": os.getpid(),
             "ownerToken": secrets.token_hex(16),
             "destination": str(destination),
+            "candidateSha256": state["candidateSha256"],
+            "publishRoleBases": state["publishRoleBases"],
             "lockRolePaths": [str(path) for path in role_paths],
             "roles": [],
         }
@@ -1260,7 +1313,7 @@ class OfficeArtifactEngine:
                     "transaction.snapshot_disabled",
                     "refusing to overwrite an existing destination while snapshots are disabled",
                 )
-            staged = staging_path(destination)
+            staged = staging_path(destination, self.workspace_root)
             shutil.copy2(candidate, staged)
             snapshot, validation, destination_role = self._journal_publish_role(
                 journal_path,
@@ -1276,9 +1329,9 @@ class OfficeArtifactEngine:
                 )
             published = True
             candidate_qa = candidate.with_suffix(".xlsx.qa.json")
-            if candidate_qa.exists():
-                destination_qa = destination.with_suffix(".xlsx.qa.json")
-                staged_qa = staging_path(destination_qa)
+            if destination_qa is not None and candidate_qa.exists():
+                staged_qa = staging_path(destination_qa, self.workspace_root)
+                staged = staged_qa
                 qa_payload = json.loads(candidate_qa.read_text(encoding="utf-8"))
                 qa_payload["path"] = str(destination)
                 qa_payload["qaPath"] = str(destination_qa)
@@ -1296,9 +1349,9 @@ class OfficeArtifactEngine:
                 sidecar_records.append({
                     "path": str(destination_qa),
                     "snapshot": str(qa_snapshot) if qa_snapshot else None,
-                    "snapshotSha256": _sha256(qa_snapshot) if qa_snapshot else None,
+                    "snapshotSha256": qa_role["snapshotSha256"],
                     "existedBefore": qa_role["existedBefore"],
-                    "publishedSha256": _sha256(destination_qa),
+                    "publishedSha256": qa_role["intendedSha256"],
                 })
             receipt_id = uuid.uuid4().hex
             receipt_path = self.receipts_root / f"{receipt_id}.json"
@@ -1309,28 +1362,30 @@ class OfficeArtifactEngine:
                 "status": "published",
                 "path": str(destination),
                 "receiptId": receipt_id,
-                "sha256": _sha256(destination),
+                "sha256": destination_role["intendedSha256"],
             })
-            staged_manifest = staging_path(requested_manifest)
-            staged = staged_manifest
-            staged_manifest.write_text(
-                json.dumps(outcome, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            manifest_snapshot, _, manifest_role = self._journal_publish_role(
-                journal_path,
-                journal,
-                staged_manifest,
-                requested_manifest,
-                validate=False,
-            )
-            sidecar_records.append({
-                "path": str(requested_manifest),
-                "snapshot": str(manifest_snapshot) if manifest_snapshot else None,
-                "snapshotSha256": _sha256(manifest_snapshot) if manifest_snapshot else None,
-                "existedBefore": manifest_role["existedBefore"],
-                "publishedSha256": _sha256(requested_manifest),
-            })
+            if requested_manifest is not None:
+                staged = staging_path(requested_manifest, self.workspace_root)
+                staged.write_text(
+                    json.dumps(outcome, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                manifest_snapshot, _, manifest_role = self._journal_publish_role(
+                    journal_path,
+                    journal,
+                    staged,
+                    requested_manifest,
+                    validate=False,
+                )
+                sidecar_records.append({
+                    "path": str(requested_manifest),
+                    "snapshot": str(manifest_snapshot) if manifest_snapshot else None,
+                    "snapshotSha256": manifest_role["snapshotSha256"],
+                    "existedBefore": manifest_role["existedBefore"],
+                    "publishedSha256": manifest_role["intendedSha256"],
+                })
+            for role in journal["roles"]:
+                self._assert_role_digest(Path(role["path"]), role["intendedSha256"])
             receipt = {
                 "kind": "officeArtifactReceipt",
                 "version": 1,
@@ -1338,9 +1393,9 @@ class OfficeArtifactEngine:
                 "status": "published",
                 "publishedAt": _utc_now(),
                 "destination": str(destination),
-                "destinationSha256": _sha256(destination),
+                "destinationSha256": destination_role["intendedSha256"],
                 "snapshot": str(snapshot) if snapshot else None,
-                "snapshotSha256": _sha256(snapshot) if snapshot else None,
+                "snapshotSha256": destination_role["snapshotSha256"],
                 "existedBefore": destination_role["existedBefore"],
                 "sidecars": sidecar_records,
                 "candidateId": candidate_id,
@@ -1443,12 +1498,12 @@ class OfficeArtifactEngine:
                 "receipt.invalid_state",
                 f"receipt {receipt_id} is in state {receipt.get('status')}",
             )
-        destination = workspace_path(Path(receipt["destination"]), self.workspace_root)
+        destination = self._bound_path(receipt["destination"])
         sidecars = receipt.get("sidecars", [])
         if not isinstance(sidecars, list) or not all(isinstance(item, dict) for item in sidecars):
             raise OfficeArtifactError("receipt.integrity_failed", "receipt sidecars must be objects")
         role_paths = [destination] + [
-            workspace_path(Path(str(record.get("path", ""))), self.workspace_root)
+            self._bound_path(str(record.get("path", "")))
             for record in sidecars
         ]
         self._validate_public_role_paths(role_paths)
@@ -1465,7 +1520,7 @@ class OfficeArtifactEngine:
             for record in sidecars:
                 if not isinstance(record, dict):
                     raise OfficeArtifactError("receipt.integrity_failed", "invalid receipt sidecar record")
-                sidecar = workspace_path(Path(str(record.get("path", ""))), self.workspace_root)
+                sidecar = self._bound_path(str(record.get("path", "")))
                 expected = record.get("publishedSha256")
                 if not expected or not sidecar.is_file() or _sha256(sidecar) != expected:
                     raise OfficeArtifactError(
@@ -1609,13 +1664,16 @@ class OfficeArtifactEngine:
                     lock_path.unlink(missing_ok=True)
 
     def _apply_restore_role(self, role: dict[str, Any]) -> None:
-        target = workspace_path(Path(str(role["path"])), self.workspace_root)
+        target = self._bound_path(str(role["path"]))
         snapshot = (
-            workspace_path(Path(str(role["snapshot"])), self.workspace_root, must_exist=True)
+            self._bound_path(str(role["snapshot"]))
             if role.get("snapshot")
             else None
         )
-        rollback_published_artifact(target, snapshot, self.workspace_root)
+        rollback_published_artifact(
+            target, snapshot, self.workspace_root,
+            expected_sha256=role["publishedSha256"], snapshot_sha256=role.get("snapshotSha256"),
+        )
 
     def _recover_restore_journal(self, path: Path, journal: dict[str, Any]) -> str:
         receipt_id = str(journal.get("receiptId", ""))
@@ -1678,7 +1736,7 @@ class OfficeArtifactEngine:
             if not isinstance(role, dict):
                 blockers.append("invalid restore role")
                 continue
-            target = workspace_path(Path(str(role.get("path", ""))), self.workspace_root)
+            target = self._bound_path(str(role.get("path", "")))
             snapshot = None
             if role.get("snapshot"):
                 snapshot = workspace_path(
@@ -1735,12 +1793,8 @@ class OfficeArtifactEngine:
         validate: bool,
     ) -> tuple[Path | None, Any, dict[str, Any]]:
         staged = workspace_path(staged, self.workspace_root, must_exist=True)
-        target = workspace_path(target, self.workspace_root)
-        if staged.parent != target.parent:
-            raise OfficeArtifactError(
-                "transaction.non_atomic_staging",
-                "journaled publication requires staging beside the target",
-            )
+        target = self._bound_path(str(target))
+        require_atomic_stage(staged, target, self.workspace_root)
         validation = validate_ooxml_package(staged) if validate else None
         if validation is not None and validation.status == "fail":
             raise OfficeArtifactError(
@@ -1748,26 +1802,45 @@ class OfficeArtifactEngine:
                 "staged publication failed OOXML validation",
                 details={"validation": validation.to_dict()},
             )
-        existed = target.exists()
-        preexisting_sha = _sha256(target) if existed else None
-        snapshot = snapshot_file(target, self.workspace_root)
+        base = next(record for record in journal["publishRoleBases"] if Path(record["path"]) == target)
+        existed = base["existed"]
+        preexisting_sha = base["sha256"]
+        intended_sha = _sha256(staged)
+        if validate and intended_sha != journal["candidateSha256"]:
+            raise OfficeArtifactError("candidate.hash_mismatch", "candidate changed while staging publication")
+        snapshot = snapshot_file(target, self.workspace_root) if existed else None
         if existed and snapshot is None:
             raise OfficeArtifactError(
                 "transaction.snapshot_missing",
                 f"cannot journal publication without a snapshot: {target}",
             )
+        snapshot_sha = _sha256(snapshot) if snapshot else None
+        if snapshot_sha != preexisting_sha:
+            raise OfficeArtifactError("publish.role_changed", "snapshot differs from the original destination", retryable=True)
         role = {
             "path": str(target),
             "existedBefore": existed,
             "preexistingSha256": preexisting_sha,
             "snapshot": str(snapshot) if snapshot else None,
-            "snapshotSha256": _sha256(snapshot) if snapshot else None,
-            "intendedSha256": _sha256(staged),
+            "snapshotSha256": snapshot_sha,
+            "intendedSha256": intended_sha,
             "published": False,
         }
         journal["roles"].append(role)
         self._write_journal(journal_path, journal)
-        os.replace(staged, target)
+        try:
+            self._assert_role_digest(target, preexisting_sha)
+            if existed:
+                os.replace(staged, target)
+            else:
+                _publish_new_file(staged, target)
+        except (OfficeArtifactError, FileExistsError) as error:
+            # This role was definitely not written. Roll back earlier roles
+            # without claiming ownership of a concurrent writer's file.
+            journal["roles"].pop()
+            if isinstance(error, FileExistsError):
+                raise OfficeArtifactError("publish.role_changed", "a file appeared during publication", retryable=True) from error
+            raise
         role["published"] = True
         role["publishedAt"] = _utc_now()
         self._write_journal(journal_path, journal)
@@ -1783,7 +1856,9 @@ class OfficeArtifactEngine:
         candidate_id = str(journal.get("candidateId", ""))
         if not CANDIDATE_ID_RE.fullmatch(candidate_id):
             raise OfficeArtifactError("journal.integrity_failed", "publish journal candidate id is invalid")
-        state_path = self.candidates_root / candidate_id / "state.json"
+        state_path = office_state_dir(self.workspace_root, "office-artifacts", "candidates", candidate_id) / "state.json"
+        if state_path.is_symlink():
+            raise OfficeArtifactError("candidate.invalid_state_file", "candidate state must be a regular file")
         try:
             _, state = self._load_candidate(candidate_id)
         except OfficeArtifactError:
@@ -1810,13 +1885,13 @@ class OfficeArtifactEngine:
         roles = journal.get("roles", [])
         if not isinstance(roles, list):
             raise ValueError("journal roles must be an array")
-        recovery: list[tuple[Path, Path | None, bool]] = []
+        recovery: list[tuple[Path, Path | None, dict[str, Any]]] = []
         blockers: list[str] = []
         for role in roles:
             if not isinstance(role, dict):
                 blockers.append("invalid role record")
                 continue
-            target = workspace_path(Path(str(role.get("path", ""))), self.workspace_root)
+            target = self._bound_path(str(role.get("path", "")))
             snapshot = None
             if role.get("snapshot"):
                 snapshot = workspace_path(
@@ -1829,12 +1904,12 @@ class OfficeArtifactEngine:
                     continue
             current_sha = _sha256(target) if target.is_file() else None
             if current_sha == role.get("intendedSha256"):
-                recovery.append((target, snapshot, True))
+                recovery.append((target, snapshot, role))
             elif (
                 bool(role.get("existedBefore"))
                 and current_sha == role.get("preexistingSha256")
             ) or (not role.get("existedBefore") and current_sha is None):
-                recovery.append((target, snapshot, False))
+                continue
             else:
                 blockers.append(f"target changed during recovery: {target}")
         if blockers:
@@ -1844,9 +1919,11 @@ class OfficeArtifactEngine:
             journal["updatedAt"] = _utc_now()
             self._write_journal(path, journal)
             return "blocked"
-        for target, snapshot, should_restore in reversed(recovery):
-            if should_restore:
-                rollback_published_artifact(target, snapshot, self.workspace_root)
+        for target, snapshot, role in reversed(recovery):
+            rollback_published_artifact(
+                target, snapshot, self.workspace_root,
+                expected_sha256=role["intendedSha256"], snapshot_sha256=role.get("snapshotSha256"),
+            )
         if state:
             state.update({"status": rollback_state, "updatedAt": _utc_now()})
             self._write_candidate_state(state_path, state)
@@ -2110,30 +2187,21 @@ class OfficeArtifactEngine:
                     retryable=True,
                 )
 
-    def _assert_destination_precondition(
-        self,
-        state: dict[str, Any],
-        destination: Path,
-    ) -> None:
-        existed = bool(state.get("destinationExistedAtExecute"))
-        if destination.exists() != existed:
+    def _bound_path(self, stored: str) -> Path:
+        """A signed path was canonical when recorded. Reject later link redirects."""
+        path = Path(stored)
+        if not path.is_absolute() or workspace_path(path, self.workspace_root) != path:
+            raise OfficeArtifactError("path.binding_changed", "published path was redirected", retryable=True)
+        return path
+
+    def _assert_role_digest(self, target: Path, expected_sha: str | None) -> None:
+        self._bound_path(str(target))
+        if (expected_sha is None and os.path.lexists(target)) or (
+            expected_sha is not None and (not target.is_file() or _sha256(target) != expected_sha)
+        ):
             raise OfficeArtifactError(
-                "publish.destination_changed",
-                "destination existence changed after candidate execution",
-                retryable=True,
+                "publish.role_changed", f"publication role changed during publication: {target}", retryable=True,
             )
-        if existed:
-            current = _sha256(destination)
-            if current != state.get("destinationBaseSha256"):
-                raise OfficeArtifactError(
-                    "publish.destination_changed",
-                    "destination content changed after candidate execution",
-                    retryable=True,
-                    details={
-                        "expectedSha256": state.get("destinationBaseSha256"),
-                        "actualSha256": current,
-                    },
-                )
 
     def _backend_for(self, request: ArtifactRequest) -> str:
         return str(self._adapter_plan(request)["primaryAdapter"])
@@ -2272,10 +2340,15 @@ class OfficeArtifactEngine:
         candidate_path: Path,
         manifest: Path,
     ) -> dict[str, Any]:
-        operations = [dict(operation) for operation in request.operations]
+        operations = [
+            dict(operation) for operation in request.operations
+            if not (operation["op"] == "recalculate" and request.calculation == "native")
+        ]
         if request.format == "pptx":
             for operation in operations:
-                if operation.get("htmlFirst"):
+                if operation.get("htmlFirst") and operation.get("outdir"):
+                    # Only keep the editable project if a source bundle was
+                    # explicitly requested. It remains candidate-bound.
                     operation["outdir"] = str(candidate_path.parent / "html-project")
         if request.calculation == "compatible" and not any(
             str(operation.get("op", "")).lower() == "recalculate"
@@ -2287,6 +2360,7 @@ class OfficeArtifactEngine:
             "format": request.format,
             "intent": "create_new" if request.intent == "create" else "edit_existing",
             "input": str(request.source) if request.source else None,
+            "inputSha256": request.source_sha256,
             "output": str(candidate_path),
             "operations": operations,
             "preservationPolicy": request.preservation,
@@ -2341,7 +2415,9 @@ class OfficeArtifactEngine:
     def _load_candidate(self, candidate_id: str) -> tuple[Path, dict[str, Any]]:
         if not CANDIDATE_ID_RE.fullmatch(candidate_id):
             raise OfficeArtifactError("candidate.invalid_id", "invalid candidate id")
-        state_path = self.candidates_root / candidate_id / "state.json"
+        state_path = office_state_dir(self.workspace_root, "office-artifacts", "candidates", candidate_id) / "state.json"
+        if state_path.is_symlink() or state_path.resolve() != state_path:
+            raise OfficeArtifactError("candidate.invalid_state_file", "candidate state path was redirected")
         if not state_path.is_file():
             raise OfficeArtifactError("candidate.not_found", f"candidate not found: {candidate_id}")
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -2714,6 +2790,10 @@ def _validate_operation(artifact_format: str, operation: dict[str, Any], index: 
     if not isinstance(operation.get("op"), str):
         raise OfficeArtifactError("schema.operation_type", f"operations[{index}].op must be a string")
     name = operation["op"].lower()
+    if name == "create" and artifact_format == "docx":
+        supplied = {key for key in ("spec", "body", "inputMd") if key in operation}
+        if len(supplied) > 1:
+            raise OfficeArtifactError("request.ambiguous_content", "choose one DOCX content source: spec, body or inputMd")
     allowed = COMMON_OPERATION_KEYS | OPERATION_KEYS[artifact_format].get(name, set())
     _reject_unknown_keys(operation, allowed, f"operations[{index}]")
     required_keys = set(REQUIRED_OPERATION_KEYS.get(name, set()))
@@ -2723,10 +2803,25 @@ def _validate_operation(artifact_format: str, operation: dict[str, Any], index: 
         key for key in required_keys
         if key not in operation
     )
-    if name == "create" and not any(key in operation for key in ("spec", "body", "inputMd", "prompt")):
-        missing.append("spec/body/inputMd/prompt")
+    if name == "create":
+        if "prompt" in operation:
+            raise OfficeArtifactError("request.unsupported_prompt", "local creation requires authored content, not an unprocessed prompt")
+        if artifact_format == "docx":
+            if not any(key in operation for key in ("spec", "body", "inputMd")):
+                missing.append("spec/body/inputMd")
+        elif "spec" not in operation:
+            missing.append("spec")
+        if artifact_format == "pptx" and (
+            (operation.get("htmlFirst") and operation.get("authorEngine") == "pptxgenjs")
+            or ("template" in operation and (operation.get("htmlFirst") or operation.get("authorEngine") == "pptxgenjs"))
+        ):
+            raise OfficeArtifactError("request.incompatible_author", "use the Python PPTX author for template creation")
+    if name == "replace" and "replace" not in operation:
+        missing.append("replace (use an empty string to delete matched text)")
     if name in {"replace", "redact"} and not operation.get("find"):
         missing.append("find")
+    if name == "tracked_replace" and "scope" in operation and operation["scope"] not in ("body", "table", "header", "footer"):
+        raise OfficeArtifactError("schema.operation_type", "tracked_replace scope must be body, table, header or footer")
     if name == "insert_field":
         instruction = " ".join(str(operation.get("instruction", "")).split())
         if instruction and SAFE_FIELD_INSTRUCTION_RE.fullmatch(instruction) is None:
@@ -2752,11 +2847,11 @@ def _validate_operation(artifact_format: str, operation: dict[str, Any], index: 
                 },
             )
     if artifact_format == "pptx" and name in {
-        "set_text", "clone_slide", "set_transition", "set_alt_text",
+        "set_text", "set_table_cell", "clone_slide", "set_transition", "set_alt_text",
         "set_speaker_notes", "set_chart_data", "add_comment",
     } and not any(key in operation for key in ("slideId", "slideIndex")):
         missing.append("slideId/slideIndex")
-    if artifact_format == "pptx" and name in {"set_text", "set_alt_text", "set_chart_data"} and not any(
+    if artifact_format == "pptx" and name in {"set_text", "set_table_cell", "set_alt_text", "set_chart_data"} and not any(
         key in operation for key in ("shapeId", "shapeName")
     ):
         missing.append("shapeId/shapeName")
@@ -2770,7 +2865,7 @@ def _validate_operation(artifact_format: str, operation: dict[str, Any], index: 
             f"missing required field(s) at operations[{index}]: {', '.join(missing)}",
         )
     boolean_fields = {"allowStyleMerge", "privacyScrub", "htmlFirst", "allowMultiple", "resolved"}
-    integer_fields = {"expectedMatches", "occurrence", "slideIndex", "seriesIndex", "afterIndex", "after", "styleId", "baseStyleId", "x", "y"}
+    integer_fields = {"row", "column", "paragraphIndex", "expectedMatches", "occurrence", "slideIndex", "seriesIndex", "afterIndex", "after", "styleId", "baseStyleId", "x", "y"}
     string_fields = {
         "elementId", "spec", "title", "subtitle", "body", "font", "footer", "author",
         "inputMd", "template", "find", "replace", "expectedSha256", "scope", "comment",
@@ -2779,7 +2874,7 @@ def _validate_operation(artifact_format: str, operation: dict[str, Any], index: 
         "bookmarkName", "instruction", "displayText", "tag", "lock",
         "newName", "name", "scopeSheet", "validationType", "operator", "formula1", "formula2",
         "errorTitle", "error", "styleName", "formatCode", "chartPart",
-        "altText",
+        "altText", "expectedText",
         "authorEngine",
         "target",
         "commentId",
@@ -2794,13 +2889,15 @@ def _validate_operation(artifact_format: str, operation: dict[str, Any], index: 
             )
     for field in integer_fields & set(operation):
         value = operation[field]
-        minimum = 1 if field in {"occurrence", "slideIndex", "seriesIndex"} else 0
+        minimum = 1 if field in {"occurrence", "slideIndex", "seriesIndex", "paragraphIndex", "row", "column"} else 0
         if type(value) is not int or value < minimum:
             raise OfficeArtifactError(
                 "schema.operation_type",
                 f"operations[{index}].{field} must be an integer >= {minimum}",
             )
     for field in string_fields & set(operation):
+        if field == "spec" and name == "create" and isinstance(operation[field], dict):
+            continue
         if field == "scope" and isinstance(operation[field], list):
             if all(isinstance(item, str) for item in operation[field]):
                 continue
@@ -2964,14 +3061,43 @@ def _validate_contract_shape(artifact_format: str, contract: dict[str, Any]) -> 
         )
 
 
-def _sha256(path: Path) -> str:
-    import hashlib
-
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _publish_new_file(staged: Path, target: Path) -> None:
+    """Publish an absent role atomically. Never fall back to overwriting rename."""
+    if os.name == "nt":
+        os.rename(staged, target)
+        return
+    unsupported = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
+    if sys.platform in ("linux", "darwin"):
+        libc = ctypes.CDLL(None, use_errno=True)
+        source, destination = os.fsencode(staged), os.fsencode(target)
+        if sys.platform == "linux":
+            # Linux fs.h RENAME_NOREPLACE. Both paths are absolute.
+            rename = getattr(libc, "renameat2", None)
+            arguments = (-100, source, -100, destination, 1)
+            signature = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        else:
+            # Darwin sys/stdio.h RENAME_EXCL.
+            rename = getattr(libc, "renamex_np", None)
+            arguments = (source, destination, 4)
+            signature = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        if rename is not None:
+            rename.argtypes, rename.restype = signature, ctypes.c_int
+            if rename(*arguments) == 0:
+                return
+            failure = ctypes.get_errno()
+            if failure not in unsupported:
+                raise OSError(failure, os.strerror(failure), str(target))
+    try:
+        os.link(staged, target)
+    except OSError as error:
+        if error.errno in unsupported | {errno.EPERM}:
+            raise OfficeArtifactError(
+                "publish.exclusive_create_unsupported",
+                "Cannot publish safely on this volume. Choose a local workspace supporting "
+                "exclusive rename or hard links.",
+            ) from error
+        raise
+    staged.unlink()
 
 
 def _read_request(raw: str | None) -> dict[str, Any]:
@@ -3005,8 +3131,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    engine = OfficeArtifactEngine(Path.cwd())
     try:
+        # Read-only commands must not recover or roll back public files.
+        engine = OfficeArtifactEngine(Path.cwd(), recover=args.action in {"execute", "decide", "restore"})
         if args.action == "capabilities":
             result = engine.capabilities()
         elif args.action == "inspect":

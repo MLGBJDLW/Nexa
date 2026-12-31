@@ -174,12 +174,17 @@ class OfficeArtifactGoldenTests(unittest.TestCase):
             },
         ]
         for request in requests:
+            spec_path = Path(request["operations"][0]["spec"])
+            request["operations"][0]["spec"] = json.loads(spec_path.read_text(encoding="utf-8"))
             candidate = self.engine.execute(request)
             published = self.engine.decide(candidate["candidateId"], "publish")
             destination = Path(published["path"])
             manifest = destination.with_suffix(f"{destination.suffix}.manifest.json")
             self.assertTrue(destination.exists(), request["format"])
-            self.assertTrue(manifest.exists(), request["format"])
+            self.assertFalse(manifest.exists(), request["format"])
+            self.assertTrue((Path(candidate["candidatePath"]).parent / "execution.json").exists())
+            self.assertTrue(spec_path.exists())
+            self.assertFalse(any((self.root / ".nexa" / "tmp").iterdir()))
             self.assertEqual(64, len(published["sha256"]))
             restored = self.engine.restore(published["receiptId"])
             self.assertEqual("restored", restored["status"])

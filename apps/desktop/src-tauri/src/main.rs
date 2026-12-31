@@ -1023,7 +1023,8 @@ fn main() {
             // File
             async commands::open_file_in_default_app(path),
             async commands::show_in_file_explorer(path),
-            async commands::preview_file_cmd(state, app_handle, path, conversation_id, verify_content_hash, start_line, focus_slide),
+            async commands::preview_pdf_page_cmd(state, path, conversation_id, expected_hash, page),
+            async commands::preview_file_cmd(state, app_handle, path, conversation_id, verify_content_hash, start_line, focus_slide, sheet_window),
             remote::remote_status_cmd,
             async remote::start_remote_cmd(app, state, options),
             async remote::stop_remote_cmd(app, state),

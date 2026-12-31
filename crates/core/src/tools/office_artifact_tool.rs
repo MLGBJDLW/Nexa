@@ -208,11 +208,26 @@ struct OfficeValidationContract {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum OfficeSpec {
+    Path(String),
+    Inline(serde_json::Map<String, Value>),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct OfficeRequestOperation {
+    #[serde(default, rename = "elementId", skip_serializing_if = "Option::is_none")]
+    element_id: Option<String>,
+    #[serde(flatten)]
+    operation: OfficeOperation,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum OfficeOperation {
     Create {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        spec: Option<String>,
+        spec: Option<OfficeSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,8 +238,6 @@ enum OfficeOperation {
         input_md: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         template: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        prompt: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -286,6 +299,7 @@ enum OfficeOperation {
     Recalculate {},
     InsertSlide(InsertSlideOperation),
     SetText(SetTextOperation),
+    SetTableCell(SetTableCellOperation),
     CloneSlide(SlideTargetOperation),
     ReorderSlides {
         order: Vec<Value>,
@@ -379,6 +393,8 @@ struct CommentResolutionOperation {
 struct TrackedReplaceOperation {
     find: String,
     replace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     author: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -576,6 +592,28 @@ struct SetTextOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shape_name: Option<String>,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paragraph_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetTableCellOperation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slide_id: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slide_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape_id: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape_name: Option<String>,
+    row: u64,
+    column: u64,
+    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -639,7 +677,7 @@ struct OfficeArtifactRequest {
     source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     destination: Option<String>,
-    operations: Vec<OfficeOperation>,
+    operations: Vec<OfficeRequestOperation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guarantees: Option<OfficeGuarantees>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1488,7 +1526,7 @@ mod tests {
                 "format": "docx",
                 "intent": "create",
                 "destination": workspace.join(format!("{name}.docx")),
-                "operations": [{"op": "create", "title": name}],
+                "operations": [{"op": "create", "spec": {"title": name, "sections": []}}],
             });
             let arguments = json!({
                 "action": "assess",
@@ -1528,6 +1566,17 @@ mod tests {
 
     #[test]
     fn rust_boundary_rejects_coerced_versions_and_operation_types() {
+        for payload in [
+            json!({"op":"set_text","slideIndex":1,"shapeId":2,"paragraphIndex":2,
+                "expectedText":"Q1","text":"Q2","elementId":"title"}),
+            json!({"op":"set_table_cell","slideId":"256","shapeName":"Metrics","row":2,
+                "column":1,"expectedText":"A","text":"B"}),
+            json!({"op":"tracked_replace","scope":"header","find":"Q1","replace":"Q2"}),
+        ] {
+            let operation: OfficeRequestOperation =
+                serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(serde_json::to_value(operation).unwrap(), payload);
+        }
         let invalid_version = serde_json::from_value::<OfficeArtifactArgs>(json!({
             "action": "execute",
             "workspace_root": ".",

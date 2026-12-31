@@ -501,7 +501,7 @@ class WindowsComBackend(OfficeBackend):
         )
 
 
-def office_backend_statuses() -> list[dict[str, Any]]:
+def office_backend_statuses(required: set[str] | None = None) -> list[dict[str, Any]]:
     return [
         backend.preflight().to_dict()
         for backend in (
@@ -512,6 +512,7 @@ def office_backend_statuses() -> list[dict[str, Any]]:
             OfficeCliBackend(),
             WindowsComBackend(),
         )
+        if required is None or backend.id in required
     ]
 
 
@@ -899,9 +900,79 @@ def workspace_path(path: Path, workspace_root: Path, *, must_exist: bool = False
     return resolved
 
 
-def staging_path(target: Path) -> Path:
+def office_state_dir(workspace_root: Path, *parts: str, create: bool = False) -> Path:
+    """Never follow a workspace's link, junction or mount reparse point into private state."""
+    root = workspace_root.resolve(strict=True)
+    current = root
+    for part in (".nexa", *parts):
+        if not part or Path(part).name != part or part in (".", ".."):
+            raise ValueError("invalid Office state directory")
+        current = current / part
+        if create:
+            current.mkdir(mode=0o700, exist_ok=True)
+        try:
+            meta = current.lstat()
+        except FileNotFoundError:
+            continue
+        if (
+            not stat.S_ISDIR(meta.st_mode)
+            or getattr(meta, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or current.resolve(strict=True) != current
+        ):
+            raise ValueError(f"unsafe Office state directory: {current}")
+    return current
+
+
+def office_scratch(workspace_root: Path) -> Path:
+    scratch = office_state_dir(workspace_root, "tmp", create=True)
+    configured = os.environ.get("NEXA_OFFICE_SCRATCH")
+    if not configured:
+        return scratch
+    job = Path(configured)
+    if not job.parent.samefile(scratch) or not job.name.startswith("office-"):
+        raise ValueError("Office scratch directory is outside the current workspace")
+    controlled = office_state_dir(workspace_root, "tmp", job.name)
+    if not controlled.is_dir():
+        raise ValueError("Office scratch directory is unavailable")
+    return controlled
+
+
+def office_evidence_path(target: Path, workspace_root: Path, suffix: str) -> Path:
+    """Keep internal producer/consumer sidecars adjacent only inside Nexa state."""
+    target = workspace_path(target, workspace_root)
+    if office_state_dir(workspace_root) in target.parents:
+        return target.with_name(f"{target.stem}{suffix}")
+    evidence = office_state_dir(workspace_root, "office-artifacts", "evidence", create=True)
+    return evidence / f"{uuid.uuid4().hex}{suffix}"
+
+
+def staging_path(target: Path, workspace_root: Path | None = None) -> Path:
+    if workspace_root is None:
+        cwd = Path.cwd().resolve()
+        workspace_root = cwd if target.resolve().is_relative_to(cwd) else target.parent
+    target = workspace_path(target, workspace_root)
+    scratch = office_scratch(workspace_root)
     target.parent.mkdir(parents=True, exist_ok=True)
-    return target.with_name(f".{target.stem}.nexa-stage-{uuid.uuid4().hex}{target.suffix}")
+    if scratch.stat().st_dev != target.parent.stat().st_dev:
+        raise ValueError("atomic Office publication needs the target and staging area on the same volume")
+    return scratch / f".nexa-stage-{uuid.uuid4().hex}{target.suffix}"
+
+
+def require_atomic_stage(staged: Path, target: Path, workspace_root: Path) -> None:
+    if (
+        staged.parent != office_scratch(workspace_root)
+        or not staged.name.startswith(".nexa-stage-")
+        or staged.stat().st_dev != target.parent.stat().st_dev
+    ):
+        raise ValueError("Office staging must use the controlled directory on the target volume")
+
+
+def office_file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def snapshot_file(path: Path, workspace_root: Path) -> Path | None:
@@ -909,8 +980,7 @@ def snapshot_file(path: Path, workspace_root: Path) -> Path | None:
         return None
     relative = path.resolve().relative_to(workspace_root.resolve()).as_posix()
     key = hashlib.sha256(relative.encode("utf-8")).hexdigest()[:10]
-    history_root = workspace_root / ".nexa" / "doc-history" / f"{path.name}-{key}"
-    history_root.mkdir(parents=True, exist_ok=True)
+    history_root = office_state_dir(workspace_root, "doc-history", f"{path.name}-{key}", create=True)
     versions = sorted(
         (
             child
@@ -936,8 +1006,7 @@ def publish_staged_artifact(
 ) -> tuple[Path | None, ValidationReport | None]:
     staged = workspace_path(staged, workspace_root, must_exist=True)
     target = workspace_path(target, workspace_root)
-    if staged.parent != target.parent:
-        raise ValueError("staging must use the target directory for atomic publication")
+    require_atomic_stage(staged, target, workspace_root)
     report = validate_ooxml_package(staged) if validate and staged.suffix.lower() in OFFICE_SUFFIXES else None
     if report is not None and report.status == "fail":
         raise ValueError(json.dumps(report.to_dict(), ensure_ascii=False))
@@ -950,17 +1019,31 @@ def rollback_published_artifact(
     target: Path,
     snapshot: Path | None,
     workspace_root: Path,
+    *,
+    expected_sha256: str | None = None,
+    snapshot_sha256: str | None = None,
 ) -> None:
-    """Restore the pre-publish artifact, or remove a newly published target."""
+    """Restore a verified snapshot only if the original publication is still present."""
 
-    target = workspace_path(target, workspace_root)
+    def check_target() -> None:
+        if workspace_path(target, workspace_root) != target or (
+            expected_sha256 is not None
+            and (not target.is_file() or office_file_digest(target) != expected_sha256)
+        ):
+            raise ValueError(f"refusing to roll back a changed Office target: {target}")
+
     if snapshot is None:
+        check_target()
         target.unlink(missing_ok=True)
         return
-    snapshot = workspace_path(snapshot, workspace_root, must_exist=True)
-    staged = staging_path(target)
+    if workspace_path(snapshot, workspace_root, must_exist=True) != snapshot:
+        raise ValueError("snapshot was redirected")
+    staged = staging_path(target, workspace_root)
     try:
         shutil.copy2(snapshot, staged)
+        if snapshot_sha256 is not None and office_file_digest(staged) != snapshot_sha256:
+            raise ValueError("snapshot changed while staging restore")
+        check_target()
         os.replace(staged, target)
     finally:
         staged.unlink(missing_ok=True)
@@ -969,10 +1052,158 @@ def rollback_published_artifact(
 def write_artifact_manifest(path: Path, payload: dict[str, Any], workspace_root: Path) -> Path:
     path = workspace_path(path, workspace_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    staged = staging_path(path)
+    staged = staging_path(path, workspace_root)
     try:
         staged.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(staged, path)
     finally:
         staged.unlink(missing_ok=True)
     return path
+
+
+def package_text_groups(artifact_format: str, root: Any) -> list[list[Any]]:
+    """Shared text boundaries for the package editor and its independent verifier."""
+    groups: list[list[Any]] = []
+    if artifact_format == "pptx":
+        a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        for paragraph in root.iter(a + "p"):
+            current: list[Any] = []
+            for child in paragraph:
+                # Fields and line breaks are meaningful. Never splice across
+                # them, nor across hyperlink boundaries.
+                if child.tag != a + "r":
+                    current = []
+                    continue
+                text = child.find(a + "t")
+                if text is None:
+                    continue
+                if child.find(f"{a}rPr/{a}hlinkClick") is not None:
+                    groups.append([text])
+                    current = []
+                else:
+                    if not current:
+                        groups.append(current)
+                    current.append(text)
+        groups.extend([text] for text in root.iter("{http://schemas.openxmlformats.org/presentationml/2006/main}text"))
+    elif artifact_format == "xlsx":
+        s = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+        for element in root.iter():
+            if element.tag in {s + "si", s + "is", s + "comment"}:
+                # Exclude phonetic guides (rPh) from the displayed string.
+                container = element.find(s + "text") if element.tag == s + "comment" else element
+                if container is not None:
+                    nodes = container.findall(s + "t") + container.findall(f"{s}r/{s}t")
+                    if nodes:
+                        groups.append(nodes)
+            elif element.tag in {s + "f", s + "definedName"}:
+                groups.append([element])
+    return groups
+
+
+def docx_text_groups(paragraph: Any) -> list[list[Any]]:
+    """Word runs can split a word arbitrarily. Never join separate stories,
+    field instructions/results, control boundaries or hard visual separators.
+    Works with both lxml in the editor and ElementTree in strict verification.
+    """
+    groups: list[list[Any]] = []
+    current: list[Any] = []
+    pending = list(reversed(paragraph))
+    field_depth = 0
+    while pending:
+        node = pending.pop()
+        if node is None:
+            current = []
+            continue
+        tag = node.tag
+        if tag == WORD_NS + "t" and not field_depth:
+            if not current:
+                groups.append(current)
+            current.append(node)
+        elif tag == WORD_NS + "fldChar":
+            current = []
+            marker = node.get(WORD_NS + "fldCharType")
+            if marker == "begin":
+                field_depth += 1
+            elif marker == "end" and field_depth:
+                field_depth -= 1
+        elif tag in (WORD_NS + "pPr", WORD_NS + "rPr"):
+            continue
+        elif tag in _WORD_TEXT_SEPARATORS:
+            current = []
+        else:
+            if tag in _WORD_TEXT_CONTAINERS:
+                current = []
+                pending.append(None)
+            pending.extend(reversed(node))
+    return groups
+
+
+_WORD_TEXT_SEPARATORS = frozenset(WORD_NS + tag for tag in (
+    "p", "del", "moveFrom", "tab", "ptab", "br", "cr", "drawing", "pict", "object",
+    "txbxContent", "instrText", "fldSimple", "sym", "footnoteReference", "endnoteReference",
+))
+_WORD_TEXT_CONTAINERS = frozenset(WORD_NS + tag for tag in (
+    "hyperlink", "sdt", "ins", "moveTo",
+))
+
+
+def rich_text_replacement_fragments(
+    fragments: list[str], find: str, replace: str, occurrence: int | None,
+) -> tuple[list[str], int]:
+    """Keep the original run boundaries, including unchanged prefix/suffix
+    formatting inside a match. Remap only the changed interval, proportionally
+    when its length changes. All indices refer to the original text.
+    """
+    from bisect import bisect_right
+
+    if not find:
+        raise ValueError("Replacement requires nonempty find text")
+    source = "".join(fragments)
+    total = source.count(find)
+    if not total or find == replace:
+        return fragments, total
+    if len(fragments) == 1 and occurrence is None:
+        return [source.replace(find, replace)], total
+    leading = 0
+    while leading < min(len(find), len(replace)) and find[leading] == replace[leading]:
+        leading += 1
+    trailing = 0
+    while trailing < min(len(find), len(replace)) - leading and find[-trailing-1] == replace[-trailing-1]:
+        trailing += 1
+    old_length = len(find) - leading - trailing
+    new_text = replace[leading:len(replace) - trailing]
+    starts = [0]
+    for fragment in fragments:
+        starts.append(starts[-1] + len(fragment))
+    result = fragments.copy()
+    # Work in source order, appending edits to each affected fragment. This
+    # avoids repeatedly copying a large node for thousands of replacements.
+    pieces: dict[int, list[str]] = {}
+    consumed: dict[int, int] = {}
+    cursor = 0
+    for match in range(1, total + 1):
+        begin = source.index(find, cursor)
+        cursor = begin + len(find)
+        if occurrence is not None and match != occurrence:
+            continue
+        start = begin + leading
+        end = cursor - trailing
+        # An insertion at a run boundary belongs to the preceding word, unless
+        # the replacement itself starts with the inserted text.
+        first = bisect_right(starts, start - int(not old_length and leading > 0)) - 1
+        last = bisect_right(starts, end - 1) - 1 if old_length else first
+        offset = 0
+        for index in range(first, last + 1):
+            left = max(start - starts[index], 0)
+            right = min(end - starts[index], len(fragments[index]))
+            stop = len(new_text) if index == last else round((starts[index + 1] - start) * len(new_text) / old_length)
+            pieces.setdefault(index, []).extend((
+                fragments[index][consumed.get(index, 0):left],
+                new_text[offset:stop],
+            ))
+            consumed[index] = right
+            offset = stop
+    for index, parts in pieces.items():
+        parts.append(fragments[index][consumed[index]:])
+        result[index] = "".join(parts)
+    return result, total

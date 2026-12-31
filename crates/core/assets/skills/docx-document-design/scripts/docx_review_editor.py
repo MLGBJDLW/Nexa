@@ -10,7 +10,7 @@ import zipfile
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from xml.etree import ElementTree as ET
 
 
@@ -137,100 +137,149 @@ def _serialize(root: ET.Element) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
-def _run_signature(run: ET.Element) -> bytes:
-    properties = next((child for child in run if _local(child.tag) == "rPr"), None)
-    return ET.tostring(properties, encoding="utf-8") if properties is not None else b""
-
-
-def _run_is_simple(run: ET.Element) -> bool:
-    return all(_local(child.tag) in {"rPr", "t", "delText"} for child in run)
-
-
 def _clone_run_with_text(run: ET.Element, text: str, *, deleted: bool = False) -> ET.Element:
-    clone = ET.Element(_q("r"))
-    properties = next((child for child in run if _local(child.tag) == "rPr"), None)
+    clone = ET.Element(_q("r"), dict(run.attrib))
+    properties = run.find(_q("rPr"))
     if properties is not None:
         clone.append(deepcopy(properties))
-    text_node = ET.SubElement(clone, _q("delText" if deleted else "t"))
-    if text[:1].isspace() or text[-1:].isspace():
-        text_node.set(f"{{{XML_NS}}}space", "preserve")
-    text_node.text = text
+    tag = _q("delText" if deleted else "t")
+    for value in re.split(r"(\t|\r\n?|\n)", text):
+        if value in ("\t", "\r", "\r\n", "\n"):
+            ET.SubElement(clone, _q("tab" if value == "\t" else "br"))
+        elif value:
+            child = ET.SubElement(clone, tag)
+            if value[0].isspace() or value[-1].isspace():
+                child.set(f"{{{XML_NS}}}space", "preserve")
+            child.text = value
     return clone
 
 
-def _paragraph_match(
-    root: ET.Element,
-    find: str,
-    occurrence: int,
-) -> tuple[ET.Element, list[ET.Element], int, int]:
-    matches: list[tuple[ET.Element, list[ET.Element], int, int]] = []
-    parents = _parent_map(root)
-    for paragraph in [element for element in root.iter() if _local(element.tag) == "p"]:
-        nodes = [element for element in paragraph.iter() if _local(element.tag) == "t"]
-        combined = "".join(node.text or "" for node in nodes)
-        cursor = 0
-        while True:
-            start = combined.find(find, cursor)
-            if start < 0:
-                break
-            end = start + len(find)
-            matches.append((paragraph, nodes, start, end))
-            cursor = end
-    if occurrence < 1 or occurrence > len(matches):
-        raise DocxReviewError(
-            f"target occurrence {occurrence} is outside 1..{len(matches)}"
-        )
-    paragraph, nodes, start, end = matches[occurrence - 1]
-    if not nodes:
-        raise DocxReviewError("target paragraph has no text nodes")
-    for node in nodes:
-        run = parents.get(node)
-        if run is None or _local(run.tag) != "r" or parents.get(run) is not paragraph:
-            raise DocxReviewError("target crosses a hyperlink or unsupported nested container")
-        if not _run_is_simple(run):
-            raise DocxReviewError("target run contains unsupported non-text children")
-    return paragraph, nodes, start, end
+class _WordMatch(NamedTuple):
+    owner: ET.Element
+    first: int
+    last: int
+    before: list[ET.Element]
+    after: list[ET.Element]
+    segments: list[tuple[ET.Element, str]]
+
+    def runs(self, replacement: str | None = None, *, deleted: bool = False) -> list[ET.Element]:
+        """Keep each source run's properties, including the rejected view."""
+        total = sum(len(text) for _, text in self.segments)
+        offset = 0
+        runs = []
+        for run, text in self.segments:
+            finish = offset + len(text)
+            if replacement is not None:
+                text = replacement[round(offset * len(replacement) / total):round(finish * len(replacement) / total)]
+            if text:
+                runs.append(_clone_run_with_text(run, text, deleted=deleted))
+            offset = finish
+        return runs
+
+    def apply(self, elements: list[ET.Element]) -> None:
+        self.owner[self.first:self.last + 1] = [*self.before, *elements, *self.after]
 
 
-def _replace_match_with_elements(
-    paragraph: ET.Element,
-    nodes: list[ET.Element],
-    start: int,
-    end: int,
-    middle: list[ET.Element],
-) -> None:
-    parents = _parent_map(paragraph)
-    starts: list[int] = []
-    cursor = 0
-    for node in nodes:
-        starts.append(cursor)
-        cursor += len(node.text or "")
-    start_index = max(index for index, value in enumerate(starts) if value <= start)
-    end_index = max(index for index, value in enumerate(starts) if value < end)
-    start_run = parents[nodes[start_index]]
-    end_run = parents[nodes[end_index]]
-    target_runs: list[ET.Element] = []
-    for node in nodes[start_index : end_index + 1]:
-        run = parents[node]
-        if run not in target_runs:
-            target_runs.append(run)
-    if len({_run_signature(run) for run in target_runs}) > 1:
-        raise DocxReviewError("target crosses incompatible run formatting")
-    start_text = nodes[start_index].text or ""
-    end_text = nodes[end_index].text or ""
-    prefix = start_text[: start - starts[start_index]]
-    suffix = end_text[end - starts[end_index] :]
-    insertion_index = list(paragraph).index(start_run)
-    for run in target_runs:
-        paragraph.remove(run)
-    additions: list[ET.Element] = []
-    if prefix:
-        additions.append(_clone_run_with_text(start_run, prefix))
-    additions.extend(middle)
-    if suffix:
-        additions.append(_clone_run_with_text(end_run, suffix))
-    for offset, element in enumerate(additions):
-        paragraph.insert(insertion_index + offset, element)
+def _run_edge(run: ET.Element, boundary: ET.Element, offset: int, *, before: bool) -> list[ET.Element]:
+    """Keep all sibling text, tabs, field markers and pictures on the same side."""
+    clone = ET.Element(_q("r"), dict(run.attrib))
+    active = before
+    for child in run:
+        if child is boundary:
+            text = (child.text or "")[:offset] if before else (child.text or "")[offset:]
+            if text:
+                part = deepcopy(child)
+                part.text = text
+                if text[0].isspace() or text[-1].isspace():
+                    part.set(f"{{{XML_NS}}}space", "preserve")
+                clone.append(part)
+            active = not before
+        elif active or child.tag == _q("rPr"):
+            clone.append(deepcopy(child))
+    return [clone] if any(child.tag != _q("rPr") for child in clone) else []
+
+
+def _editable_runs(owner: ET.Element):
+    """A run can contain multiple text nodes. Separate revisions, fields and
+    non-text objects, but allow edits adjacent to them or inside one hyperlink.
+    """
+    group = []
+    field_depth = 0
+    for index, run in enumerate(owner):
+        if run.tag != _q("r"):
+            if group:
+                yield owner, group
+                group = []
+            if run.tag == _q("hyperlink") and not field_depth:
+                yield from _editable_runs(run)
+            continue
+        for node in run:
+            if node.tag == _q("rPr"):
+                continue
+            if node.tag == _q("t") and not field_depth:
+                if node.text:
+                    group.append((index, run, node))
+                continue
+            if group:
+                yield owner, group
+                group = []
+            if node.tag == _q("fldChar"):
+                kind = node.get(_q("fldCharType"))
+                if kind == "begin":
+                    field_depth += 1
+                elif kind == "end" and field_depth:
+                    field_depth -= 1
+    if group:
+        yield owner, group
+
+
+def _find_match(parts, find: str, occurrence: int, scope: str | None = None) -> tuple[str, ET.Element, _WordMatch]:
+    if not find or occurrence < 1:
+        raise DocxReviewError("A nonempty target and a positive occurrence are required")
+    count = 0
+    for name, root in parts:
+        parents = _parent_map(root)
+        for paragraph in root.iter(_q("p")):
+            ancestor = parents.get(paragraph)
+            inside = set()
+            while ancestor is not None:
+                inside.add(ancestor.tag)
+                ancestor = parents.get(ancestor)
+            if inside.intersection({_q("del"), _q("moveFrom")}):
+                continue
+            if scope in {"body", "table"} and (_q("txbxContent") in inside or (_q("tc") in inside) != (scope == "table")):
+                continue
+            for owner, group in _editable_runs(paragraph):
+                combined = "".join(node.text for _, _, node in group)
+                matches = combined.count(find)
+                if count + matches < occurrence:
+                    count += matches
+                    continue
+                cursor = 0
+                for _ in range(occurrence - count):
+                    start = combined.index(find, cursor)
+                    cursor = start + len(find)
+                offset = 0
+                selected = []
+                for index, run, node in group:
+                    left = max(0, start - offset)
+                    right = min(len(node.text), cursor - offset)
+                    if left < right:
+                        selected.append((index, run, node, left, right))
+                    offset += len(node.text)
+                first, first_run, first_node, left, _ = selected[0]
+                last, last_run, last_node, _, right = selected[-1]
+                return name, root, _WordMatch(
+                    owner, first, last,
+                    _run_edge(first_run, first_node, left, before=True),
+                    _run_edge(last_run, last_node, right, before=False),
+                    [(run, node.text[start:end]) for _, run, node, start, end in selected],
+                )
+    raise DocxReviewError(f"target occurrence {occurrence} is outside 1..{count}")
+
+
+def _paragraph_match(root: ET.Element, find: str, occurrence: int) -> _WordMatch:
+    return _find_match([("word/document.xml", root)], find, occurrence)[2]
 
 
 def _next_word_id(roots: list[ET.Element]) -> str:
@@ -486,29 +535,18 @@ def _add_comment(
     find = str(operation.get("find", ""))
     if not find:
         raise DocxReviewError("add_comment requires find")
-    paragraph, nodes, start, end = _paragraph_match(
+    match = _paragraph_match(
         document,
         find,
         int(operation.get("occurrence", 1)),
     )
-    parents = _parent_map(paragraph)
-    template_run = parents[nodes[max(index for index, value in enumerate([
-        sum(len(node.text or "") for node in nodes[:position]) for position in range(len(nodes))
-    ]) if value <= start)]]
     marker_start = ET.Element(_q("commentRangeStart"), {_q("id"): comment_id})
     marker_end = ET.Element(_q("commentRangeEnd"), {_q("id"): comment_id})
     reference_run = ET.Element(_q("r"))
     properties = ET.SubElement(reference_run, _q("rPr"))
     ET.SubElement(properties, _q("rStyle"), {_q("val"): "CommentReference"})
     ET.SubElement(reference_run, _q("commentReference"), {_q("id"): comment_id})
-    match_run = _clone_run_with_text(template_run, find)
-    _replace_match_with_elements(
-        paragraph,
-        nodes,
-        start,
-        end,
-        [marker_start, match_run, marker_end, reference_run],
-    )
+    match.apply([marker_start, *match.runs(), marker_end, reference_run])
     comment = ET.SubElement(comments, _q("comment"), {
         _q("id"): comment_id,
         _q("author"): str(operation.get("author", "Nexa")),
@@ -731,29 +769,35 @@ def _tracked_replace(
     replacements: dict[str, bytes],
     operation: dict[str, Any],
 ) -> dict[str, Any]:
-    document = ET.fromstring(replacements.get("word/document.xml", archive.read("word/document.xml")))
     find = str(operation.get("find", ""))
     replacement = str(operation.get("replace", ""))
-    if not find:
-        raise DocxReviewError("tracked_replace requires find")
-    paragraph, nodes, start, end = _paragraph_match(
-        document, find, int(operation.get("occurrence", 1))
+    if not find or find == replacement:
+        raise DocxReviewError("tracked_replace requires a nonempty target and a changed replacement")
+    scope = operation.get("scope")
+    if scope not in (None, "body", "table", "header", "footer"):
+        raise DocxReviewError("tracked_replace scope must be body, table, header or footer")
+    names = ["word/document.xml"]
+    if scope in {"header", "footer"}:
+        names = [name for name in archive.namelist() if re.fullmatch(rf"word/{scope}\d*\.xml", name)]
+    part, document, match = _find_match(
+        ((name, ET.fromstring(replacements[name] if name in replacements else archive.read(name))) for name in names),
+        find, int(operation.get("occurrence", 1)), scope,
     )
-    parents = _parent_map(paragraph)
-    template_run = parents[nodes[0]]
     revision_id = _next_word_id([document])
     common = {
-        _q("id"): revision_id,
         _q("author"): str(operation.get("author", "Nexa")),
         _q("date"): str(operation.get("date") or datetime.now(timezone.utc).isoformat()),
     }
-    deletion = ET.Element(_q("del"), common)
-    deletion.append(_clone_run_with_text(template_run, find, deleted=True))
-    insertion = ET.Element(_q("ins"), common)
-    insertion.append(_clone_run_with_text(template_run, replacement))
-    _replace_match_with_elements(paragraph, nodes, start, end, [deletion, insertion])
-    replacements["word/document.xml"] = _serialize(document)
-    return {"revisionId": revision_id, "before": find, "after": replacement}
+    deletion = ET.Element(_q("del"), {**common, _q("id"): revision_id})
+    deletion.extend(match.runs(deleted=True))
+    edits = [deletion]
+    if replacement:
+        insertion = ET.Element(_q("ins"), {**common, _q("id"): str(int(revision_id) + 1)})
+        insertion.extend(match.runs(replacement))
+        edits.append(insertion)
+    match.apply(edits)
+    replacements[part] = _serialize(document)
+    return {"revisionId": revision_id, "part": part, "before": find, "after": replacement}
 
 
 def _add_bookmark(
@@ -770,15 +814,13 @@ def _add_bookmark(
         raise DocxReviewError("bookmarkName must be a 1-40 character Word bookmark identifier")
     if any(element.attrib.get(_q("name"), "").casefold() == name.casefold() for element in document.iter(_q("bookmarkStart"))):
         raise DocxReviewError(f"bookmark already exists: {name}")
-    paragraph, nodes, start, end = _paragraph_match(
+    match = _paragraph_match(
         document, find, int(operation.get("occurrence", 1))
     )
-    parents = _parent_map(paragraph)
-    template_run = parents[nodes[0]]
     bookmark_id = _next_word_id([document])
-    _replace_match_with_elements(paragraph, nodes, start, end, [
+    match.apply([
         ET.Element(_q("bookmarkStart"), {_q("id"): bookmark_id, _q("name"): name}),
-        _clone_run_with_text(template_run, find),
+        *match.runs(),
         ET.Element(_q("bookmarkEnd"), {_q("id"): bookmark_id}),
     ])
     replacements["word/document.xml"] = _serialize(document)
@@ -800,14 +842,12 @@ def _insert_field(
         instruction,
     ) is None:
         raise DocxReviewError("field instruction is outside the safe PAGE/TOC/REF/SEQ allowlist")
-    paragraph, nodes, start, end = _paragraph_match(
+    match = _paragraph_match(
         document, find, int(operation.get("occurrence", 1))
     )
-    parents = _parent_map(paragraph)
-    template_run = parents[nodes[0]]
     field = ET.Element(_q("fldSimple"), {_q("instr"): f" {instruction} "})
-    field.append(_clone_run_with_text(template_run, str(operation.get("displayText", "1"))))
-    _replace_match_with_elements(paragraph, nodes, start, end, [field])
+    field.extend(match.runs(str(operation.get("displayText", "1"))))
+    match.apply([field])
     replacements["word/document.xml"] = _serialize(document)
     return {"instruction": instruction, "anchor": find}
 
@@ -826,11 +866,9 @@ def _wrap_content_control(
         raise DocxReviewError("wrap_content_control requires find and tag")
     if lock not in {"none", "content", "control"}:
         raise DocxReviewError("content control lock must be none, content, or control")
-    paragraph, nodes, start, end = _paragraph_match(
+    match = _paragraph_match(
         document, find, int(operation.get("occurrence", 1))
     )
-    parents = _parent_map(paragraph)
-    template_run = parents[nodes[0]]
     sdt = ET.Element(_q("sdt"))
     properties = ET.SubElement(sdt, _q("sdtPr"))
     ET.SubElement(properties, _q("alias"), {_q("val"): title})
@@ -843,8 +881,8 @@ def _wrap_content_control(
             {_q("val"): "sdtContentLocked" if lock == "content" else "sdtLocked"},
         )
     content = ET.SubElement(sdt, _q("sdtContent"))
-    content.append(_clone_run_with_text(template_run, find))
-    _replace_match_with_elements(paragraph, nodes, start, end, [sdt])
+    content.extend(match.runs())
+    match.apply([sdt])
     replacements["word/document.xml"] = _serialize(document)
     return {"tag": tag, "title": title, "lock": lock, "anchor": find}
 

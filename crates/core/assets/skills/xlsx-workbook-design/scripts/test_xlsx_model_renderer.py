@@ -121,7 +121,9 @@ class XlsxModelRendererTests(unittest.TestCase):
             self.assertEqual("pass", result["qa"]["status"])
             self.assertEqual(4, result["qa"]["formulas"])
             self.assertTrue(out_path.exists())
-            self.assertTrue(out_path.with_suffix(".xlsx.qa.json").exists())
+            self.assertFalse(out_path.with_suffix(".xlsx.qa.json").exists())
+            self.assertTrue(Path(result["qaPath"]).is_file())
+            self.assertTrue(Path(result["qaPath"]).is_relative_to(root.resolve() / ".nexa"))
 
             wb = openpyxl.load_workbook(out_path, data_only=False)
             try:
@@ -204,6 +206,15 @@ class XlsxModelRendererTests(unittest.TestCase):
                 wb.close()
 
     def test_formula_inventory_fingerprints_definitions_and_scans_modern_unknown_errors(self) -> None:
+        def identity(expr, kind="chart_series"):
+            return xlsx_model_renderer._formula_identity({"kind": kind, "formula": expr, "type": "f"})
+        self.assertEqual(identity("'Model'!B1"), identity("Model!$B$1"))
+        self.assertEqual(identity("'Model'!$A2:$A3"), identity("Model!$A$2:$A$3"))
+        self.assertNotEqual(identity("'Other'!B1"), identity("Model!$B$1"))
+        self.assertNotEqual(identity("Model!A2:A4"), identity("Model!$A$2:$A$3"))
+        self.assertNotEqual(identity("Model!A2", "cell"), identity("Model!$A$2", "cell"))
+        self.assertNotEqual(identity("SUM(Model!A2)"), identity("SUM(Model!$A$2)"))
+        self.assertNotEqual(identity("'[Book.xlsx]Model'!B1"), identity("'[Book.xlsx]Model'!$B$1"))
         try:
             import openpyxl  # type: ignore
         except ImportError:

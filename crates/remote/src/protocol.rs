@@ -61,6 +61,7 @@ pub enum RemoteCommand {
         verify_content_hash: Option<bool>,
         start_line: Option<u32>,
         focus_slide: Option<u32>,
+        sheet_window: Option<[u32; 3]>,
     },
     #[serde(rename = "files.data")]
     FileData {

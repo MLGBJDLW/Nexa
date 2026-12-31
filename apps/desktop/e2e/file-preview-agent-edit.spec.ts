@@ -304,6 +304,7 @@ test.beforeEach(async ({ page }) => {
               sizeBytes: 92000,
               modifiedAt: nowIso,
               hash: 'sha256-structured-report',
+              officeSourceSha256: 'b'.repeat(64),
               lineCount: 3,
               truncated: false,
               warning: null,
@@ -313,6 +314,7 @@ test.beforeEach(async ({ page }) => {
                 blocks: [
                   {
                     type: 'heading',
+                    sourceParagraph: 1,
                     level: 1,
                     alignment: null,
                     runs: [
@@ -475,13 +477,16 @@ test.beforeEach(async ({ page }) => {
                   {
                     name: 'Summary',
                     index: 0,
-                    rowCount: 2,
+                    rowCount: 3,
                     columnCount: 2,
-                    previewRowCount: 2,
+                    previewRowCount: 3,
+                    styles: { 1: { numberFormat: '0.0,,"M"' }, 2: { numberFormat: '#,##0,' } },
                     previewColumnCount: 2,
                     truncated: false,
                     mergedRanges: [{ startRow: 0, startColumn: 0, endRow: 0, endColumn: 1 }],
                     cells: [
+                      { row: 2, column: 0, value: '123456789', dataType: 'number', style: 1 },
+                      { row: 2, column: 1, value: '123456789', dataType: 'number', style: 2 },
                       { row: 0, column: 0, value: 'Name', dataType: 'string', formula: null },
                       { row: 0, column: 1, value: 'Total', dataType: 'string', formula: null },
                       { row: 1, column: 0, value: 'Q1', dataType: 'string', formula: null },
@@ -1079,6 +1084,22 @@ test('renders structured DOCX without requesting layout rendering', async ({ pag
   await expect(page.getByTestId('file-preview-structured-document')).toContainText('North America');
   await expect(page.getByTestId('file-preview-rendered-content')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Layout', exact: true })).toHaveCount(0);
+  const heading = page.locator('[data-docx-paragraph="1"]').first();
+  await heading.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  });
+  await page.getByTestId('file-preview-agent-send').click();
+  await expect.poll(() => page.evaluate(() => window.__lastAgentPrompt ?? '')).toContain('"paragraph":1');
+  const request = await page.evaluate(() => window.__lastAgentPrompt ?? '');
+  expect(request).toContain('word/document.xml');
+  expect(request).toContain('SHA-256 ' + 'b'.repeat(64));
+  expect(request).toContain('Quarterly Report');
+
 });
 
 test('renders structured XLSX sheets, formulas, and extracted text fallback', async ({ page }) => {
@@ -1091,6 +1112,8 @@ test('renders structured XLSX sheets, formulas, and extracted text fallback', as
   await expect(workbook).toBeVisible();
   await expect(workbook).toContainText('Summary');
   await expect(workbook).toContainText('Q1');
+  await expect(workbook.locator('[data-cell-address="A3"]')).toHaveText('123.5M');
+  await expect(workbook.locator('[data-cell-address="B3"]')).toHaveText('123,457');
   await expect(workbook).toContainText('fx');
   await expect(workbook).toContainText('3');
 
@@ -1102,7 +1125,7 @@ test('renders structured XLSX sheets, formulas, and extracted text fallback', as
   await expect(page.getByTestId('file-preview-text-view')).toHaveValue(/Q1/);
 });
 
-test('shows the agent panel for read-only extracted Office text and routes to Python document skills', async ({ page }) => {
+test('shows the agent panel for read-only extracted Office text and routes to the guarded Office editor', async ({ page }) => {
   await page.goto('/chat/conv-agent-edit');
 
   await page.getByRole('button', { name: /office-proposal\.docx/i }).click();
@@ -1141,15 +1164,15 @@ test('shows the agent panel for read-only extracted Office text and routes to Py
     .poll(() => page.evaluate(() => window.__lastAgentPrompt ?? ''), {
       timeout: 10_000,
     })
-    .toContain('doc-script-editor skill');
+    .toContain('office_artifact');
 
   const prompt = await page.evaluate(() => window.__lastAgentPrompt ?? '');
   expect(prompt).toContain('File: D:\\Vault\\docs\\office-proposal.docx');
-  expect(prompt).toContain('Extracted text line range: 2');
+  expect(prompt).toMatch(/(lines?|range) 2/i);
   expect(prompt).toContain('The team needs a softer launch statement for enterprise buyers.');
-  expect(prompt).toContain('prepare_document_tools');
-  expect(prompt).toContain('run_shell');
-  expect(prompt).toContain('replace --dry-run');
+  expect(prompt).toContain('preconditions.sourceSha256');
+  expect(prompt).toContain('inspect');
+  expect(prompt).not.toContain('run_shell');
   expect(prompt).not.toContain('edit_document');
   expect(prompt).not.toContain('Use edit_file to modify the file');
 

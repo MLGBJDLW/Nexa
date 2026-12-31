@@ -12,6 +12,7 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -247,7 +248,24 @@ def main() -> int:
     output_root = Path(args.output_dir).expanduser().resolve()
     started_at = utc_now()
     try:
-        report = run(Path(args.repo_root), output_root, args.expected_sha.lower())
+        # The normal host already isolates TEMP per invocation. Give the
+        # standalone acceptance process its own pywin32 type cache too.
+        # A half-written global gen_py cache can strand an invisible Office
+        # process before DispatchEx returns the handle needed for cleanup.
+        with tempfile.TemporaryDirectory(prefix="nexa-office-check-") as scratch:
+            previous = {key: os.environ.get(key) for key in ("TMP", "TEMP", "TMPDIR")}
+            previous_tempdir = tempfile.tempdir
+            try:
+                os.environ.update(dict.fromkeys(previous, scratch))
+                tempfile.tempdir = scratch
+                report = run(Path(args.repo_root), output_root, args.expected_sha.lower())
+            finally:
+                tempfile.tempdir = previous_tempdir
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
         report["startedAt"] = started_at
     except Exception as error:
         output_root.mkdir(parents=True, exist_ok=True)

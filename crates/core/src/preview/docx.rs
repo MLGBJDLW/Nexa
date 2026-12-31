@@ -1,50 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek};
 use std::path::{Component, Path, PathBuf};
 
-use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, XmlVersion};
+use super::xml::{parse_xml, XmlNode, MAX_XML_BYTES};
 use zip::ZipArchive;
 
 use super::model::{
-    PreviewAsset, PreviewBlock, PreviewListItem, PreviewRun, PreviewTableCell, PreviewTableRow,
-    StructuredPreview,
+    PreviewAsset, PreviewBlock, PreviewInlineImage, PreviewListItem, PreviewParagraphFormat,
+    PreviewRun, PreviewTableCell, PreviewTableRow, StructuredPreview,
 };
 use super::PreviewBuildOptions;
-
-#[derive(Debug, Clone, Default)]
-struct XmlNode {
-    name: String,
-    attrs: HashMap<String, String>,
-    children: Vec<XmlNode>,
-    text: String,
-    source_paragraph: Option<u32>,
-    source_table: Option<u32>,
-    source_row: Option<u32>,
-}
-
-impl XmlNode {
-    fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.get(name).map(String::as_str)
-    }
-
-    fn child(&self, name: &str) -> Option<&XmlNode> {
-        self.children.iter().find(|child| child.name == name)
-    }
-
-    fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a XmlNode> + 'a {
-        self.children.iter().filter(move |child| child.name == name)
-    }
-
-    fn text_content(&self) -> String {
-        let mut out = self.text.clone();
-        for child in &self.children {
-            out.push_str(&child.text_content());
-        }
-        out
-    }
-}
 
 #[derive(Debug, Clone, Default)]
 struct Relationship {
@@ -54,8 +20,10 @@ struct Relationship {
 }
 
 impl Relationship {
-    fn is_internal_image(&self) -> bool {
-        self.rel_type.ends_with("/image")
+    fn is_internal(&self, suffix: &str) -> bool {
+        self.rel_type.ends_with(suffix)
+            && !self.target.contains(':')
+            && !self.target.starts_with("//")
             && self
                 .target_mode
                 .as_deref()
@@ -65,35 +33,51 @@ impl Relationship {
 
 #[derive(Debug, Clone, Default)]
 struct Numbering {
-    num_to_format: HashMap<String, String>,
+    num_to_format: HashMap<String, HashMap<u8, String>>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct DocxContext {
     relationships: HashMap<String, Relationship>,
     numbering: Numbering,
-    styles: HashMap<String, String>,
+    styles: StyleSheet,
+    even_odd: bool,
+    part_prefix: String,
+    image_parts: HashMap<String, String>,
     assets: HashMap<String, PreviewAsset>,
 }
 
-#[derive(Debug, Clone, Default)]
-struct RunStyle {
-    bold: bool,
-    italic: bool,
-    underline: bool,
-    color: Option<String>,
-    background_color: Option<String>,
-    font_size: Option<String>,
+impl DocxContext {
+    fn register_images(&mut self, source: &str) {
+        for (id, rel) in &self.relationships {
+            if rel.is_internal("/image") {
+                self.image_parts.insert(
+                    format!("{}{id}", self.part_prefix),
+                    resolve_part_path(source, &rel.target),
+                );
+            }
+        }
+    }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
+struct StyleSheet {
+    by_id: HashMap<String, XmlNode>,
+    default_id: Option<String>,
+    defaults: XmlNode,
+}
+
+#[derive(Debug, Default)]
 struct ParsedParagraph {
+    source: Option<u32>,
     runs: Vec<PreviewRun>,
+    format: PreviewParagraphFormat,
+    style: PreviewRun,
     alignment: Option<String>,
     heading_level: Option<u8>,
     list: Option<ListInfo>,
-    images: Vec<String>,
-    page_breaks: usize,
+    page_before: bool,
+    in_page_field: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -132,7 +116,15 @@ pub fn preview_docx(
         relationships: rels,
         numbering,
         styles,
-        assets: HashMap::new(),
+        even_odd: read_zip_text(&mut archive, "word/settings.xml")
+            .ok()
+            .and_then(|xml| parse_xml(&xml).ok())
+            .is_some_and(|root| {
+                root.child("settings")
+                    .and_then(|s| s.child("evenAndOddHeaders"))
+                    .is_some_and(enabled)
+            }),
+        ..Default::default()
     };
 
     let body = document
@@ -140,12 +132,13 @@ pub fn preview_docx(
         .and_then(|node| node.child("body"))
         .or_else(|| document.child("body"))
         .ok_or_else(|| "DOCX missing word/document.xml body".to_string())?;
-    if !options.inline_embedded_images {
-        extract_image_assets(&mut archive, content_hash, options, &mut ctx)?;
-    }
+    ctx.register_images("word/document.xml");
     let mut blocks = parse_blocks(body, &ctx);
+    append_page_parts(&mut archive, &mut blocks, &mut ctx);
     if options.inline_embedded_images {
         inline_image_assets(&mut archive, &blocks, &mut ctx);
+    } else {
+        extract_image_assets(&mut archive, content_hash, options, &blocks, &mut ctx)?;
     }
     if blocks.is_empty() {
         blocks.push(PreviewBlock::Unsupported {
@@ -162,95 +155,21 @@ fn read_zip_text<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
 ) -> Result<String, String> {
-    let mut entry = archive
+    let entry = archive
         .by_name(name)
         .map_err(|e| format!("zip entry {name} unavailable: {e}"))?;
+    if entry.size() > MAX_XML_BYTES as u64 {
+        return Err(format!("zip entry {name} exceeds the XML preview budget"));
+    }
     let mut xml = String::new();
     entry
+        .take(MAX_XML_BYTES as u64 + 1)
         .read_to_string(&mut xml)
         .map_err(|e| format!("zip entry {name} read failed: {e}"))?;
+    if xml.len() > MAX_XML_BYTES {
+        return Err(format!("zip entry {name} exceeds the XML preview budget"));
+    }
     Ok(xml)
-}
-
-fn local_name(bytes: &[u8]) -> String {
-    let raw = String::from_utf8_lossy(bytes);
-    raw.rsplit(':').next().unwrap_or(raw.as_ref()).to_string()
-}
-
-fn attrs_for(
-    reader: &Reader<&[u8]>,
-    event: &BytesStart<'_>,
-) -> Result<HashMap<String, String>, String> {
-    let mut attrs = HashMap::new();
-    for attr in event.attributes().with_checks(false) {
-        let attr = attr.map_err(|e| e.to_string())?;
-        let key = local_name(attr.key.as_ref());
-        let value = attr
-            .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
-            .map_err(|e| e.to_string())?
-            .to_string();
-        attrs.insert(key, value);
-    }
-    Ok(attrs)
-}
-
-fn parse_xml(xml: &str) -> Result<XmlNode, String> {
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(false);
-    let mut buffer = Vec::new();
-    let mut stack = vec![XmlNode {
-        name: "__root".to_string(),
-        ..XmlNode::default()
-    }];
-
-    loop {
-        buffer.clear();
-        match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(event)) => {
-                stack.push(XmlNode {
-                    name: local_name(event.local_name().as_ref()),
-                    attrs: attrs_for(&reader, &event)?,
-                    ..XmlNode::default()
-                });
-            }
-            Ok(Event::Empty(event)) => {
-                let node = XmlNode {
-                    name: local_name(event.local_name().as_ref()),
-                    attrs: attrs_for(&reader, &event)?,
-                    ..XmlNode::default()
-                };
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(node);
-                }
-            }
-            Ok(Event::Text(event)) => {
-                if let Some(node) = stack.last_mut() {
-                    let decoded = event.decode().map_err(|e| e.to_string())?;
-                    let unescaped =
-                        quick_xml::escape::unescape(&decoded).map_err(|e| e.to_string())?;
-                    node.text.push_str(&unescaped);
-                }
-            }
-            Ok(Event::CData(event)) => {
-                if let Some(node) = stack.last_mut() {
-                    node.text.push_str(&String::from_utf8_lossy(event.as_ref()));
-                }
-            }
-            Ok(Event::End(_)) if stack.len() > 1 => {
-                let node = stack.pop().expect("stack has node");
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(node);
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => return Err(e.to_string()),
-            _ => {}
-        }
-    }
-
-    stack
-        .pop()
-        .ok_or_else(|| "XML parser stack ended empty".to_string())
 }
 
 // Count source XML nodes before filtering empty or unsupported preview blocks.
@@ -297,18 +216,47 @@ fn parse_relationships(xml: &str) -> Result<HashMap<String, Relationship>, Strin
     Ok(rels)
 }
 
-fn parse_styles(xml: &str) -> Result<HashMap<String, String>, String> {
-    let root = parse_xml(xml)?;
-    let mut styles = HashMap::new();
-    for style in descendants_named(&root, "style") {
-        let Some(style_id) = style.attr("styleId") else {
-            continue;
-        };
-        if let Some(name) = style.child("name").and_then(|node| node.attr("val")) {
-            styles.insert(style_id.to_string(), name.to_string());
+fn enabled(node: &XmlNode) -> bool {
+    !matches!(node.attr("val"), Some("0" | "off" | "false" | "none"))
+}
+
+fn value<'a>(parent: &'a XmlNode, tag: &str) -> Option<&'a str> {
+    parent.child(tag)?.attr("val")
+}
+
+fn parse_styles(xml: &str) -> Result<StyleSheet, String> {
+    let mut sheet = StyleSheet::default();
+    for root in parse_xml(xml)?.children {
+        for style in root.children {
+            if style.name == "docDefaults" {
+                sheet.defaults = style;
+            } else if let Some(id) = style.attr("styleId") {
+                if style.attr("type") == Some("paragraph")
+                    && matches!(style.attr("default"), Some("1" | "true"))
+                {
+                    sheet.default_id = Some(id.to_owned());
+                }
+                sheet.by_id.insert(id.to_owned(), style);
+            }
         }
     }
-    Ok(styles)
+    Ok(sheet)
+}
+
+impl StyleSheet {
+    fn chain(&self, id: &str) -> Vec<&XmlNode> {
+        let mut chain: Vec<&XmlNode> = Vec::new();
+        let mut current = self.by_id.get(id);
+        while let Some(style) = current {
+            if chain.len() >= 32 || chain.iter().any(|&prior| std::ptr::eq(prior, style)) {
+                break;
+            }
+            chain.push(style);
+            current = value(style, "basedOn").and_then(|key| self.by_id.get(key));
+        }
+        chain.reverse();
+        chain
+    }
 }
 
 fn parse_numbering(xml: &str) -> Result<Numbering, String> {
@@ -318,13 +266,16 @@ fn parse_numbering(xml: &str) -> Result<Numbering, String> {
         let Some(abstract_id) = abstract_num.attr("abstractNumId") else {
             continue;
         };
-        let fmt = abstract_num
+        let formats: HashMap<u8, String> = abstract_num
             .children_named("lvl")
-            .find(|lvl| lvl.attr("ilvl").unwrap_or("0") == "0")
-            .and_then(|lvl| lvl.child("numFmt"))
-            .and_then(|fmt| fmt.attr("val"))
-            .unwrap_or("bullet");
-        abstract_formats.insert(abstract_id.to_string(), fmt.to_string());
+            .filter_map(|lvl| {
+                Some((
+                    lvl.attr("ilvl").unwrap_or("0").parse().ok()?,
+                    value(lvl, "numFmt")?.to_owned(),
+                ))
+            })
+            .collect();
+        abstract_formats.insert(abstract_id, formats);
     }
 
     let mut num_to_format = HashMap::new();
@@ -353,9 +304,112 @@ fn collect_descendants_named<'a>(node: &'a XmlNode, name: &str, out: &mut Vec<&'
     if node.name == name {
         out.push(node);
     }
+    // A text box is parsed as a separate flow. Descending into it here
+    // would recursively duplicate nested shapes, their images and text.
+    if node.name == "txbxContent" {
+        return;
+    }
     for child in &node.children {
         collect_descendants_named(child, name, out);
     }
+}
+
+fn append_page_parts<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    blocks: &mut Vec<PreviewBlock>,
+    ctx: &mut DocxContext,
+) {
+    // Relationship IDs are local to each part. Only expand explicit, internal
+    // header/footer references and never give them body paragraph identities.
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    for block in blocks.iter() {
+        let PreviewBlock::WordSection {
+            parts: references, ..
+        } = block
+        else {
+            continue;
+        };
+        for (key, id) in references {
+            let Some(rel) = ctx.relationships.get(id) else {
+                continue;
+            };
+            let header = key.starts_with("header");
+            if rel.is_internal(if header { "/header" } else { "/footer" })
+                && seen.insert(id.clone())
+            {
+                parts.push((
+                    id.clone(),
+                    resolve_part_path("word/document.xml", &rel.target),
+                    header,
+                ));
+            }
+        }
+    }
+    let mut remaining = MAX_XML_BYTES as u64;
+    for (index, (id, part, header)) in parts.into_iter().enumerate() {
+        let Some((dir, name)) = part.rsplit_once('/') else {
+            continue;
+        };
+        let mut read = |path: &str| {
+            let size = archive.by_name(path).ok()?.size();
+            remaining = remaining.checked_sub(size)?;
+            read_zip_text(archive, path).ok()
+        };
+        let Some(mut root) = read(&part).and_then(|text| parse_xml(&text).ok()) else {
+            continue;
+        };
+        assign_source_indices(&mut root, &mut 0, &mut 0, &mut 0);
+        let Some(content) = root.child(if header { "hdr" } else { "ftr" }) else {
+            continue;
+        };
+        ctx.part_prefix = format!("part-{index}:");
+        ctx.relationships = read(&format!("{dir}/_rels/{name}.rels"))
+            .and_then(|text| parse_relationships(&text).ok())
+            .unwrap_or_default();
+        ctx.register_images(&part);
+        blocks.push(PreviewBlock::WordPart {
+            id,
+            part,
+            blocks: parse_blocks(content, ctx),
+        });
+    }
+}
+
+fn image_ids(blocks: &[PreviewBlock]) -> Vec<&str> {
+    fn images<'a>(runs: &'a [PreviewRun], ids: &mut Vec<&'a str>) {
+        ids.extend(
+            runs.iter()
+                .filter_map(|r| r.inline_image.as_ref().map(|img| img.asset_id.as_str())),
+        );
+    }
+    fn visit<'a>(blocks: &'a [PreviewBlock], ids: &mut Vec<&'a str>) {
+        for block in blocks {
+            match block {
+                PreviewBlock::Image { asset_id, .. } => ids.push(asset_id),
+                PreviewBlock::Paragraph { runs, .. } | PreviewBlock::Heading { runs, .. } => {
+                    images(runs, ids)
+                }
+                PreviewBlock::List { items, .. } => {
+                    for item in items {
+                        images(&item.runs, ids);
+                    }
+                }
+                PreviewBlock::WordPart { blocks, .. } => visit(blocks, ids),
+                PreviewBlock::Table { rows, .. } => {
+                    for cell in rows.iter().flat_map(|row| &row.cells) {
+                        visit(&cell.blocks, ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    visit(blocks, &mut ids);
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    ids
 }
 
 /// A paired preview carries its images in the authorized response. No filesystem
@@ -367,34 +421,12 @@ fn inline_image_assets<R: Read + Seek>(
     ctx: &mut DocxContext,
 ) {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    fn image_ids<'a>(blocks: &'a [PreviewBlock], ids: &mut Vec<&'a str>) {
-        for block in blocks {
-            match block {
-                PreviewBlock::Image { asset_id, .. } => ids.push(asset_id),
-                PreviewBlock::Table { rows, .. } => {
-                    for row in rows {
-                        for cell in &row.cells {
-                            image_ids(&cell.blocks, ids);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut ids = Vec::new();
-    image_ids(blocks, &mut ids);
     let mut remaining = 8 * 1024 * 1024_u64;
-    let mut seen = std::collections::HashSet::new();
-    for id in ids {
-        if !seen.insert(id) {
-            continue;
-        }
-        let Some(rel) = ctx.relationships.get(id) else {
+    for id in image_ids(blocks) {
+        let Some(part) = ctx.image_parts.get(id) else {
             continue;
         };
-        let part = resolve_part_path("word/document.xml", &rel.target);
-        let Ok(entry) = archive.by_name(&part) else {
+        let Ok(entry) = archive.by_name(part) else {
             continue;
         };
         if entry.size() > remaining || entry.size() == 0 {
@@ -431,6 +463,7 @@ fn extract_image_assets<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     content_hash: &str,
     options: &PreviewBuildOptions,
+    blocks: &[PreviewBlock],
     ctx: &mut DocxContext,
 ) -> Result<(), String> {
     let Some(cache_root) = options.asset_cache_dir.as_ref() else {
@@ -439,30 +472,35 @@ fn extract_image_assets<R: Read + std::io::Seek>(
     let asset_dir = cache_root.join(content_hash);
     fs::create_dir_all(&asset_dir).map_err(|e| e.to_string())?;
 
-    for (rid, rel) in ctx.relationships.clone() {
-        if !rel.is_internal_image() {
-            continue;
-        }
-        let part = resolve_part_path("word/document.xml", &rel.target);
-        let Ok(mut entry) = archive.by_name(&part) else {
+    let mut remaining = 64 * 1024 * 1024_u64;
+    for (index, rid) in image_ids(blocks).into_iter().enumerate() {
+        let Some(part) = ctx.image_parts.get(rid) else {
             continue;
         };
+        let Ok(entry) = archive.by_name(part) else {
+            continue;
+        };
+        if entry.size() == 0 || entry.size() > remaining {
+            continue;
+        }
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        let file_name = Path::new(&part)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(sanitize_file_name)
-            .unwrap_or_else(|| format!("{rid}.bin"));
-        let out_path = asset_dir.join(file_name);
+        let read = entry.take(remaining + 1).read_to_end(&mut bytes);
+        remaining = remaining.saturating_sub(bytes.len() as u64);
+        if read.is_err() {
+            continue;
+        }
+        let Some(mime_type) = crate::managed_assets::detect_image_media_type(&bytes) else {
+            continue;
+        };
+        let extension = mime_type.trim_start_matches("image/");
+        let out_path = asset_dir.join(format!("word-{index}.{extension}"));
         fs::write(&out_path, &bytes).map_err(|e| e.to_string())?;
-        let mime_type = mime_for_asset_path(&part);
         ctx.assets.insert(
-            rid.clone(),
+            rid.to_owned(),
             PreviewAsset {
-                id: rid,
+                id: rid.to_owned(),
                 kind: "image".to_string(),
-                mime_type,
+                mime_type: mime_type.into(),
                 path: out_path.to_string_lossy().to_string(),
                 width: None,
                 height: None,
@@ -496,47 +534,82 @@ fn normalize_zip_path(path: &Path) -> String {
     parts.join("/")
 }
 
-fn sanitize_file_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
-            out.push(ch);
-        } else {
-            out.push('_');
+// Descend through content controls, accepted changes and supported Word
+// containers, never into unrelated XML, deleted text or both compatibility
+// alternatives. In particular, a nested table must not contribute parent rows.
+fn flow_children(node: &XmlNode) -> Vec<&XmlNode> {
+    fn visit<'a>(parent: &'a XmlNode, out: &mut Vec<&'a XmlNode>) {
+        for child in &parent.children {
+            match child.name.as_str() {
+                "sdt" => {
+                    if let Some(content) = child.child("sdtContent") {
+                        visit(content, out);
+                    }
+                }
+                "AlternateContent" => {
+                    if let Some(choice) = child.child("Choice").or_else(|| child.child("Fallback"))
+                    {
+                        visit(choice, out);
+                    }
+                }
+                "ins" | "moveTo" | "customXml" | "smartTag" => visit(child, out),
+                "del" | "moveFrom" => {}
+                _ => out.push(child),
+            }
         }
     }
-    if out.is_empty() {
-        "asset.bin".to_string()
-    } else {
-        out
-    }
+    let mut out = Vec::new();
+    visit(node, &mut out);
+    out
 }
 
-fn mime_for_asset_path(path: &str) -> String {
-    match Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        _ => "application/octet-stream",
+fn word_section(node: &XmlNode, ctx: &DocxContext) -> PreviewBlock {
+    let mut parts = std::collections::BTreeMap::new();
+    for reference in &node.children {
+        let part = match reference.name.as_str() {
+            "headerReference" => "header",
+            "footerReference" => "footer",
+            _ => continue,
+        };
+        let variant = reference.attr("type").unwrap_or("default");
+        if let Some(id) = reference
+            .attr("id")
+            .filter(|_| matches!(variant, "default" | "first" | "even"))
+        {
+            parts.insert(format!("{part}:{variant}"), id.into());
+        }
     }
-    .to_string()
+    let size = node.child("pgSz");
+    PreviewBlock::WordSection {
+        parts,
+        title_page: node.child("titlePg").is_some_and(enabled),
+        even_odd: ctx.even_odd,
+        continuous: matches!(value(node, "type"), Some("continuous" | "nextColumn")),
+        width: size.and_then(|n| n.attr("w")?.parse().ok()),
+        height: size.and_then(|n| n.attr("h")?.parse().ok()),
+        margins: node.child("pgMar").map(|m| {
+            ["top", "right", "bottom", "left"].map(|side| {
+                m.attr(side)
+                    .and_then(|raw| raw.parse().ok())
+                    .unwrap_or(1440)
+            })
+        }),
+    }
 }
 
 fn parse_blocks(parent: &XmlNode, ctx: &DocxContext) -> Vec<PreviewBlock> {
     let mut blocks = Vec::new();
-    for child in &parent.children {
+    for child in flow_children(parent) {
         match child.name.as_str() {
-            "p" => push_paragraph_blocks(
-                &mut blocks,
-                parse_paragraph(child, ctx),
-                child.source_paragraph,
-            ),
+            "p" => {
+                parse_paragraph(child, ctx, &mut blocks);
+                if parent.name == "body" {
+                    if let Some(section) = child.child("pPr").and_then(|p| p.child("sectPr")) {
+                        blocks.push(word_section(section, ctx));
+                    }
+                }
+            }
+            "sectPr" if parent.name == "body" => blocks.push(word_section(child, ctx)),
             "tbl" => blocks.push(parse_table(child, ctx)),
             _ => {}
         }
@@ -544,14 +617,35 @@ fn parse_blocks(parent: &XmlNode, ctx: &DocxContext) -> Vec<PreviewBlock> {
     blocks
 }
 
-fn push_paragraph_blocks(
-    blocks: &mut Vec<PreviewBlock>,
-    paragraph: ParsedParagraph,
-    source_paragraph: Option<u32>,
-) {
-    let has_text = paragraph.runs.iter().any(|run| !run.text.trim().is_empty());
-    if has_text {
-        if let Some(list) = paragraph.list {
+impl ParsedParagraph {
+    fn flush(&mut self, blocks: &mut Vec<PreviewBlock>) {
+        let runs = std::mem::take(&mut self.runs);
+        if !runs
+            .iter()
+            .any(|r| !r.text.trim().is_empty() || r.page_field.is_some())
+        {
+            // Retain standalone image blocks for older clients and click targets.
+            for image in runs.into_iter().filter_map(|run| run.inline_image) {
+                blocks.push(PreviewBlock::Image {
+                    asset_id: image.asset_id,
+                    width: image.width,
+                    alt: image.alt,
+                    source_paragraph: self.source,
+                    alignment: self.alignment.clone(),
+                });
+            }
+            return;
+        }
+        let format =
+            (self.format != PreviewParagraphFormat::default()).then(|| self.format.clone());
+        let source_paragraph = self.source;
+        let alignment = self.alignment.clone();
+        if let Some(list) = self.list.take() {
+            let item = PreviewListItem {
+                source_paragraph,
+                runs,
+                format,
+            };
             if let Some(PreviewBlock::List {
                 ordered,
                 level,
@@ -559,255 +653,441 @@ fn push_paragraph_blocks(
             }) = blocks.last_mut()
             {
                 if *ordered == list.ordered && *level == list.level {
-                    items.push(PreviewListItem {
-                        source_paragraph,
-                        runs: paragraph.runs,
-                    });
-                } else {
-                    blocks.push(PreviewBlock::List {
-                        ordered: list.ordered,
-                        level: list.level,
-                        items: vec![PreviewListItem {
-                            source_paragraph,
-                            runs: paragraph.runs,
-                        }],
-                    });
+                    items.push(item);
+                    return;
                 }
-            } else {
-                blocks.push(PreviewBlock::List {
-                    ordered: list.ordered,
-                    level: list.level,
-                    items: vec![PreviewListItem {
-                        source_paragraph,
-                        runs: paragraph.runs,
-                    }],
-                });
             }
-        } else if let Some(level) = paragraph.heading_level {
+            blocks.push(PreviewBlock::List {
+                ordered: list.ordered,
+                level: list.level,
+                items: vec![item],
+            });
+        } else if let Some(level) = self.heading_level {
             blocks.push(PreviewBlock::Heading {
                 source_paragraph,
                 level,
-                runs: paragraph.runs,
-                alignment: paragraph.alignment,
+                format,
+                runs,
+                alignment,
             });
         } else {
             blocks.push(PreviewBlock::Paragraph {
                 extracted_lines: None,
                 source_paragraph,
-                runs: paragraph.runs,
-                alignment: paragraph.alignment,
+                format,
+                runs,
+                alignment,
             });
         }
     }
 
-    for asset_id in paragraph.images {
-        blocks.push(PreviewBlock::Image {
-            asset_id,
-            alt: None,
-        });
-    }
-    for _ in 0..paragraph.page_breaks {
-        blocks.push(PreviewBlock::PageBreak);
-    }
-}
-
-fn parse_paragraph(node: &XmlNode, ctx: &DocxContext) -> ParsedParagraph {
-    let ppr = node.child("pPr");
-    let style_id = ppr
-        .and_then(|ppr| ppr.child("pStyle"))
-        .and_then(|style| style.attr("val"));
-    let heading_level = style_id.and_then(|id| heading_level_for(id, ctx));
-    let alignment = ppr
-        .and_then(|ppr| ppr.child("jc"))
-        .and_then(|jc| jc.attr("val"))
-        .map(str::to_string);
-    let list = ppr.and_then(|ppr| parse_list_info(ppr, ctx));
-
-    let mut paragraph = ParsedParagraph {
-        alignment,
-        heading_level,
-        list,
-        ..ParsedParagraph::default()
-    };
-    for child in &node.children {
-        match child.name.as_str() {
-            "r" | "hyperlink" => collect_runs(child, ctx, None, &mut paragraph),
-            _ => {}
+    fn apply(&mut self, ppr: &XmlNode, ctx: &DocxContext) {
+        if let Some(alignment) = value(ppr, "jc") {
+            self.alignment = Some(alignment.to_owned());
+        }
+        if let Some(outline) = value(ppr, "outlineLvl").and_then(|v| v.parse::<u8>().ok()) {
+            self.heading_level = (outline < 6).then(|| outline + 1);
+        }
+        if let Some(page) = ppr.child("pageBreakBefore") {
+            self.page_before = enabled(page);
+        }
+        if ppr.child("numPr").is_some() {
+            self.list = parse_list_info(ppr, ctx);
+        }
+        let f = &mut self.format;
+        if let Some(spacing) = ppr.child("spacing") {
+            f.before = spacing
+                .attr("before")
+                .and_then(|v| v.parse().ok())
+                .or(f.before);
+            f.after = spacing
+                .attr("after")
+                .and_then(|v| v.parse().ok())
+                .or(f.after);
+            f.line = spacing.attr("line").and_then(|v| v.parse().ok()).or(f.line);
+            if let Some(rule) = spacing.attr("lineRule") {
+                f.line_rule = Some(rule.to_owned());
+            }
+        }
+        if let Some(indent) = ppr.child("ind") {
+            f.left = indent
+                .attr("start")
+                .or_else(|| indent.attr("left"))
+                .and_then(|v| v.parse().ok())
+                .or(f.left);
+            f.right = indent
+                .attr("end")
+                .or_else(|| indent.attr("right"))
+                .and_then(|v| v.parse().ok())
+                .or(f.right);
+            f.first_line = indent
+                .attr("hanging")
+                .and_then(|v| v.parse::<i32>().ok()?.checked_neg())
+                .or_else(|| indent.attr("firstLine").and_then(|v| v.parse().ok()))
+                .or(f.first_line);
         }
     }
-    paragraph
 }
 
-fn heading_level_for(style_id: &str, ctx: &DocxContext) -> Option<u8> {
-    let compact = style_id.to_ascii_lowercase().replace(' ', "");
-    if let Some(rest) = compact.strip_prefix("heading") {
-        return rest
-            .parse::<u8>()
-            .ok()
-            .filter(|level| (1..=6).contains(level));
+fn parse_paragraph(node: &XmlNode, ctx: &DocxContext, blocks: &mut Vec<PreviewBlock>) {
+    let mut paragraph = ParsedParagraph {
+        source: node.source_paragraph,
+        ..Default::default()
+    };
+    let defaults = &ctx.styles.defaults;
+    if let Some(defaults) = defaults.child("pPrDefault").and_then(|n| n.child("pPr")) {
+        paragraph.apply(defaults, ctx);
     }
-    let style_name = ctx
-        .styles
-        .get(style_id)
-        .map(|name| name.to_ascii_lowercase().replace(' ', ""));
-    style_name
-        .as_deref()
-        .and_then(|name| name.strip_prefix("heading"))
-        .and_then(|level| level.parse::<u8>().ok())
-        .filter(|level| (1..=6).contains(level))
+    if let Some(defaults) = defaults.child("rPrDefault").and_then(|n| n.child("rPr")) {
+        apply_run_style(&mut paragraph.style, defaults);
+    }
+    let ppr = node.child("pPr");
+    let id = ppr
+        .and_then(|p| value(p, "pStyle"))
+        .or(ctx.styles.default_id.as_deref());
+    if let Some(id) = id {
+        for layer in ctx.styles.chain(id) {
+            paragraph.heading_level = value(layer, "name")
+                .and_then(heading_level_for)
+                .or(paragraph.heading_level);
+            if let Some(props) = layer.child("pPr") {
+                paragraph.apply(props, ctx);
+            }
+            if let Some(props) = layer.child("rPr") {
+                apply_run_style(&mut paragraph.style, props);
+            }
+        }
+        paragraph.heading_level = paragraph.heading_level.or_else(|| heading_level_for(id));
+    }
+    if let Some(ppr) = ppr {
+        paragraph.apply(ppr, ctx);
+    }
+    if paragraph.page_before
+        && !blocks.is_empty()
+        && !matches!(blocks.last(), Some(PreviewBlock::PageBreak))
+    {
+        blocks.push(PreviewBlock::PageBreak);
+    }
+    collect_runs(node, ctx, None, &mut paragraph, blocks);
+    paragraph.flush(blocks);
+}
+
+fn heading_level_for(name: &str) -> Option<u8> {
+    let compact = name.to_ascii_lowercase().replace(' ', "");
+    if matches!(compact.as_str(), "title" | "标题") {
+        return Some(1);
+    }
+    compact
+        .strip_prefix("heading")
+        .or_else(|| compact.strip_prefix("标题"))
+        .and_then(|n| n.parse::<u8>().ok())
+        .filter(|n| (1..=6).contains(n))
 }
 
 fn parse_list_info(ppr: &XmlNode, ctx: &DocxContext) -> Option<ListInfo> {
     let num_pr = ppr.child("numPr")?;
-    let num_id = num_pr.child("numId").and_then(|node| node.attr("val"))?;
-    let level = num_pr
-        .child("ilvl")
-        .and_then(|node| node.attr("val"))
-        .and_then(|value| value.parse::<u8>().ok())
-        .unwrap_or(0);
+    let num_id = value(num_pr, "numId")?;
+    if num_id == "0" {
+        return None;
+    }
+    let level = value(num_pr, "ilvl")
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(0)
+        .min(8);
     let fmt = ctx
         .numbering
         .num_to_format
         .get(num_id)
+        .and_then(|levels| levels.get(&level).or_else(|| levels.get(&0)))
         .map(String::as_str)
         .unwrap_or("bullet");
-    Some(ListInfo {
-        ordered: !fmt.eq_ignore_ascii_case("bullet"),
+    (fmt != "none").then_some(ListInfo {
+        ordered: fmt != "bullet",
         level,
     })
 }
 
 fn collect_runs(
-    node: &XmlNode,
+    parent: &XmlNode,
     ctx: &DocxContext,
-    hyperlink: Option<String>,
+    hyperlink: Option<&str>,
     paragraph: &mut ParsedParagraph,
+    blocks: &mut Vec<PreviewBlock>,
 ) {
-    match node.name.as_str() {
-        "hyperlink" => {
+    for node in flow_children(parent) {
+        if node.name == "fldSimple" {
+            if let Some(field) = node.attr("instr").and_then(page_field) {
+                paragraph.runs.push(PreviewRun {
+                    page_field: Some(field.to_owned()),
+                    ..paragraph.style.clone()
+                });
+            } else {
+                collect_runs(node, ctx, hyperlink, paragraph, blocks);
+            }
+            continue;
+        }
+        if node.name == "hyperlink" {
             let href = node
                 .attr("id")
                 .and_then(|id| ctx.relationships.get(id))
-                .filter(|rel| rel.target_mode.as_deref() == Some("External"))
-                .map(|rel| rel.target.clone())
-                .or_else(|| node.attr("anchor").map(|anchor| format!("#{anchor}")))
-                .or(hyperlink);
-            for child in &node.children {
-                collect_runs(child, ctx, href.clone(), paragraph);
-            }
+                .filter(|rel| {
+                    rel.rel_type.ends_with("/hyperlink")
+                        && rel.target_mode.as_deref() == Some("External")
+                        && rel.target.len() <= 8192
+                        && (rel.target.starts_with("https://") || rel.target.starts_with("http://"))
+                })
+                .map(|rel| rel.target.as_str());
+            collect_runs(node, ctx, href, paragraph, blocks);
+            continue;
         }
-        "r" => {
-            let style = parse_run_style(node.child("rPr"));
-            let mut text = String::new();
-            for child in &node.children {
-                match child.name.as_str() {
-                    "t" => text.push_str(&child.text_content()),
-                    "tab" => text.push('\t'),
-                    "cr" => text.push('\n'),
-                    "br" => {
-                        if child.attr("type") == Some("page") {
-                            paragraph.page_breaks += 1;
-                        } else {
-                            text.push('\n');
-                        }
+        if node.name != "r" {
+            continue;
+        }
+        let mut run = paragraph.style.clone();
+        if let Some(props) = node.child("rPr") {
+            if let Some(id) = value(props, "rStyle") {
+                for layer in ctx.styles.chain(id) {
+                    if let Some(props) = layer.child("rPr") {
+                        apply_run_style(&mut run, props);
                     }
-                    "drawing" | "pict" => {
-                        collect_image_refs(child, ctx, paragraph);
-                    }
-                    _ => {}
                 }
             }
-            if !text.is_empty() {
-                paragraph.runs.push(PreviewRun {
+            apply_run_style(&mut run, props);
+        }
+        run.hyperlink = hyperlink.map(str::to_owned);
+        let emit = |run: &mut PreviewRun, p: &mut ParsedParagraph| {
+            if !run.text.is_empty() {
+                let text = std::mem::take(&mut run.text);
+                p.runs.push(PreviewRun {
                     text,
-                    bold: style.bold,
-                    italic: style.italic,
-                    underline: style.underline,
-                    color: style.color,
-                    background_color: style.background_color,
-                    font_size: style.font_size,
-                    hyperlink,
+                    ..run.clone()
                 });
             }
-        }
-        _ => {
-            for child in &node.children {
-                collect_runs(child, ctx, hyperlink.clone(), paragraph);
+        };
+        for child in flow_children(node) {
+            match child.name.as_str() {
+                "instrText" if !ctx.part_prefix.is_empty() => {
+                    if let Some(field) = page_field(&child.text) {
+                        emit(&mut run, paragraph);
+                        paragraph.runs.push(PreviewRun {
+                            page_field: Some(field.to_owned()),
+                            ..run.clone()
+                        });
+                        paragraph.in_page_field = true;
+                    }
+                }
+                "fldChar" if child.attr("fldCharType") == Some("end") => {
+                    paragraph.in_page_field = false
+                }
+                "t" if !paragraph.in_page_field => run.text.push_str(&child.text),
+                "tab" | "ptab" => run.text.push('\t'),
+                "softHyphen" => run.text.push('\u{ad}'),
+                "noBreakHyphen" => run.text.push('\u{2011}'),
+                "br" if child.attr("type") == Some("page") => {
+                    emit(&mut run, paragraph);
+                    paragraph.flush(blocks);
+                    blocks.push(PreviewBlock::PageBreak);
+                }
+                "lastRenderedPageBreak" => {
+                    emit(&mut run, paragraph);
+                    paragraph.flush(blocks);
+                    if !blocks.is_empty() && !matches!(blocks.last(), Some(PreviewBlock::PageBreak))
+                    {
+                        blocks.push(PreviewBlock::PageBreak);
+                    }
+                }
+                "cr" | "br" => run.text.push('\n'),
+                "drawing" | "pict" | "object" => {
+                    let images = inline_images(child, ctx);
+                    let boxes = descendants_named(child, "txbxContent");
+                    if images.is_empty() && boxes.is_empty() {
+                        continue;
+                    }
+                    emit(&mut run, paragraph);
+                    paragraph
+                        .runs
+                        .extend(images.into_iter().map(|image| PreviewRun {
+                            inline_image: Some(Box::new(image)),
+                            ..Default::default()
+                        }));
+                    if !boxes.is_empty() {
+                        paragraph.flush(blocks);
+                    }
+                    for content in boxes {
+                        blocks.extend(parse_blocks(content, ctx));
+                    }
+                }
+                _ => {}
             }
         }
-    }
-}
-
-fn parse_run_style(rpr: Option<&XmlNode>) -> RunStyle {
-    let Some(rpr) = rpr else {
-        return RunStyle::default();
-    };
-    RunStyle {
-        bold: rpr.child("b").is_some(),
-        italic: rpr.child("i").is_some(),
-        underline: rpr.child("u").is_some(),
-        color: rpr
-            .child("color")
-            .and_then(|node| node.attr("val"))
-            .filter(|value| !value.eq_ignore_ascii_case("auto"))
-            .map(|value| format!("#{value}")),
-        background_color: rpr
-            .child("highlight")
-            .and_then(|node| node.attr("val"))
-            .map(str::to_string),
-        font_size: rpr
-            .child("sz")
-            .and_then(|node| node.attr("val"))
-            .and_then(font_size_bucket),
-    }
-}
-
-fn font_size_bucket(value: &str) -> Option<String> {
-    let half_points = value.parse::<u32>().ok()?;
-    let points = half_points / 2;
-    Some(
-        match points {
-            0..=10 => "small",
-            11..=13 => "normal",
-            14..=18 => "large",
-            _ => "xlarge",
-        }
-        .to_string(),
-    )
-}
-
-fn collect_image_refs(node: &XmlNode, ctx: &DocxContext, paragraph: &mut ParsedParagraph) {
-    for blip in descendants_named(node, "blip") {
-        let Some(id) = blip.attr("embed").or_else(|| blip.attr("link")) else {
-            continue;
-        };
-        if ctx.assets.contains_key(id)
-            || (blip.attr("embed").is_some()
-                && ctx
-                    .relationships
-                    .get(id)
-                    .is_some_and(Relationship::is_internal_image))
-        {
-            paragraph.images.push(id.to_string());
+        if !run.text.is_empty() {
+            paragraph.runs.push(run);
         }
     }
+}
+
+fn color(raw: &str) -> Option<String> {
+    (raw.len() == 6 && raw.bytes().all(|c| c.is_ascii_hexdigit())).then(|| format!("#{raw}"))
+}
+
+fn apply_run_style(style: &mut PreviewRun, props: &XmlNode) {
+    if let Some(b) = props.child("b") {
+        style.bold = enabled(b);
+    }
+    if let Some(i) = props.child("i") {
+        style.italic = enabled(i);
+    }
+    if let Some(u) = props.child("u") {
+        style.underline = enabled(u);
+    }
+    if let Some(strike) = props.child("strike").or_else(|| props.child("dstrike")) {
+        style.strike = enabled(strike);
+    }
+    if let Some(c) = value(props, "color") {
+        style.color = color(c);
+    }
+    if let Some(bg) = props.child("shd").and_then(|n| n.attr("fill")) {
+        style.background_color = color(bg);
+    }
+    if let Some(h) = value(props, "highlight") {
+        style.background_color = (h != "none" && h.len() <= 16).then(|| h.to_owned());
+    }
+    if let Some(vert) = value(props, "vertAlign") {
+        style.vertical_align = matches!(vert, "superscript" | "subscript").then(|| vert.to_owned());
+    }
+    if let Some(font) = props.child("rFonts").and_then(|f| {
+        f.attr("ascii")
+            .or_else(|| f.attr("eastAsia"))
+            .or_else(|| f.attr("hAnsi"))
+    }) {
+        if font.len() <= 128 {
+            style.font_family = Some(font.to_owned());
+        }
+    }
+    if let Some(size) = value(props, "sz").and_then(|v| v.parse::<u16>().ok()) {
+        style.font_points = Some(f32::from(size.clamp(2, 3276)) / 2.0);
+        style.font_size = Some(
+            match size / 2 {
+                0..=10 => "small",
+                11..=13 => "normal",
+                14..=18 => "large",
+                _ => "xlarge",
+            }
+            .to_owned(),
+        );
+    }
+}
+
+fn page_field(instruction: &str) -> Option<&'static str> {
+    match instruction.split_whitespace().next()? {
+        "PAGE" => Some("PAGE"),
+        "NUMPAGES" => Some("NUMPAGES"),
+        _ => None,
+    }
+}
+
+fn inline_images(node: &XmlNode, ctx: &DocxContext) -> Vec<PreviewInlineImage> {
+    let alt = descendants_named(node, "docPr")
+        .into_iter()
+        .chain(descendants_named(node, "cNvPr"))
+        .find_map(|n| n.attr("descr").or_else(|| n.attr("title")))
+        .filter(|s| !s.is_empty() && s.len() <= 2048);
+    let width = descendants_named(node, "extent")
+        .into_iter()
+        .find_map(|n| n.attr("cx")?.parse::<u32>().ok())
+        .map(|emu| emu / 9525)
+        .filter(|px| *px > 0);
+    descendants_named(node, "blip")
+        .into_iter()
+        .filter_map(|n| n.attr("embed"))
+        .chain(
+            descendants_named(node, "imagedata")
+                .into_iter()
+                .filter_map(|n| n.attr("id")),
+        )
+        .filter_map(|id| {
+            let asset_id = format!("{}{id}", ctx.part_prefix);
+            ctx.image_parts
+                .contains_key(&asset_id)
+                .then(|| PreviewInlineImage {
+                    asset_id,
+                    width,
+                    alt: alt.map(str::to_owned),
+                })
+        })
+        .collect()
 }
 
 fn parse_table(node: &XmlNode, ctx: &DocxContext) -> PreviewBlock {
-    let rows = node
-        .children_named("tr")
-        .map(|row| PreviewTableRow {
-            source_row: row.source_row,
-            cells: row
-                .children_named("tc")
-                .map(|cell| PreviewTableCell {
-                    blocks: parse_blocks(cell, ctx),
-                })
-                .collect(),
+    let columns = node
+        .child("tblGrid")
+        .map(|grid| {
+            grid.children_named("gridCol")
+                .map(|column| column.attr("w").and_then(|v| v.parse().ok()).unwrap_or(0))
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
+    let mut rows: Vec<PreviewTableRow> = Vec::new();
+    // Match continuations against the previous row by grid column AND span.
+    // Drop the continuation cell only if its content has an actual owner.
+    let mut above: HashMap<(u32, u32), (usize, usize)> = HashMap::new();
+    for row in flow_children(node).into_iter().filter(|n| n.name == "tr") {
+        let tr_pr = row.child("trPr");
+        let mut cells: Vec<PreviewTableCell> = Vec::new();
+        let mut next = HashMap::new();
+        let mut column: u32 = tr_pr
+            .and_then(|n| value(n, "gridBefore")?.parse().ok())
+            .unwrap_or(0);
+        for cell in flow_children(row).into_iter().filter(|n| n.name == "tc") {
+            let props = cell.child("tcPr");
+            let span = props
+                .and_then(|n| value(n, "gridSpan")?.parse::<u32>().ok())
+                .unwrap_or(1)
+                .clamp(1, 1000);
+            let position = (column, span);
+            column = column.saturating_add(span);
+            let blocks = parse_blocks(cell, ctx);
+            if let Some(merge) = props.and_then(|n| n.child("vMerge")) {
+                if merge.attr("val") == Some("restart") {
+                    next.insert(position, (rows.len(), cells.len()));
+                } else if let Some(&(r, c)) = above.get(&position) {
+                    let origin = &mut rows[r].cells[c];
+                    origin.row_span += 1;
+                    origin.blocks.extend(blocks);
+                    next.insert(position, (r, c));
+                    continue;
+                }
+            }
+            if props
+                .and_then(|n| n.child("hMerge"))
+                .is_some_and(|n| n.attr("val") != Some("restart"))
+            {
+                if let Some(left) = cells.last_mut() {
+                    left.col_span = left.col_span.saturating_add(span);
+                    left.blocks.extend(blocks);
+                    continue;
+                }
+            }
+            cells.push(PreviewTableCell {
+                blocks,
+                col_span: span,
+                row_span: 1,
+                fill: props.and_then(|n| color(n.child("shd")?.attr("fill")?)),
+                vertical_align: props.and_then(|n| value(n, "vAlign")).map(str::to_owned),
+            });
+        }
+        above = next;
+        rows.push(PreviewTableRow {
+            source_row: row.source_row,
+            header: tr_pr
+                .and_then(|n| n.child("tblHeader"))
+                .is_some_and(enabled),
+            cells,
+        });
+    }
     PreviewBlock::Table {
         rows,
+        columns,
         source_table: node.source_table,
     }
 }
@@ -868,7 +1148,7 @@ mod tests {
 <w:p><w:r><w:br w:type="page"/></w:r></w:p>
 </w:body></w:document>"#,
         );
-        write_entry(&mut zip, "word/media/image1.png", b"png");
+        write_entry(&mut zip, "word/media/image1.png", b"\x89PNG\r\n\x1a\n");
         zip.finish().unwrap();
     }
 
@@ -986,9 +1266,46 @@ mod tests {
         let image = serde_json::to_value(PreviewBlock::Image {
             asset_id: "image-1".into(),
             alt: None,
+            width: None,
+            alignment: None,
+            source_paragraph: None,
         })
         .unwrap();
         assert_eq!(image["assetId"], "image-1");
+    }
+
+    #[test]
+    fn docx_content_controls_preserve_grid_merges_and_run_boundaries() {
+        let mut root = parse_xml(
+            r#"<w:body xmlns:w="urn:word">
+          <w:sdt><w:sdtContent><w:tbl>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr>
+              <w:p><w:ins><w:r><w:t>A &amp; B &#x2022; C</w:t></w:r></w:ins></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc>
+              <w:tc><w:p><w:r><w:t>kept</w:t></w:r></w:p></w:tc></w:tr>
+          </w:tbl></w:sdtContent></w:sdt>
+          <w:p><w:r><w:rPr><w:b w:val="0"/><w:sz w:val="23"/></w:rPr>
+            <w:t>before</w:t><w:br w:type="page"/><w:t>after</w:t></w:r></w:p>
+        </w:body>"#,
+        )
+        .unwrap();
+        assign_source_indices(&mut root, &mut 0, &mut 0, &mut 0);
+        let blocks = parse_blocks(root.child("body").unwrap(), &DocxContext::default());
+        let json = serde_json::to_value(blocks).unwrap();
+        let cell = &json[0]["rows"][0]["cells"][0];
+        assert_eq!(cell["rowSpan"], 2);
+        assert_eq!(cell["colSpan"], 2);
+        assert_eq!(cell["blocks"][0]["runs"][0]["text"], "A & B • C");
+        assert_eq!(
+            json[0]["rows"][1]["cells"][0]["blocks"][0]["sourceParagraph"],
+            3
+        );
+        assert_eq!(json[1]["runs"][0]["text"], "before");
+        assert_eq!(json[2]["type"], "pageBreak");
+        assert_eq!(json[3]["runs"][0]["text"], "after");
+        assert_eq!(json[3]["runs"][0]["bold"], false);
+        assert_eq!(json[3]["runs"][0]["fontPoints"], 11.5);
+        assert_eq!(json[3]["sourceParagraph"], 4);
     }
 
     #[test]

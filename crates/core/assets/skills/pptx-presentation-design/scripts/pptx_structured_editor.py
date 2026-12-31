@@ -14,7 +14,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
-from xml.etree import ElementTree as ET
+from lxml import etree as ET
 
 
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -28,7 +28,7 @@ COMMENT_AUTHORS_REL = f"{R_NS}/commentAuthors"
 COMMENT_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.comments+xml"
 COMMENT_AUTHORS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml"
 SUPPORTED_OPERATIONS = {
-    "set_text", "clone_slide", "insert_slide", "reorder_slides", "set_transition",
+    "set_text", "set_table_cell", "clone_slide", "insert_slide", "reorder_slides", "set_transition",
     "set_alt_text", "set_speaker_notes", "set_chart_data", "add_comment",
 }
 DUPLICATE_RELATION_TYPES = {
@@ -42,8 +42,16 @@ class PptxEditError(ValueError):
     pass
 
 
+def _parse_xml(data: bytes) -> Any:
+    # Office compatibility attributes identify namespace prefixes by name,
+    # including prefixes with no element in this part. Preserve declarations.
+    return ET.fromstring(data, parser=ET.XMLParser(
+        resolve_entities=False, load_dtd=False, no_network=True, strip_cdata=False,
+    ))
+
+
 def _local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
 
 
 def _rels_path(part: str) -> str:
@@ -103,7 +111,7 @@ def _relationship_map(
     )
     if data is None:
         return {}
-    root = ET.fromstring(data)
+    root = _parse_xml(data)
     relationships: dict[str, dict[str, str]] = {}
     for relationship in root:
         if _local(relationship.tag) != "Relationship":
@@ -117,7 +125,7 @@ def _relationship_map(
 
 
 def presentation_order(archive: zipfile.ZipFile) -> list[dict[str, str]]:
-    presentation = ET.fromstring(archive.read("ppt/presentation.xml"))
+    presentation = _parse_xml(archive.read("ppt/presentation.xml"))
     relationships = _relationship_map(archive, "ppt/presentation.xml")
     order: list[dict[str, str]] = []
     for element in presentation.iter():
@@ -139,6 +147,8 @@ def presentation_order(archive: zipfile.ZipFile) -> list[dict[str, str]]:
 
 
 def _target_slide(operation: dict[str, Any], order: list[dict[str, str]]) -> dict[str, str]:
+    if operation.get("slideId") is not None and operation.get("slideIndex") is not None:
+        raise PptxEditError("choose either slideId or slideIndex")
     if operation.get("slideId") is not None:
         stable_id = str(operation["slideId"])
         match = next((slide for slide in order if slide["slideId"] == stable_id), None)
@@ -222,7 +232,7 @@ def _rewrite_relationship_part(
     data = _current_part(archive, replacements, additions, old_rels)
     if data is None:
         return None
-    root = ET.fromstring(data)
+    root = _parse_xml(data)
     for relationship in root:
         if _local(relationship.tag) != "Relationship" or relationship.attrib.get("TargetMode") == "External":
             continue
@@ -236,7 +246,7 @@ def _clone_content_types(
     content_types: bytes,
     mapping: dict[str, str],
 ) -> bytes:
-    root = ET.fromstring(content_types)
+    root = _parse_xml(content_types)
     overrides = {
         child.attrib.get("PartName", "").lstrip("/"): child
         for child in root
@@ -284,8 +294,8 @@ def _clone_slide(
         if rewritten is not None:
             additions[rewritten[0]] = rewritten[1]
 
-    presentation = ET.fromstring(replacements.get("ppt/presentation.xml", archive.read("ppt/presentation.xml")))
-    presentation_rels = ET.fromstring(
+    presentation = _parse_xml(replacements.get("ppt/presentation.xml", archive.read("ppt/presentation.xml")))
+    presentation_rels = _parse_xml(
         replacements.get(
             "ppt/_rels/presentation.xml.rels",
             archive.read("ppt/_rels/presentation.xml.rels"),
@@ -447,10 +457,10 @@ def _insert_slide(
         slide_relationships, encoding="utf-8", xml_declaration=True
     )
 
-    presentation = ET.fromstring(
+    presentation = _parse_xml(
         replacements.get("ppt/presentation.xml", archive.read("ppt/presentation.xml"))
     )
-    presentation_rels = ET.fromstring(
+    presentation_rels = _parse_xml(
         replacements.get(
             "ppt/_rels/presentation.xml.rels",
             archive.read("ppt/_rels/presentation.xml.rels"),
@@ -486,12 +496,13 @@ def _insert_slide(
 def _find_shape(root: ET.Element, operation: dict[str, Any]) -> ET.Element:
     shape_id = str(operation.get("shapeId", ""))
     shape_name = str(operation.get("shapeName", ""))
-    if not shape_id and not shape_name:
-        raise PptxEditError("set_text requires shapeId or shapeName")
-    candidates = [element for element in root.iter() if _local(element.tag) in {"sp", "graphicFrame", "pic"}]
+    if bool(shape_id) == bool(shape_name):
+        raise PptxEditError("choose exactly one shapeId or shapeName")
+    tags = {f"{{{P_NS}}}{tag}" for tag in ("sp", "graphicFrame", "pic", "cxnSp", "grpSp")}
+    candidates = [element for element in root.iter() if element.tag in tags]
     matches = []
     for shape in candidates:
-        properties = next((element for element in shape.iter() if _local(element.tag) == "cNvPr"), None)
+        properties = shape.find(f"*/{{{P_NS}}}cNvPr")
         if properties is None:
             continue
         if shape_id and properties.attrib.get("id") == shape_id:
@@ -514,7 +525,7 @@ def _pptx_chart_targets(
     slide_data = _current_part(archive, replacements, additions, slide["part"])
     if slide_data is None:
         raise PptxEditError(f"target slide part is missing: {slide['part']}")
-    slide_root = ET.fromstring(slide_data)
+    slide_root = _parse_xml(slide_data)
     shape = _find_shape(slide_root, operation)
     chart_nodes = [item for item in shape.iter() if _local(item.tag) == "chart"]
     if len(chart_nodes) != 1:
@@ -568,6 +579,9 @@ def _set_chart_data(
     additions: dict[str, bytes],
     operation: dict[str, Any],
 ) -> dict[str, Any]:
+    # The shared spreadsheet cache editor operates on ElementTree nodes.
+    from xml.etree import ElementTree as chart_xml
+
     categories = operation.get("categories")
     values = operation.get("values")
     if not isinstance(categories, list) or not categories:
@@ -607,7 +621,7 @@ def _set_chart_data(
         )
         if chart_data is None or workbook_data is None:
             raise PptxEditError("chart or embedded workbook part is missing")
-        chart_root = ET.fromstring(chart_data)
+        chart_root = chart_xml.fromstring(chart_data)
         series = _chart_series(chart_root, int(operation.get("seriesIndex", 0)))
         workbook_input = io.BytesIO(workbook_data)
         with zipfile.ZipFile(workbook_input) as workbook_archive:
@@ -682,7 +696,7 @@ def _set_chart_data(
             if operation.get("seriesName") is not None:
                 series_name = str(operation["seriesName"])
                 if title is None:
-                    title = ET.Element(f"{{{C_NS}}}tx")
+                    title = chart_xml.Element(f"{{{C_NS}}}tx")
                     insert_at = next(
                         (
                             index
@@ -710,16 +724,13 @@ def _set_chart_data(
                 else:
                     for child in list(title):
                         title.remove(child)
-                    ET.SubElement(title, f"{{{C_NS}}}v").text = series_name
+                    chart_xml.SubElement(title, f"{{{C_NS}}}v").text = series_name
             workbook_output = io.BytesIO()
             with zipfile.ZipFile(workbook_output, "w") as output_archive:
+                output_archive.comment = workbook_archive.comment
                 for info in workbook_archive.infolist():
-                    output_archive.writestr(
-                        info,
-                        workbook_replacements.get(
-                            info.filename, workbook_archive.read(info.filename)
-                        ),
-                    )
+                    data = workbook_replacements.get(info.filename)
+                    output_archive.writestr(info, data if data is not None else workbook_archive.read(info))
         _store_part(
             archive,
             replacements,
@@ -732,7 +743,7 @@ def _set_chart_data(
             replacements,
             additions,
             targets["chartPart"],
-            ET.tostring(chart_root, encoding="utf-8", xml_declaration=True),
+            chart_xml.tostring(chart_root, encoding="utf-8", xml_declaration=True),
         )
     except XlsxEditError as error:
         raise PptxEditError(str(error)) from error
@@ -744,64 +755,181 @@ def _set_chart_data(
     }
 
 
-def _set_text(
+def _text_body(root: Any, operation: dict[str, Any]) -> Any:
+    p = f"{{{P_NS}}}"
+    a = f"{{{A_NS}}}"
+    if operation["op"] == "set_speaker_notes":
+        bodies = [
+            shape for shape in root.iter(p + "sp")
+            if any(ph.get("type") == "body" for ph in shape.iter(p + "ph"))
+        ]
+        if len(bodies) != 1:
+            raise PptxEditError("expected one notes body placeholder")
+        shape = bodies[0]
+    else:
+        shape = _find_shape(root, operation)
+    if operation["op"] == "set_table_cell":
+        table = shape.find(f"{a}graphic/{a}graphicData/{a}tbl")
+        if table is None:
+            raise PptxEditError("set_table_cell requires a PowerPoint table")
+        rows = table.findall(a + "tr")
+        row, column = operation.get("row"), operation.get("column")
+        if type(row) is not int or not 1 <= row <= len(rows):
+            raise PptxEditError("table row out of range (one-based)")
+        cells = rows[row - 1].findall(a + "tc")
+        if type(column) is not int or not 1 <= column <= len(cells):
+            raise PptxEditError("table column out of range (one-based)")
+        owner = cells[column - 1]
+        if any(owner.get(key, "").lower() in ("true", "1", "on") for key in ("hMerge", "vMerge")):
+            raise PptxEditError("target the top-left cell of a merged table region")
+        body_tag = a + "txBody"
+    else:
+        if shape.tag != p + "sp":
+            raise PptxEditError("set_text requires a text shape; use set_table_cell for a PowerPoint table")
+        owner, body_tag = shape, p + "txBody"
+    body = owner.find(body_tag)
+    if body is None:
+        # Empty template placeholders and table cells can omit txBody.
+        body = owner.makeelement(body_tag, {})
+        body.append(body.makeelement(a + "bodyPr", {}))
+        body.append(body.makeelement(a + "lstStyle", {}))
+        position = next(
+            (i for i, child in enumerate(owner) if _local(child.tag) in {"tcPr", "extLst"}),
+            len(owner),
+        )
+        owner.insert(position, body)
+    if body.find(a + "p") is None:
+        body.append(body.makeelement(a + "p", {}))
+    return body
+
+
+def _paragraph_text(paragraph: Any) -> str:
+    a = f"{{{A_NS}}}"
+    return "".join(
+        "\v" if child.tag == a + "br" else (child.findtext(a + "t") or "")
+        for child in paragraph if child.tag in (a + "br", a + "r", a + "fld")
+    )
+
+
+def _write_paragraph(paragraph: Any, text: str) -> None:
+    a = f"{{{A_NS}}}"
+    original = _paragraph_text(paragraph)
+    if text == original:
+        return
+    if paragraph.find(a + "fld") is not None:
+        raise PptxEditError("cannot overwrite a dynamic field; use replace on the surrounding text")
+    if original.count("\v") != text.count("\v"):
+        raise PptxEditError("line break count changed; use replace on the surrounding text")
+    # Use the same style-preserving boundaries as cross-run find/replace.
+    scripts = Path(__file__).resolve().parents[2] / "doc-script-editor" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from office_artifact_runtime import rich_text_replacement_fragments
+
+    groups: list[list[Any]] = [[]]
+    for child in paragraph:
+        if child.tag == a + "br":
+            groups.append([])
+        elif child.tag == a + "r":
+            node = child.find(a + "t")
+            if node is not None:
+                groups[-1].append(node)
+    for nodes, line in zip(groups, text.split("\v"), strict=True):
+        fragments = [node.text or "" for node in nodes]
+        previous = "".join(fragments)
+        if previous == line:
+            continue
+        if previous:
+            updated, _ = rich_text_replacement_fragments(fragments, previous, line, None)
+            for node, value in zip(nodes, updated, strict=True):
+                node.text = value
+        elif nodes:
+            nodes[0].text = line
+        else:
+            if len(groups) > 1:
+                raise PptxEditError("cannot insert text into an empty soft line")
+            run = paragraph.makeelement(a + "r", {})
+            node = run.makeelement(a + "t", {})
+            node.text = line
+            run.append(node)
+            end = paragraph.find(a + "endParaRPr")
+            position = list(paragraph).index(end) if end is not None else len(paragraph)
+            paragraph.insert(position, run)
+
+
+def apply_text_operation(root: Any, operation: dict[str, Any]) -> tuple[str, str]:
+    """Apply the requested transformation to one shape, cell or notes body."""
+    if operation["op"] == "set_alt_text":
+        properties = _find_shape(root, operation).find(f"*/{{{P_NS}}}cNvPr")
+        if properties is None or not isinstance(operation.get("altText"), str):
+            raise PptxEditError("set_alt_text requires a shape with non-visual properties and altText")
+        before = properties.get("descr", "")
+        properties.set("descr", operation["altText"])
+        if operation.get("title") is not None:
+            properties.set("title", str(operation["title"]))
+        return before, operation["altText"]
+
+    if not isinstance(operation.get("text"), str):
+        raise PptxEditError("text is required")
+    a = f"{{{A_NS}}}"
+    text = operation["text"].replace("\r\n", "\n").replace("\r", "\n")
+    body = _text_body(root, operation)
+    paragraphs = body.findall(a + "p")
+    index = operation.get("paragraphIndex")
+    if index is not None:
+        if type(index) is not int or not 1 <= index <= len(paragraphs) or "\n" in text:
+            raise PptxEditError("paragraphIndex must address one existing paragraph (one-based)")
+        paragraphs = [paragraphs[index - 1]]
+    before = "\n".join(_paragraph_text(item) for item in paragraphs)
+    if "expectedText" in operation and before != operation["expectedText"]:
+        raise PptxEditError("PRECONDITION_FAILED: expectedText did not match the targeted text")
+    lines = text.split("\n")
+    while len(paragraphs) < len(lines):
+        prior = paragraphs[-1]
+        paragraph = body.makeelement(a + "p", {})
+        properties = prior.find(a + "pPr")
+        if properties is not None:
+            paragraph.append(deepcopy(properties))
+        run_style = prior.find(f"{a}r/{a}rPr")
+        if run_style is not None:
+            run = paragraph.makeelement(a + "r", {})
+            style = deepcopy(run_style)
+            for child in list(style):
+                if child.tag in (a + "hlinkClick", a + "hlinkMouseOver"):
+                    style.remove(child)
+            run.append(style)
+            run.append(run.makeelement(a + "t", {}))
+            paragraph.append(run)
+        body.append(paragraph)
+        paragraphs.append(paragraph)
+    for item in paragraphs[len(lines):]:
+        if item.find(a + "fld") is not None:
+            raise PptxEditError("cannot remove a dynamic field")
+        body.remove(item)
+    for item, line in zip(paragraphs, lines):
+        _write_paragraph(item, line)
+    if "\n".join(_paragraph_text(item) for item in paragraphs[:len(lines)]) != text:
+        raise PptxEditError("target text did not round-trip")
+    return before, text
+
+
+def _edit_part_text(
     archive: zipfile.ZipFile,
     replacements: dict[str, bytes],
     additions: dict[str, bytes],
     operation: dict[str, Any],
+    slide: dict[str, str],
+    part: str,
 ) -> dict[str, Any]:
-    order = presentation_order_from_bytes(archive, replacements, additions)
-    slide = _target_slide(operation, order)
-    data = _current_part(archive, replacements, additions, slide["part"])
+    data = _current_part(archive, replacements, additions, part)
     if data is None:
-        raise PptxEditError(f"target slide part is missing: {slide['part']}")
-    root = ET.fromstring(data)
-    shape = _find_shape(root, operation)
-    nodes = [element for element in shape.iter() if _local(element.tag) == "t"]
-    if not nodes:
-        raise PptxEditError("target shape has no text nodes")
-    before = "".join(node.text or "" for node in nodes)
-    nodes[0].text = str(operation.get("text", ""))
-    for node in nodes[1:]:
-        node.text = ""
-    _store_part(
-        archive,
-        replacements,
-        additions,
-        slide["part"],
-        ET.tostring(root, encoding="utf-8", xml_declaration=True),
-    )
-    return {"slideId": slide["slideId"], "part": slide["part"], "before": before, "after": str(operation.get("text", ""))}
-
-
-def _set_alt_text(
-    archive: zipfile.ZipFile,
-    replacements: dict[str, bytes],
-    additions: dict[str, bytes],
-    operation: dict[str, Any],
-) -> dict[str, Any]:
-    order = presentation_order_from_bytes(archive, replacements, additions)
-    slide = _target_slide(operation, order)
-    data = _current_part(archive, replacements, additions, slide["part"])
-    if data is None:
-        raise PptxEditError(f"target slide part is missing: {slide['part']}")
-    root = ET.fromstring(data)
-    shape = _find_shape(root, operation)
-    properties = next((item for item in shape.iter() if _local(item.tag) == "cNvPr"), None)
-    if properties is None:
-        raise PptxEditError("target shape has no non-visual properties")
-    before = properties.attrib.get("descr", "")
-    properties.set("descr", str(operation.get("altText", "")))
-    if operation.get("title") is not None:
-        properties.set("title", str(operation["title"]))
-    _store_part(
-        archive,
-        replacements,
-        additions,
-        slide["part"],
-        ET.tostring(root, encoding="utf-8", xml_declaration=True),
-    )
-    return {"slideId": slide["slideId"], "part": slide["part"], "before": before, "after": str(operation.get("altText", ""))}
+        raise PptxEditError(f"missing part: {part}")
+    root = _parse_xml(data)
+    before, after = apply_text_operation(root, operation)
+    serialized = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    if serialized != data:
+        _store_part(archive, replacements, additions, part, serialized)
+    return {"slideId": slide["slideId"], "part": part, "before": before, "after": after}
 
 
 def _set_speaker_notes(
@@ -827,37 +955,7 @@ def _set_speaker_notes(
         archive, replacements, additions, notes_target
     ) is None:
         raise PptxEditError("set_speaker_notes requires an existing notes slide relationship")
-    notes_data = _current_part(archive, replacements, additions, notes_target)
-    if notes_data is None:
-        raise PptxEditError("notes slide part is missing")
-    root = ET.fromstring(notes_data)
-    body_shape = next(
-        (
-            shape for shape in root.iter(f"{{{P_NS}}}sp")
-            if any(
-                item.attrib.get("type") == "body"
-                for item in shape.iter(f"{{{P_NS}}}ph")
-            )
-        ),
-        None,
-    )
-    if body_shape is None:
-        raise PptxEditError("notes slide has no body placeholder")
-    text_nodes = list(body_shape.iter(f"{{{A_NS}}}t"))
-    if not text_nodes:
-        raise PptxEditError("notes body placeholder has no text run")
-    before = "".join(item.text or "" for item in text_nodes)
-    text_nodes[0].text = str(operation.get("text", ""))
-    for item in text_nodes[1:]:
-        item.text = ""
-    _store_part(
-        archive,
-        replacements,
-        additions,
-        notes_target,
-        ET.tostring(root, encoding="utf-8", xml_declaration=True),
-    )
-    return {"slideId": slide["slideId"], "part": notes_target, "before": before, "after": str(operation.get("text", ""))}
+    return _edit_part_text(archive, replacements, additions, operation, slide, notes_target)
 
 
 def _add_comment(
@@ -877,7 +975,7 @@ def _add_comment(
     )
     if presentation_rels_data is None:
         raise PptxEditError("presentation relationships part is missing")
-    presentation_rels = ET.fromstring(presentation_rels_data)
+    presentation_rels = _parse_xml(presentation_rels_data)
     authors_relationship = next(
         (item for item in presentation_rels if item.attrib.get("Type") == COMMENT_AUTHORS_REL),
         None,
@@ -900,7 +998,7 @@ def _add_comment(
     authors_data = _current_part(archive, replacements, additions, authors_part)
     if authors_data is None:
         raise PptxEditError("comment authors part is missing")
-    authors = ET.fromstring(authors_data)
+    authors = _parse_xml(authors_data)
     author = next(
         (item for item in authors if item.attrib.get("name", "").casefold() == author_name.casefold()),
         None,
@@ -927,7 +1025,7 @@ def _add_comment(
         archive, replacements, additions, slide_rels_name
     )
     slide_rels = (
-        ET.fromstring(slide_rels_data)
+        _parse_xml(slide_rels_data)
         if slide_rels_data is not None
         else ET.Element(f"{{{REL_NS}}}Relationships")
     )
@@ -950,7 +1048,7 @@ def _add_comment(
     comments_data = _current_part(archive, replacements, additions, comment_part)
     if comments_data is None:
         raise PptxEditError("comment part is missing")
-    comments = ET.fromstring(comments_data)
+    comments = _parse_xml(comments_data)
     comment = ET.SubElement(comments, f"{{{P_NS}}}cm", {
         "authorId": author_id,
         "dt": str(operation.get("date") or datetime.now(timezone.utc).isoformat()),
@@ -975,7 +1073,7 @@ def _add_comment(
         ET.tostring(slide_rels, encoding="utf-8", xml_declaration=True),
     )
 
-    content_types = ET.fromstring(
+    content_types = _parse_xml(
         replacements.get("[Content_Types].xml", archive.read("[Content_Types].xml"))
     )
     for part, content_type in (
@@ -1006,8 +1104,8 @@ def presentation_order_from_bytes(
     )
     if presentation_data is None or relationships_data is None:
         raise PptxEditError("presentation root or relationships part is missing")
-    presentation = ET.fromstring(presentation_data)
-    rels_root = ET.fromstring(relationships_data)
+    presentation = _parse_xml(presentation_data)
+    rels_root = _parse_xml(relationships_data)
     rel_map = {
         child.attrib.get("Id", ""): child.attrib.get("Target", "")
         for child in rels_root
@@ -1039,7 +1137,7 @@ def _reorder_slides(
     current_ids = [slide["slideId"] for slide in current]
     if sorted(requested) != sorted(current_ids) or len(requested) != len(current_ids):
         raise PptxEditError("reorder_slides order must contain every stable slideId exactly once")
-    presentation = ET.fromstring(replacements.get("ppt/presentation.xml", archive.read("ppt/presentation.xml")))
+    presentation = _parse_xml(replacements.get("ppt/presentation.xml", archive.read("ppt/presentation.xml")))
     slide_list = next(element for element in presentation.iter() if _local(element.tag) == "sldIdLst")
     by_id = {element.attrib.get("id", ""): element for element in list(slide_list) if _local(element.tag) == "sldId"}
     for element in list(slide_list):
@@ -1062,7 +1160,7 @@ def _set_transition(
     data = _current_part(archive, replacements, additions, slide["part"])
     if data is None:
         raise PptxEditError(f"target slide part is missing: {slide['part']}")
-    root = ET.fromstring(data)
+    root = _parse_xml(data)
     for child in list(root):
         if _local(child.tag) == "transition":
             root.remove(child)
@@ -1095,6 +1193,8 @@ def patch_pptx(source: Path, output: Path, operations: list[dict[str, Any]]) -> 
     replacements: dict[str, bytes] = {}
     additions: dict[str, bytes] = {}
     receipts: list[dict[str, Any]] = []
+    if source.resolve() == output.resolve() or (output.exists() and source.samefile(output)):
+        raise PptxEditError("output must be staged separately from the original presentation")
     with zipfile.ZipFile(source) as archive:
         for index, operation in enumerate(operations):
             name = str(operation.get("op", "")).lower()
@@ -1104,10 +1204,9 @@ def patch_pptx(source: Path, output: Path, operations: list[dict[str, Any]]) -> 
                 detail = _clone_slide(archive, replacements, additions, operation)
             elif name == "insert_slide":
                 detail = _insert_slide(archive, replacements, additions, operation)
-            elif name == "set_text":
-                detail = _set_text(archive, replacements, additions, operation)
-            elif name == "set_alt_text":
-                detail = _set_alt_text(archive, replacements, additions, operation)
+            elif name in {"set_text", "set_table_cell", "set_alt_text"}:
+                slide = _target_slide(operation, presentation_order_from_bytes(archive, replacements, additions))
+                detail = _edit_part_text(archive, replacements, additions, operation, slide, slide["part"])
             elif name == "set_speaker_notes":
                 detail = _set_speaker_notes(
                     archive, replacements, additions, operation
@@ -1127,10 +1226,12 @@ def patch_pptx(source: Path, output: Path, operations: list[dict[str, Any]]) -> 
             receipts.append({"op": name, "detail": detail})
         output.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(output, "w") as destination:
+            destination.comment = archive.comment
             existing = set()
             for info in archive.infolist():
                 existing.add(info.filename)
-                destination.writestr(info, replacements.get(info.filename, archive.read(info.filename)))
+                data = replacements.get(info.filename)
+                destination.writestr(info, data if data is not None else archive.read(info))
             for name, data in sorted(additions.items()):
                 if name not in existing:
                     destination.writestr(name, data)

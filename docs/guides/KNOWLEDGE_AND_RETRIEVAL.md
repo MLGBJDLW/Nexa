@@ -84,6 +84,26 @@ or ranking falls back during active UI pagination, the UI restarts at page one.
 TF-IDF fallback from a configured embedding service is reported separately from
 cloud-to-local dense-vector fallback so either transition changes that basis.
 
+## Preview and edit a local file
+
+- Word previews use the stored section and page boundaries. Headers,
+  footers, paragraphs, embedded images and merged table cells retain their
+  document locations. Text can reflow when the viewer uses different fonts.
+- Use the slide number field to jump to any PowerPoint slide. The viewer
+  reads its saved size, shapes, images, notes, tables and cached chart data.
+  For unsupported chart combinations inspect the series values in the text
+  view. Animations and complex drawing effects require a presentation app.
+- In a workbook, select a sheet and enter a cell address such as BN1201.
+  The viewer loads the surrounding cells on demand and checks the file
+  version. The formula bar shows the stored expression. Displayed results
+  use the workbook’s saved values. An Excel recalculation may change them.
+  CSV and TSV previews use the same grid and treat cell contents as text.
+- Desktop builds with PDF rendering can open a single page under Pages.
+  The structured view remains available for text selection and citations.
+- When sending a selection to the agent, the desktop includes its location
+  and the document fingerprint. The Office editor checks the version before
+  publishing. If the source has changed, reopen it and review the selection.
+
 ## Read the cited version
 
 Evidence references carry source ID, document ID, index revision, raw file hash,

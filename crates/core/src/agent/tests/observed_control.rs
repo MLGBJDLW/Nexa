@@ -999,6 +999,9 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
 async fn control_task_screen_goal_keeps_navigating_and_checks_the_box_receipt() {
     // A real fast executor and panel plan with a deterministic provider
     // and a private test surface. There is no gesture checklist or grant.
+    // These pixels belong to Screen, not the Windows session running the
+    // suite. Keep its input generation stable for each simulated turn.
+    use crate::tools::computer_input::with_handoff_epoch;
     const WORDS: &str = "帮我打开控制台查一下套餐还剩多少额度，并用方框标出余量";
     const CURRENT: &str = "我已经打开了一个标签页，想查本月账单状态";
     use crate::tools::computer_use_tool::fast_live::Desktop;
@@ -1064,7 +1067,10 @@ async fn control_task_screen_goal_keeps_navigating_and_checks_the_box_receipt() 
                             Some(json!({"action":"click","frame":frame,"x":470,"y":250})),
                             "",
                         ),
-                        2 => (None, "账单状态为已结清。"),
+                        2 => {
+                            assert_eq!(self.1.lock().unwrap().as_slice(), ["observe", "click"]);
+                            (None, "账单状态为已结清。")
+                        }
                         _ => panic!("a real result must end the turn"),
                     }
                 }
@@ -1225,8 +1231,9 @@ async fn control_task_screen_goal_keeps_navigating_and_checks_the_box_receipt() 
         },
     );
     let (tx, mut rx) = mpsc::channel(1024);
-    let result = executor
-        .run(
+    let result = with_handoff_epoch(
+        100,
+        executor.run(
             vec![],
             vec![ContentPart::Text { text: WORDS.into() }],
             &db,
@@ -1234,9 +1241,10 @@ async fn control_task_screen_goal_keeps_navigating_and_checks_the_box_receipt() 
             Some("t"),
             tx,
             1,
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         *gestures.lock().unwrap(),
         ["observe", "click", "click", "click", "highlight"]
@@ -1305,8 +1313,9 @@ async fn control_task_screen_goal_keeps_navigating_and_checks_the_box_receipt() 
             },
         );
         let (tx, _rx) = mpsc::channel(512);
-        let result = executor
-            .run(
+        let result = with_handoff_epoch(
+            101 + i as u64,
+            executor.run(
                 vec![Message::text(Role::Assistant, "stale answer")],
                 vec![ContentPart::Text { text: words.into() }],
                 &db,
@@ -1314,9 +1323,10 @@ async fn control_task_screen_goal_keeps_navigating_and_checks_the_box_receipt() 
                 Some(&turn),
                 tx,
                 order + 1,
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await
+        .unwrap();
         let answer = result.text_content();
         match phase {
             "stall" => {

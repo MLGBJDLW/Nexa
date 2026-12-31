@@ -5,7 +5,7 @@ import { FilePreviewContext } from '../preview/filePreviewContext';
 import type { PreviewLocation } from '../preview/filePreviewContext';
 import type { EvidenceRef, EvidenceContext, DocumentOutline } from '../../types/evidence';
 import { EvidenceReader } from '../preview/EvidenceReader';
-import { StructuredPreviewRenderer, createPreviewLabels, locatePdfPassage } from '../preview/StructuredPreview';
+import { DelimitedPreview, hasDelimitedTable, StructuredPreviewRenderer, createPreviewLabels, locatePdfPassage } from '../preview/StructuredPreview';
 import { StreamingMarkdown } from '../../components/chat/StreamingMarkdown';
 import { HtmlPreviewFrame } from '../../components/chat/HtmlPreviewFrame';
 import type { FilePreview, getEvidenceCard } from '../../lib/api';
@@ -124,7 +124,11 @@ export function RemotePreviewProvider({ client, children, pocketOriginals = fals
           : preview.kind === 'audio' && media ? <audio src={media} controls onLoadedMetadata={(event) => { if (previewLocation?.locator?.kind === 'media') event.currentTarget.currentTime = previewLocation.locator.startMs / 1000; }} className="w-full" />
           : preview.kind === 'video' && media ? <video src={media} controls playsInline onLoadedMetadata={(event) => { if (previewLocation?.locator?.kind === 'media') event.currentTarget.currentTime = previewLocation.locator.startMs / 1000; }} className="max-w-full" />
           : preview.extension === '.pdf' && media ? <iframe src={`${media}${previewLocation?.locator?.kind === 'pdf' ? `#page=${previewLocation.locator.page}` : ''}`} sandbox="" title={preview.displayName} className="h-full min-h-[70vh] w-full border-0" />
-          : preview.structuredPreview ? <StructuredPreviewRenderer preview={preview.structuredPreview} locator={previewLocation?.locator} focusText={previewLocation?.focusText} labels={labels} onMouseUp={() => {}} onOpenWebLink={openWebLink} />
+          : hasDelimitedTable(preview) ? <DelimitedPreview key={preview.path} source={preview} text={preview.content ?? ''} labels={labels} onMouseUp={() => {}} />
+          : preview.structuredPreview ? <StructuredPreviewRenderer preview={preview.structuredPreview} source={preview}
+            loadSlide={focusSlide => client.rpc<FilePreview>('files.preview', {path: preview.path, verifyContentHash: true, focusSlide})}
+            loadSheetWindow={sheetWindow => client.rpc<FilePreview>('files.preview', {path: preview.path, verifyContentHash: true, sheetWindow})}
+            locator={previewLocation?.locator} focusText={previewLocation?.focusText} labels={labels} onMouseUp={() => {}} onOpenWebLink={openWebLink} />
           : preview.content != null ? <StreamingMarkdown content={preview.extension === '.md' || preview.extension === '.markdown' ? preview.content : `\n\`\`\`\`${preview.language || ''}\n${preview.content}\n\`\`\`\``} isStreaming={false} reduceMotion /> : <p>{t('preview.unsupported')}</p>)}
       </div>
     </div>}

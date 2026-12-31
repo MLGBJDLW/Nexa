@@ -31,6 +31,7 @@ pub struct ReadOptions<'a> {
     pub verify_hash: bool,
     pub start_line: Option<u32>,
     pub focus_slide: Option<u32>,
+    pub sheet_window: Option<[u32; 3]>,
     pub expected_hash: Option<&'a str>,
 }
 
@@ -63,6 +64,7 @@ pub async fn read_open(
         verify_hash,
         start_line,
         focus_slide,
+        sheet_window,
         expected_hash,
     } = options;
     let metadata = file.metadata().await.map_err(|error| error.to_string())?;
@@ -82,7 +84,7 @@ pub async fn read_open(
         "gif" => ("image", "image/gif"),
         "html" | "htm" => ("code", "text/html"),
         "md" | "markdown" => ("markdown", "text/markdown"),
-        "txt" | "csv" | "json" | "log" => ("text", "text/plain"),
+        "txt" | "csv" | "tsv" | "json" | "log" => ("text", "text/plain"),
         "docx" | "xlsx" | "pptx" | "pdf" => ("document", detected.as_str()),
         _ if start_line.is_some() || detected.starts_with("text/") => ("text", "text/plain"),
         _ => ("binary", "application/octet-stream"),
@@ -145,6 +147,8 @@ pub async fn read_open(
                     &content_hash,
                     &nexa_core::preview::PreviewBuildOptions {
                         focus_slide,
+                        sheet_window,
+                        inline_embedded_images: true,
                         ..Default::default()
                     },
                 )

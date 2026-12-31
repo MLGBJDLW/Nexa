@@ -498,6 +498,9 @@ pub struct FilePreview {
     pub size_bytes: u64,
     pub modified_at: Option<String>,
     pub hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub office_source_sha256: Option<String>,
+    pub can_render_pdf_page: bool,
     pub line_count: usize,
     pub first_line: u32,
     pub truncated: bool,
@@ -740,7 +743,7 @@ fn language_for_extension(ext: &str) -> Option<&'static str> {
         ".sh" | ".bash" | ".zsh" => Some("bash"),
         ".ps1" => Some("powershell"),
         ".bat" | ".cmd" => Some("batch"),
-        ".csv" => Some("csv"),
+        ".csv" | ".tsv" => Some("csv"),
         _ => None,
     }
 }
@@ -789,6 +792,7 @@ fn is_editable_extension(ext: &str) -> bool {
             | ".bat"
             | ".cmd"
             | ".csv"
+            | ".tsv"
     )
 }
 
@@ -888,6 +892,7 @@ pub(crate) fn build_file_preview(
     app_data_dir: Option<&Path>,
     start_line: Option<u32>,
     focus_slide: Option<u32>,
+    sheet_window: Option<[u32; 3]>,
 ) -> Result<FilePreview, String> {
     let resolved = resolve_local_file(db, raw_path)?;
     let file = std::fs::File::open(&resolved.canonical).map_err(|e| e.to_string())?;
@@ -898,12 +903,14 @@ pub(crate) fn build_file_preview(
         app_data_dir,
         start_line,
         focus_slide,
+        sheet_window,
         false,
     )
 }
 
 /// The remote caller supplies an already authorized file handle. Only parsers
 /// requiring a pathname receive a private, size-bounded temporary snapshot.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_resolved_preview(
     db: &Database,
     resolved: ResolvedLocalFile,
@@ -911,6 +918,7 @@ pub(crate) fn build_resolved_preview(
     app_data_dir: Option<&Path>,
     start_line: Option<u32>,
     focus_slide: Option<u32>,
+    sheet_window: Option<[u32; 3]>,
     paired: bool,
 ) -> Result<FilePreview, String> {
     use std::io::Seek;
@@ -926,6 +934,7 @@ pub(crate) fn build_resolved_preview(
         .to_string();
     let presentation =
         mime_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    let workbook = ext == ".xlsx";
     let direct_media = nexa_core::preview::direct_media_kind(&mime_type).is_some();
     let mut window = None;
     let mut document_bytes = None;
@@ -994,8 +1003,9 @@ pub(crate) fn build_resolved_preview(
     let rendered_preview: Option<RenderedPreview> = None;
     let mut capabilities = nexa_core::preview::PreviewCapabilities::default();
 
-    if direct_media || (presentation && size_bytes <= PREVIEW_PARSE_BYTES_LIMIT) {
-        // The player handles media. Presentation text comes from the structured read below.
+    if direct_media || ((presentation || workbook) && size_bytes <= PREVIEW_PARSE_BYTES_LIMIT) {
+        // Do not expand a sparse workbook into a dense extraction matrix.
+        // Presentation and workbook text come from the same bounded snapshot below.
     } else if is_document_preview_type(&mime_type) && size_bytes <= PREVIEW_PARSE_BYTES_LIMIT {
         let mut snapshot = None;
         if paired {
@@ -1076,9 +1086,14 @@ pub(crate) fn build_resolved_preview(
         ));
     }
 
+    let office_source_sha256 = document_bytes
+        .as_deref()
+        .filter(|_| !paired && matches!(ext.as_str(), ".docx" | ".xlsx" | ".pptx"))
+        .map(nexa_core::preview::office_source_sha256);
     if let Some(bytes) = document_bytes {
         let options = nexa_core::preview::PreviewBuildOptions {
             focus_slide,
+            sheet_window,
             inline_embedded_images: paired,
             asset_cache_dir: app_data_dir
                 .filter(|_| !paired)
@@ -1091,6 +1106,39 @@ pub(crate) fn build_resolved_preview(
             &options,
         ) {
             Ok(Some(structured)) => {
+                if let nexa_core::preview::StructuredPreview::Workbook {
+                    sheets,
+                    truncated: partial,
+                    ..
+                } = &structured
+                {
+                    if sheet_window.is_none() {
+                        let mut text = String::new();
+                        for sheet in sheets.iter().filter(|sheet| sheet.loaded) {
+                            text.push_str(&format!("Sheet: {}\n", sheet.name));
+                            for cell in &sheet.cells {
+                                if cell.value.is_empty() && cell.formula.is_none() {
+                                    continue;
+                                }
+                                text.push_str(&format!(
+                                    "R{}C{}\t{}",
+                                    sheet.start_row + cell.row + 1,
+                                    sheet.start_column + cell.column + 1,
+                                    cell.value
+                                ));
+                                if let Some(formula) = cell.formula.as_ref() {
+                                    text.push_str("\t=");
+                                    text.push_str(formula);
+                                }
+                                text.push('\n');
+                            }
+                        }
+                        content = Some(text);
+                        encoding = Some("extracted-text".into());
+                        capabilities.can_extract_text = true;
+                    }
+                    truncated = *partial;
+                }
                 if presentation {
                     if let nexa_core::preview::StructuredPreview::Document { blocks, .. } =
                         &structured
@@ -1174,6 +1222,11 @@ pub(crate) fn build_resolved_preview(
         size_bytes,
         modified_at: modified_at_iso(&resolved.canonical),
         hash,
+        office_source_sha256,
+        can_render_pdf_page: !paired
+            && ext == ".pdf"
+            && size_bytes <= PREVIEW_PARSE_BYTES_LIMIT
+            && nexa_core::preview::PDF_PAGE_RENDERING,
         line_count,
         first_line,
         truncated,
@@ -1184,6 +1237,62 @@ pub(crate) fn build_resolved_preview(
     })
 }
 
+/// Do not render the whole document or keep an unbounded image cache.
+#[tauri::command]
+pub async fn preview_pdf_page_cmd(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    conversation_id: Option<String>,
+    expected_hash: String,
+    page: u32,
+) -> Result<RenderedPreview, String> {
+    static RASTERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let db = state.db.clone();
+    let slot = RASTERS.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        use base64::Engine;
+        let _slot = slot;
+        let _lease = conversation_id
+            .as_deref()
+            .map(|id| nexa_core::chat_worktrees::activity(&db, id))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let resolved = resolve_local_file(&db, &path)?;
+        if extension_lower(&resolved.canonical) != ".pdf" || page == 0 {
+            return Err("Expected a PDF and a positive page number".into());
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(&resolved.canonical)
+            .map_err(|e| e.to_string())?
+            .take(PREVIEW_PARSE_BYTES_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > PREVIEW_PARSE_BYTES_LIMIT
+            || blake3::hash(&bytes).to_hex().as_str() != expected_hash
+        {
+            return Err("The PDF changed since it was opened. Reopen its preview.".into());
+        }
+        let (page_count, png, warnings) = nexa_core::preview::render_pdf_page(bytes, page)?;
+        let path = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+        Ok(RenderedPreview {
+            kind: "pdf-page".into(),
+            dpi: 144,
+            page_count,
+            truncated: !warnings.is_empty(),
+            pages: vec![RenderedPreviewPage {
+                page: page as usize,
+                path,
+            }],
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn preview_file_cmd(
     state: tauri::State<'_, AppState>,
@@ -1193,6 +1302,7 @@ pub async fn preview_file_cmd(
     verify_content_hash: Option<bool>,
     start_line: Option<u32>,
     focus_slide: Option<u32>,
+    sheet_window: Option<[u32; 3]>,
 ) -> Result<FilePreview, String> {
     let db = state.db.clone();
     let data_dir = app_handle
@@ -1205,7 +1315,14 @@ pub async fn preview_file_cmd(
             .map(|id| nexa_core::chat_worktrees::activity(&db, id))
             .transpose()
             .map_err(|e| e.to_string())?;
-        let mut preview = build_file_preview(&db, &path, Some(&data_dir), start_line, focus_slide)?;
+        let mut preview = build_file_preview(
+            &db,
+            &path,
+            Some(&data_dir),
+            start_line,
+            focus_slide,
+            sheet_window,
+        )?;
         if verify_content_hash.unwrap_or(false) && preview.hash.starts_with("metadata:") {
             preview.hash = hash_file(Path::new(&preview.path))?;
         }
@@ -1323,7 +1440,14 @@ pub(super) fn save_text_file(
         None => ("not_indexed".to_string(), None),
     };
 
-    let preview = build_file_preview(db, &resolved.canonical.to_string_lossy(), None, None, None)?;
+    let preview = build_file_preview(
+        db,
+        &resolved.canonical.to_string_lossy(),
+        None,
+        None,
+        None,
+        None,
+    )?;
     Ok(FileSaveResult {
         preview,
         checkpoint_id: checkpoint.id,

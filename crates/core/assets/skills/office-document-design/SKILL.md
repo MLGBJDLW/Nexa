@@ -14,6 +14,8 @@ Use this skill as the Office router. It should keep routing concise, then rely o
 5. For an existing Office file, inspect the source and request the preservation guarantee needed for the edit. Use the OOXML tools for operations outside the typed format adapters.
 
 ## Common Rules
+Publish only files the user requested. Pass a generated blueprint as the inline JSON object `operations[0].spec` with `op: "create"`. Keep automatic manifests, QA and rollback evidence in Nexa's managed state. Use `run_shell.stdin` for disposable programs. If a tool requires intermediate files, isolate them in a new `.nexa/tmp/<job>/` under the active workspace and remove only that job's own files. Preserve original inputs and explicitly requested scripts.
+
 1. Produce real editable Office files through Python-backed libraries or `doc-script-editor`; do not route Office work through deleted native generator tools.
 2. Keep file bytes on disk. Never paste binary content or base64 Office blobs into tool arguments.
 3. Use `office_artifact` requestVersion 2 to create, modify, or verify Office files. Review the candidate's validation evidence before publishing with `decide`. For citations from an existing file, `doc-script-editor` supports read-only `extract --locations`.

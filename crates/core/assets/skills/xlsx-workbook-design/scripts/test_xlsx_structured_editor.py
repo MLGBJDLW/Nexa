@@ -31,6 +31,74 @@ class XlsxStructuredEditorTests(unittest.TestCase):
         workbook.save(path)
         return path
 
+    def test_formats_and_sparse_clear_preserve_cell_and_row_metadata(self) -> None:
+        import openpyxl
+        from openpyxl.styles import Alignment, Font, PatternFill, Protection
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._source(Path(tmp))
+            workbook = openpyxl.load_workbook(path)
+            sheet = workbook.active
+            sheet["B2"].fill = PatternFill("solid", fgColor="FF104A5C")
+            sheet["B2"].alignment = Alignment(horizontal="right", wrap_text=True)
+            sheet["B3"].font = Font(italic=True)
+            sheet["B3"].protection = Protection(locked=False)
+            sheet.row_dimensions[2].height = 37
+            workbook.save(path)
+            workbook.close()
+            with zipfile.ZipFile(path) as archive:
+                untouched = archive.read("xl/worksheets/sheet2.xml")
+
+            change = {"op": "set_number_format", "sheet": "Summary", "range": "B2:B3", "formatCode": "0.00%"}
+            xlsx_structured_editor.patch_xlsx(path, path, [change, change, {
+                "op": "clear_range", "sheet": "Summary", "range": "A1:XFD1048576",
+            }])
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(archive.read("xl/worksheets/sheet2.xml"), untouched)
+            workbook = openpyxl.load_workbook(path)
+            sheet = workbook.active
+            self.assertEqual(sheet.row_dimensions[2].height, 37)
+            self.assertEqual(sheet["B2"].fill.fgColor.rgb, "FF104A5C")
+            self.assertTrue(sheet["B2"].alignment.wrap_text)
+            self.assertTrue(sheet["B3"].font.italic)
+            self.assertFalse(sheet["B3"].protection.locked)
+            for cell in ("B2", "B3"):
+                self.assertEqual(sheet[cell].number_format, "0.00%")
+                self.assertIsNone(sheet[cell].value)
+            workbook.close()
+
+    def test_formula_literals_cached_results_and_rejected_edits(self) -> None:
+        import openpyxl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._source(Path(tmp))
+            workbook = openpyxl.load_workbook(path)
+            workbook.active.merge_cells("D5:E5")
+            workbook.save(path)
+            workbook.close()
+            xlsx_structured_editor.patch_xlsx(path, path, [
+                {"op": "set_formula", "sheet": "Inputs", "cell": "A1",
+                 "formula": '=IF(Summary!B2>0,"Summary!B2",0)', "cachedValue": "Summary!B2"},
+                {"op": "set_value", "sheet": "Inputs", "cell": "B1", "value": "=1+1"},
+                {"op": "rename_sheet", "sheet": "Summary", "newName": "O'Brien"},
+            ])
+            workbook = openpyxl.load_workbook(path)
+            self.assertEqual(workbook["Inputs"]["A1"].value, """=IF('O''Brien'!B2>0,"Summary!B2",0)""")
+            self.assertEqual(workbook["Inputs"]["B1"].data_type, "s")
+            workbook.close()
+            cached = openpyxl.load_workbook(path, data_only=True)
+            self.assertEqual(cached["Inputs"]["A1"].value, "Summary!B2")
+            cached.close()
+            before = path.read_bytes()
+            for edit in [
+                {"op": "set_value", "cell": "E5", "value": 1},
+                {"op": "set_formula", "cell": "B2", "formula": "="},
+                {"op": "set_value", "cell": "A2", "value": float("inf")},
+            ]:
+                with self.assertRaises(xlsx_structured_editor.XlsxEditError):
+                    xlsx_structured_editor.patch_xlsx(path, path, [{**edit, "sheet": "O'Brien"}])
+                self.assertEqual(before, path.read_bytes())
+
     def test_object_level_sheet_name_validation_table_format_and_chart_edits(self) -> None:
         import openpyxl
 

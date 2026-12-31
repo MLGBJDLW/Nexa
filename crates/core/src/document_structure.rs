@@ -31,7 +31,7 @@ fn xml_part<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     name: &str,
 ) -> Result<String, CoreError> {
-    let mut file = archive
+    let file = archive
         .by_name(name)
         .map_err(|error| CoreError::Parse(format!("Missing Office part {name}: {error}")))?;
     if file.size() > MAX_XML_BYTES {
@@ -40,7 +40,12 @@ fn xml_part<R: Read + Seek>(
         )));
     }
     let mut xml = String::new();
-    file.read_to_string(&mut xml)?;
+    file.take(MAX_XML_BYTES + 1).read_to_string(&mut xml)?;
+    if xml.len() as u64 > MAX_XML_BYTES {
+        return Err(CoreError::Parse(format!(
+            "Office part exceeds 64 MiB: {name}"
+        )));
+    }
     Ok(xml)
 }
 
@@ -284,7 +289,7 @@ fn relationships(xml: &str) -> BTreeMap<String, String> {
     result
 }
 
-fn slide_text(xml: &str) -> Result<String, CoreError> {
+pub(crate) fn slide_text(xml: &str) -> Result<String, CoreError> {
     let mut reader = Reader::from_str(xml);
     let mut text = String::new();
     loop {
@@ -376,7 +381,11 @@ pub(crate) fn presentation_slide_text<R: Read + Seek>(
             .values()
             .filter(|target| target.contains("notesSlides/"))
         {
-            let notes = format!("ppt/{}", target.trim_start_matches("../"));
+            let notes = if target.starts_with('/') {
+                target.trim_start_matches('/').to_string()
+            } else {
+                format!("ppt/{}", target.trim_start_matches("../"))
+            };
             if let Ok(xml) = xml_part(archive, &notes) {
                 visit(slide_text(&xml)?, true);
             }
@@ -645,11 +654,19 @@ mod tests {
             ),
             (
                 "ppt/slides/slide2.xml",
-                r#"<a:p xmlns:a="a"><a:r><a:t>第一张</a:t></a:r></a:p>"#,
+                r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><p:cSld><p:spTree>
+                     <p:sp><p:nvSpPr><p:cNvPr id="7"/></p:nvSpPr>
+                     <p:spPr><a:xfrm><a:off x="127000" y="254000"/><a:ext cx="1270000" cy="508000"/></a:xfrm>
+                     <a:solidFill><a:srgbClr val="127ABC"/></a:solidFill></p:spPr>
+                     <p:txBody><a:p><a:r><a:rPr b="1" sz="2300"/><a:t>第一张</a:t></a:r></a:p></p:txBody></p:sp>
+                     <p:pic><p:blipFill><a:blip r:embed="external"/></p:blipFill><p:spPr>
+                     <a:xfrm><a:off x="0" y="0"/><a:ext cx="500000" cy="500000"/></a:xfrm>
+                     </p:spPr></p:pic></p:spTree></p:cSld></p:sld>"#,
             ),
             (
                 "ppt/slides/_rels/slide2.xml.rels",
-                r#"<Relationships><Relationship Id="notes" Target="../notesSlides/notesSlide1.xml"/></Relationships>"#,
+                r#"<Relationships><Relationship Id="notes" Target="../notesSlides/notesSlide1.xml"/>
+                   <Relationship Id="external" TargetMode="External" Target="https://example.invalid/never.png"/></Relationships>"#,
             ),
             (
                 "ppt/notesSlides/notesSlide1.xml",
@@ -673,6 +690,13 @@ mod tests {
         };
         let first = slide(1);
         assert_eq!(first[0]["notes"], "Speaker evidence");
+        let shape = &first[0]["layout"]["shapes"][0];
+        assert_eq!(first[0]["slideCount"], 2);
+        assert_eq!(shape["bounds"], serde_json::json!([10., 20., 100., 40.]));
+        assert_eq!(shape["fill"], "#127ABC");
+        assert_eq!(shape["paragraphs"][0]["runs"][0]["bold"], true);
+        assert_eq!(first[0]["layout"]["partial"], true);
+        assert!(!first.to_string().contains("example.invalid"));
         let second = slide(2);
         assert_eq!(second.as_array().unwrap().len(), 1);
         assert_eq!(second[0]["number"], 2);
