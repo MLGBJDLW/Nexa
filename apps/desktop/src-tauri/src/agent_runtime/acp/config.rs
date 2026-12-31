@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub(super) const LEGACY_MODE: &str = "@nexa/mode";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConfigOption {
     pub id: String,
@@ -16,7 +16,7 @@ pub(crate) struct ConfigOption {
     pub current_value: String,
     pub options: Vec<Choice>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Choice {
     pub value: String,

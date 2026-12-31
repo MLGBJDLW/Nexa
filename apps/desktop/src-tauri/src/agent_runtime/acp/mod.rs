@@ -223,6 +223,59 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     } else {
         request.dependencies.tools.definitions()
     };
+    let preset = preset(provider).ok_or_else(|| error("Unknown external agent"))?;
+    nexa_core::external_agent::credentials::validate_launch_credentials(&preset, &binding.launch)?;
+    let db = request.db.clone();
+    let conversation = request.conversation_id.clone();
+    let stop = request.cancellation.clone();
+    // Hash the actual authority before minting a per-turn bridge. Its random
+    // URL and bearer token must never enter the pool or become reusable.
+    let pool_key = if request.advisors.is_none()
+        && !is_worker
+        && request.tool_scope.is_none()
+        && db.chat_worktree(&conversation)?.is_none()
+    {
+        let chat = db.get_conversation(&conversation)?;
+        let mut key = blake3::Hasher::new();
+        serde_json::to_writer(
+            &mut key,
+            &(
+                (
+                    provider,
+                    &login_revision,
+                    nexa_core::external_agent::registry::launch_identity(&preset),
+                    &binding.profile_id,
+                    &binding.launch,
+                    &request.config.model,
+                    &binding.reasoning_effort,
+                ),
+                (
+                    &conversation,
+                    chat.project_id,
+                    chat.persona_id,
+                    chat.agent_config_id,
+                    chat.system_prompt,
+                    chat.collection_context,
+                    request.dependencies.tools.workspace(),
+                    db.db_path().map(|path| path.as_os_str().as_encoded_bytes()),
+                    db.db_path()
+                        .is_none()
+                        .then(|| std::sync::Arc::as_ptr(&db) as usize),
+                ),
+                (
+                    privacy_lease.policy.fingerprint(),
+                    privacy_lease.policy.revision(),
+                    request.config.tool_approval_mode,
+                    request.config.request_kind,
+                    &servers,
+                    &definitions,
+                ),
+            ),
+        )?;
+        Some(key.finalize().to_string())
+    } else {
+        None
+    };
     let mut bridge = if definitions.is_empty() {
         None
     } else {
@@ -244,42 +297,16 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
             bridge.server()?
         });
     }
-    let preset = preset(provider).ok_or_else(|| error("Unknown external agent"))?;
-    nexa_core::external_agent::credentials::validate_launch_credentials(&preset, &binding.launch)?;
-    let db = request.db.clone();
-    let conversation = request.conversation_id.clone();
-    // A bridge grants capabilities for precisely one turn. Such sessions,
-    // workers and worktrees never enter the pool, even on a cache hit.
-    // Private per-request advice must not survive in a pooled actor's hidden context.
-    let pool_key = if request.advisors.is_none()
-        && !is_worker
-        && bridge.is_none()
-        && db.chat_worktree(&conversation)?.is_none()
-    {
-        Some(
-            blake3::hash(&serde_json::to_vec(&(
-                provider,
-                &login_revision,
-                nexa_core::external_agent::registry::launch_identity(&preset),
-                &binding.profile_id,
-                &binding.launch,
-                &request.config.model,
-                &binding.reasoning_effort,
-                &conversation,
-                request.dependencies.tools.workspace(),
-                privacy_lease.policy.fingerprint(),
-                privacy_lease.policy.revision(),
-                request.config.tool_approval_mode,
-                &servers,
-            ))?)
-            .to_string(),
-        )
-    } else {
-        None
-    };
+    let scoped = bridge.is_some();
     let mut pooled = match &pool_key {
         Some(key) => pool::take(key, || {
-            db.conversation_replay_fingerprint(&conversation, Some(request.next_sort_order - 1))
+            // Only a live session retains dialogue. A retired transport
+            // always starts a new session and projects the current history.
+            if scoped {
+                Ok(String::new())
+            } else {
+                db.conversation_replay_fingerprint(&conversation, Some(request.next_sort_order - 1))
+            }
         })?,
         None => None,
     };
@@ -291,11 +318,29 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
             let binding = &binding;
             let servers = &servers;
             async move {
-                let mut connection = if let Some(connection) = pooled {
-                    stage(&request.events, "reusing").await?;
-                    connection
-                } else {
-                    connect(request, preset, &binding.launch, servers, is_worker).await?
+                let mut connection = match pooled {
+                    Some(connection) if !scoped => {
+                        stage(&request.events, "reusing").await?;
+                        connection
+                    }
+                    Some(mut old) => {
+                        let retired = old
+                            .session
+                            .retired_transport(&mut old.wire)
+                            .map(|initial| (old.wire, initial, old.session.id));
+                        connect(
+                            request,
+                            preset,
+                            &binding.launch,
+                            servers,
+                            is_worker,
+                            retired,
+                        )
+                        .await?
+                    }
+                    None => {
+                        connect(request, preset, &binding.launch, servers, is_worker, None).await?
+                    }
                 };
                 configure_connection(request, &mut connection).await?;
                 Ok(connection)
@@ -315,17 +360,37 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
         bridge.activate(tools.clone());
     }
     let answer = run_configured_with_tools(provider, request, &mut connection, Some(tools)).await?;
-    if let Some(bridge) = &bridge {
-        bridge.deactivate();
-    }
+    // Drop revokes the old HTTP capability, dispatcher and any WSL relay
+    // before the process can be returned to the idle pool.
+    drop(bridge);
     privacy_lease.ensure_current()?;
     // A changed/rewound transcript, model/effort, profile or workspace never reuses
     // hidden upstream state. Only a completed, persisted turn is cached.
-    if let Some(key) = pool_key.filter(|_| {
-        db.acp_login_revision(provider)
-            .is_ok_and(|current| current == login_revision)
-    }) {
-        if let Ok(history) = db.conversation_replay_fingerprint(&conversation, None) {
+    if let Some(key) =
+        pool_key.filter(|_| !stop.is_cancelled() && connection.session.terminals.is_empty())
+    {
+        if scoped {
+            let retired = tokio::select! {
+                biased;
+                _ = stop.cancelled() => false,
+                closed = connection.session.retire(&mut connection.wire) => closed,
+            };
+            if !retired {
+                return Ok(answer);
+            }
+        }
+        if stop.is_cancelled()
+            || !db
+                .acp_login_revision(provider)
+                .is_ok_and(|current| current == login_revision)
+        {
+            return Ok(answer);
+        }
+        if scoped {
+            connection.history.clear();
+            connection.context.clear();
+            pool::put(key, connection);
+        } else if let Ok(history) = db.conversation_replay_fingerprint(&conversation, None) {
             connection.history = history;
             pool::put(key, connection);
         }
@@ -339,8 +404,8 @@ async fn connect(
     launch: &ExternalAgentLaunch,
     servers: &[nexa_core::mcp::McpServer],
     is_worker: bool,
+    retired: Option<(Wire, catalog::Initialization, String)>,
 ) -> Result<pool::Connected> {
-    stage(&request.events, "starting").await?;
     let cache_root = adapter_cache_root(&request.db);
     let prepare = || async {
         if is_worker {
@@ -350,30 +415,58 @@ async fn connect(
             Wire::prepare(preset, launch, cache_root.as_deref()).await
         }
     };
-    let mut wire = prepare().await?;
+    let (mut wire, previous) = match retired {
+        Some((wire, initial, id)) => {
+            stage(&request.events, "reusing").await?;
+            (wire, Some((initial, id)))
+        }
+        None => {
+            stage(&request.events, "starting").await?;
+            (prepare().await?, None)
+        }
+    };
     stage(&request.events, "connecting").await?;
     let session_cwd = worker::protocol_cwd(launch)?;
+    let setup = catalog::Setup {
+        launch,
+        model: request.config.model.as_deref(),
+        effort: request
+            .external
+            .as_ref()
+            .and_then(|binding| binding.reasoning_effort.as_deref()),
+    };
     let open = async |wire: &mut Wire| {
         Session::connect_for_turn(
             wire,
             &session_cwd,
             servers,
             launch.authentication_method.as_deref(),
-            Some(catalog::Setup {
-                launch,
-                model: request.config.model.as_deref(),
-                effort: request
-                    .external
-                    .as_ref()
-                    .and_then(|binding| binding.reasoning_effort.as_deref()),
-            }),
+            Some(setup),
         )
         .await
     };
-    let mut session = open(&mut wire).await?;
+    let mut session = if let Some((initial, old_id)) = previous {
+        let session = Session::create_authenticated(
+            &mut wire,
+            &session_cwd,
+            servers,
+            initial,
+            launch.authentication_method.as_deref(),
+            Some(setup),
+        )
+        .await?
+        .ok_or_else(|| error("Sign in to this external agent again before continuing."))?;
+        if session.id == old_id {
+            return Err(error("The external agent reused a closed session identity. Start a new turn to reconnect."));
+        }
+        session
+    } else {
+        open(&mut wire).await?
+    };
     // Older Cursor profiles store variant IDs, while the parameterized picker uses
     // model IDs. Retry discovery in the old dialect only if the exact ID is missing.
-    if preset.registry_id.as_deref() == Some("cursor")
+    if wire.parameterized_models
+        && preset.registry_id.as_deref() == Some("cursor")
         && request.config.model.as_deref().is_some_and(|id| {
             id != catalog::DEFAULT_MODEL && !session.models.iter().any(|m| m.id == id)
         })
@@ -449,11 +542,12 @@ async fn configure_connection(
         .as_deref()
         .unwrap_or(catalog::DEFAULT_MODEL);
     stage(&request.events, "model").await?;
+    let defaults = std::collections::BTreeMap::new();
     let preferences = request
         .external
         .as_ref()
-        .map(|binding| binding.launch.config_options.clone())
-        .unwrap_or_default();
+        .map(|binding| &binding.launch.config_options)
+        .unwrap_or(&defaults);
     let effort = match request.external.as_ref() {
         Some(binding) => binding.reasoning_effort.clone(),
         None => request
@@ -470,7 +564,7 @@ async fn configure_connection(
         .and_then(|binding| binding.launch.config_options_model.as_deref());
     tokio::select! {
         _ = cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped while configuring the external agent".into())),
-        result = connection.session.configure(&mut connection.wire, Some(model), &preferences, effort.as_deref(), saved_model, catalog::ConfigurationUse::Inference) => result?,
+        result = connection.session.configure(&mut connection.wire, Some(model), preferences, effort.as_deref(), saved_model, catalog::ConfigurationUse::Inference) => result?,
     }
     request
         .events

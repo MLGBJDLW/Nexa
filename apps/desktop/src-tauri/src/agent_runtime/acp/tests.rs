@@ -1407,6 +1407,62 @@ fn fixture_launch(
 }
 
 #[tokio::test]
+async fn tool_turns_reuse_only_the_negotiated_transport_and_rotate_each_bridge() {
+    let directory = tempfile::tempdir().unwrap();
+    let _cleanup = ClearFixtureSessions(directory.path().to_owned());
+    let log = directory.path().join("setup.jsonl");
+    let provider = "custom_acp";
+    let binding = super::super::ExternalAgentBinding {
+        worker_revision: None,
+        profile_id: uuid::Uuid::new_v4().to_string(),
+        launch: fixture_launch(directory.path(), "options_reuse", &log),
+        reasoning_effort: None,
+    };
+    let fixture = || {
+        super::super::tests::fixture(
+            super::super::AgentRuntimeKind::Acp(provider.into()),
+            "vendor/模型",
+        )
+    };
+    let (mut first, _events, first_calls, first_nonce) = fixture();
+    let db = first.db.clone();
+    let chat = first.conversation_id.clone();
+    first.external = Some(binding.clone());
+    let start = std::time::Instant::now();
+    let reply = run(provider, first).await.unwrap();
+    let cold = start.elapsed();
+    assert_eq!(reply.text_content(), first_nonce);
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+
+    let (mut next, _events2, next_calls, next_nonce) = fixture();
+    let history = db.get_messages(&chat).unwrap();
+    let mut user = history[0].clone();
+    user.id = uuid::Uuid::new_v4().to_string();
+    user.sort_order = history.last().unwrap().sort_order + 1;
+    db.add_message(&user).unwrap();
+    next.turn_id = db
+        .create_conversation_turn(&chat, &user.id, None)
+        .unwrap()
+        .id;
+    next.conversation_id = chat;
+    next.next_sort_order = user.sort_order + 1;
+    next.db = db;
+    next.external = Some(binding);
+    let start = std::time::Instant::now();
+    let reply = run(provider, next).await.unwrap();
+    eprintln!("ACP fixture cold={cold:?} warm={:?}", start.elapsed());
+    assert_eq!(reply.text_content(), next_nonce);
+    assert_eq!(next_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    let frames = option_requests(&log);
+    let count = |name: &str| frames.iter().filter(|f| f["method"] == name).count();
+    assert_eq!(count("initialize"), 1);
+    assert_eq!(count("session/options"), 1);
+    assert_eq!(count("session/new"), 2);
+    assert!(count("session/close") >= 1);
+}
+
+#[tokio::test]
 async fn acp_login_retires_idle_sessions_and_worker_pins_without_changing_profile() {
     let directory = tempfile::tempdir().unwrap();
     let _cleanup = ClearFixtureSessions(directory.path().to_owned());

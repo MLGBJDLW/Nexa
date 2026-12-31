@@ -476,12 +476,19 @@ The full JSON-RPC frame, including any encoded images, must fit in 8 MiB.
 An oversized frame fails before transmission. An adapter or model can still
 impose its own limits.
 
-Completed sessions without host tools can be cached by conversation, profile and
-launch configuration. Nexa keeps at most four idle sessions and retires them
-after five minutes even when no new message arrives.
-A warm turn sends only new input and changed context. Transcript edits, route
-changes, changed cwd, cancellation, process death and uncertain outcomes require
-a fresh session; effectful prompts are never retried automatically. Startup and
+Completed sessions without host tools can reuse their conversation when the
+profile, transcript and launch configuration still match. A warm turn sends
+only new input and changed context. For a tool-enabled turn, Nexa revokes the
+old bridge and asks adapters that advertise [session closure](https://agentclientprotocol.com/protocol/v1/session-setup)
+to close the session. After confirmation it can reuse the initialized process.
+Every such turn has a new session, a fresh bridge and a new check of the
+selected options. An unsupported or stalled close falls back to a fresh process.
+Nexa keeps at most four idle connections for up to five minutes. A change of
+account, workspace, tool permissions, model or privacy policy invalidates reuse.
+An installed executable has 25 seconds to acknowledge initialization. Package
+runners such as npx and uvx retain a ten-minute window for first installation.
+These handshake deadlines do not limit generation or tool execution.
+Interrupted actions are never replayed automatically. Startup and
 waiting stages project into a single compact composer status row. Live renderer
 reload reads the existing outbox without resending a prompt. Nexa injects text into an active
 turn when the adapter advertises `_session/steering`. Baseline ACP cancels the outstanding

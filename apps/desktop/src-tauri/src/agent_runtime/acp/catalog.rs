@@ -43,6 +43,10 @@ pub(super) struct Initialization {
     mcp_capabilities: Value,
     steering: bool,
     append_host_guidance: bool,
+    can_close: bool,
+    // Only a confirmed selection for this exact connection identity. The
+    // next session still has to confirm every value before inference.
+    confirmed_initial: Option<Vec<Value>>,
 }
 
 /// Only preferences already selected for this profile and turn. No screen,
@@ -92,6 +96,7 @@ pub(super) struct Session {
     pub images: bool,
     pub steering: bool,
     pub host_guidance_applied: bool,
+    restart: Option<Initialization>,
 }
 
 impl Session {
@@ -155,6 +160,7 @@ impl Session {
             cwd: String::new(),
             steering: false,
             host_guidance_applied: false,
+            restart: None,
             terminals: std::sync::Arc::new(super::terminals::Terminals::default()),
             models,
             config_options,
@@ -226,6 +232,11 @@ impl Session {
             session_options: initialized
                 .pointer("/agentCapabilities/sessionCapabilities/options")
                 .is_some_and(Value::is_object),
+            can_close: usage == ConfigurationUse::Inference
+                && initialized
+                    .pointer("/agentCapabilities/sessionCapabilities/close")
+                    .is_some_and(Value::is_object),
+            confirmed_initial: None,
             images,
             append_host_guidance: usage == ConfigurationUse::Inference
                 && initialized
@@ -272,6 +283,9 @@ impl Session {
             // and reports its own failure; no other method is tried here.
             Err(_) => return Ok(None),
         }
+        let mut initialized = initialized;
+        // Authentication may replace the account's available options.
+        initialized.confirmed_initial = None;
         Self::create(wire, cwd, servers, initialized, setup).await
     }
 
@@ -279,10 +293,12 @@ impl Session {
         wire: &mut Wire,
         cwd: &str,
         servers: &[nexa_core::mcp::McpServer],
-        initialized: Initialization,
+        mut initialized: Initialization,
         setup: Option<Setup<'_>>,
     ) -> Result<Option<Self>> {
-        let initial = if let Some(setup) = setup.filter(|setup| {
+        let initial = if let Some(values) = initialized.confirmed_initial.take() {
+            values
+        } else if let Some(setup) = setup.filter(|setup| {
             initialized.session_options
                 && (setup.model.is_some_and(|model| model != DEFAULT_MODEL)
                     || setup.effort.is_some()
@@ -329,7 +345,50 @@ impl Session {
                 return Err(error("The external agent did not confirm the initial configuration. Refresh the profile and review the selected model and options."));
             }
         }
+        if initialized.can_close {
+            // Only explicit agent authentication can run here. Do not retain
+            // terminal login commands, environment or method descriptions.
+            super::auth::retain_reconnect_ids(&mut initialized.auth_methods);
+            initialized.confirmed_initial = Some(initial);
+            session.restart = Some(initialized);
+        }
         Ok(Some(session))
+    }
+
+    /// Revoke the turn's bridge before calling this. The answer is already
+    /// durable. If the optional close handshake stalls, forfeit reuse and
+    /// tear down the process instead of keeping a hung peer in the pool.
+    pub(super) async fn retire(&mut self, wire: &mut Wire) -> bool {
+        if self.restart.is_none() || !wire.is_alive() {
+            return false;
+        }
+        let close = wire.request_response("session/close", json!({"sessionId":self.id}));
+        let Ok(Ok(response)) =
+            tokio::time::timeout(std::time::Duration::from_millis(250), close).await
+        else {
+            return false;
+        };
+        let closed = match response.get("error") {
+            Some(e) => e["code"] == -32002 && response.get("result").is_none(),
+            None => response["result"].is_object(),
+        };
+        if !closed || !wire.take_pending().is_ok_and(|pending| pending.is_empty()) {
+            return false;
+        }
+        self.models = Vec::new();
+        self.config_options = Vec::new();
+        self.commands = Vec::new();
+        self.terminals = Default::default();
+        true
+    }
+
+    /// A missed, failed, unrelated or late close response only forfeits the
+    /// optimization. Never promote an old session to a new capability grant.
+    pub(super) fn retired_transport(&mut self, wire: &mut Wire) -> Option<Initialization> {
+        if !wire.take_pending().ok()?.is_empty() {
+            return None;
+        }
+        self.restart.take()
     }
 
     pub(super) async fn select_model(&mut self, wire: &mut Wire, model: &str) -> Result<()> {
@@ -434,6 +493,9 @@ impl Session {
 
     fn replace_options(&mut self, value: &Value) -> Result<()> {
         let options = config::parse(value)?;
+        if options == self.config_options {
+            return Ok(());
+        }
         if let Some((id, current, models)) = config::models(&options) {
             self.models = model_catalog(models, Some(&current), true);
             self.model_option = Some(id);

@@ -75,6 +75,13 @@ async fn capture(mut pipe: impl AsyncRead + Unpin, output: Arc<Mutex<Output>>) {
 }
 
 impl Terminals {
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
     fn terminal_snapshot(terminal: &Terminal) -> Value {
         let output = terminal.output.lock().unwrap_or_else(|e| e.into_inner());
         let mut result =

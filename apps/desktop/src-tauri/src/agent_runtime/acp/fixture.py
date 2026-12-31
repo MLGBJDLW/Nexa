@@ -43,6 +43,8 @@ def update(value):
 pending = None
 prompt_count = 0
 authenticated = False
+last_token = None
+closed = True
 auth_methods = [
     {"id":"oauth","name":"Browser sign-in"},
     {"id":"terminal","name":"Terminal sign-in","type":"terminal","args":["--terminal-login"],"env":{"ACP_LOGIN":"1"}}
@@ -63,7 +65,8 @@ for line in sys.stdin:
     method = message.get("method")
     if (mode in ("record", "record_system") or mode.startswith("options_")) and method:
         with open(sys.argv[2], "a", encoding="utf-8") as log:
-            log.write(json.dumps(message, ensure_ascii=False) + "\n")
+            # Never log the bridge token or endpoint.
+            log.write(json.dumps({"method":method} if mode == "options_reuse" else message, ensure_ascii=False) + "\n")
     if method == "initialize":
         assert message["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"]
         native_services = message["params"]["clientCapabilities"]["terminal"]
@@ -76,6 +79,8 @@ for line in sys.stdin:
             capabilities["sessionCapabilities"] = {"systemPrompt": {}}
         if mode.startswith("options_"):
             capabilities["sessionCapabilities"] = {"options": {}}
+        if mode == "options_reuse":
+            capabilities["sessionCapabilities"]["close"] = {}
         reply(message, {"protocolVersion": 9 if mode == "bad_version" else 1, "agentCapabilities": capabilities, "authMethods": auth_methods, "_meta":{"steering":{"supported": mode in ("steer_live", "steer_race")}}})
     elif method == "session/options":
         assert mode.startswith("options_")
@@ -84,7 +89,19 @@ for line in sys.stdin:
             emit({"id":message["id"], "error":{"code":-32000,"message":"Authentication required"}})
         else:
             reply(message, {"configOptions":config})
+    elif method == "session/close":
+        assert mode == "options_reuse" and not closed and message["params"]["sessionId"] == session
+        closed = True
+        reply(message, {})
     elif method == "session/new":
+        if mode == "options_reuse":
+            assert closed
+            closed = False
+            session = os.urandom(8).hex()
+            server = next(s for s in message["params"]["mcpServers"] if s["name"] == "nexa-host")
+            bridge = {entry["name"]: entry["value"] for entry in server["env"]}
+            assert bridge["NEXA_MCP_BRIDGE_TOKEN"] != last_token
+            last_token = bridge["NEXA_MCP_BRIDGE_TOKEN"]
         if mode.startswith("options_"):
             if mode == "options_probe":
                 emit({"id":message["id"], "error":{"code":-32000,"message":"Authentication required"}})
@@ -212,7 +229,7 @@ for line in sys.stdin:
                 update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"corrected answer"}})
                 reply(pending, {"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":3,"totalTokens":5}})
             continue
-        if mode == "host_question":
+        if mode in ("host_question", "options_reuse"):
             from urllib.error import HTTPError
             from urllib.request import Request, urlopen
             def call(call_id, name, arguments):
@@ -223,6 +240,16 @@ for line in sys.stdin:
                         return json.load(response)
                 except HTTPError:
                     return None
+            if mode == "options_reuse":
+                assert not closed and message["params"]["sessionId"] == session
+                result = call(1, "read_test_nonce", {})["result"]
+                assert not result["isError"]
+                # The host appends a tool-budget notice after the nonce.
+                # The simulated model returns only the requested first line.
+                nonce = result["content"][0]["text"].splitlines()[0]
+                update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":nonce}})
+                reply(message, {"stopReason":"end_turn"})
+                continue
             call(1, "request_user_input", {"questions": [{"id": "scope", "header": "Scope", "question": "Which scope?", "type": "single_choice", "options": [{"label": "App", "description": "Only this app"}, {"label": "Repo", "description": "Entire repository"}]}]})
             # A peer that treats every MCP error as repairable must not execute a
             # second effect or finish the turn while the host question is pending.
