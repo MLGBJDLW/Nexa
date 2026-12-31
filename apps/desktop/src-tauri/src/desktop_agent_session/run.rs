@@ -49,6 +49,11 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
         let conversation = conversation_id.clone();
         let turn = turn_id.clone();
         let cancel = cancel_token.clone();
+        // Never publish a running row unless the same channel can also
+        // deliver its terminal state during a burst of tool events.
+        let terminal_slots = std::sync::Mutex::new(
+            HashMap::<String, mpsc::OwnedPermit<AgentEvent>>::new(),
+        );
         group.with_progress(move |progress| {
             use nexa_core::mixture_of_agents::MoaProgress;
             let (code, content, review) = match progress {
@@ -144,11 +149,25 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
                 }
             };
             if let Some(events) = events.upgrade() {
-                if let Err(error) = events.try_send(AgentEvent::AdvisorReview {
+                let event = AgentEvent::AdvisorReview {
                     code: code.into(),
                     content,
                     review: review.clone(),
-                }) {
+                };
+                let mut slots = terminal_slots.lock().unwrap_or_else(|e| e.into_inner());
+                if code == "moa_review_finished" {
+                    if let Some(permit) = slots.remove(&review.review_id) {
+                        permit.send(event);
+                        return;
+                    }
+                } else if !slots.contains_key(&review.review_id) {
+                    let Ok(permit) = events.clone().try_reserve_owned() else {
+                        return;
+                    };
+                    slots.insert(review.review_id.clone(), permit);
+                }
+                drop(slots);
+                if let Err(error) = events.try_send(event) {
                     warn!("Could not publish advisor progress: {error}");
                 }
             }

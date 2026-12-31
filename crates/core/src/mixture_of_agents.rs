@@ -1039,12 +1039,14 @@ impl MoaReviewGroup {
                     // Once useful advice is available, accept near-ready
                     // siblings without holding the actor for a stalled model.
                     if let Some(until) = deadline {
-                        let grace = if self.preset.id == MoaPresetId::FastReview
-                            || self.preset.failure_policy == MoaFailurePolicy::ContinueWithAvailable
-                        {
-                            2
-                        } else {
-                            8
+                        // A fast API answer often arrives before a signed-in
+                        // advisor has even completed session negotiation.
+                        // Surface it now, and give deeper reviews time to
+                        // contribute within the existing shared deadline.
+                        let grace = match self.preset.id {
+                            MoaPresetId::FastReview => 2,
+                            MoaPresetId::DeepResearch => 12,
+                            _ => 8,
                         };
                         deadline = Some(until.min(
                             tokio::time::Instant::now() + std::time::Duration::from_secs(grace),
@@ -2153,7 +2155,12 @@ mod tests {
                 moa.complete(&request()).await.unwrap().content,
                 "aggregator"
             );
-            assert_eq!(start.elapsed(), std::time::Duration::from_secs(8));
+            let expected = if id == MoaPresetId::DeepResearch {
+                12
+            } else {
+                8
+            };
+            assert_eq!(start.elapsed(), std::time::Duration::from_secs(expected));
             assert_eq!(active.load(Ordering::SeqCst), 0);
             assert_eq!(moa.usage_snapshot().await.advisor_failures, 1);
         }
