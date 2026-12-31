@@ -1172,12 +1172,14 @@ def _exact_operation_parts(
             *(str(target["part"]) for target in targets.values()),
         }
     if artifact_format == "xlsx" and operation == "rename_sheet":
+        scripts = skills_root / "xlsx-workbook-design" / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from xlsx_structured_editor import _sheet_reference_updates  # type: ignore
+
         old = str(payload.get("sheet", ""))
+        new = str(payload.get("newName", ""))
         exact = {"xl/workbook.xml"}
-        formula_tags = {
-            "f", "formula", "formula1", "formula2",
-            "calculatedColumnFormula", "totalsRowFormula",
-        }
         with zipfile.ZipFile(path) as archive:
             for name in archive.namelist():
                 if (
@@ -1187,11 +1189,7 @@ def _exact_operation_parts(
                 ):
                     continue
                 root = ET.fromstring(archive.read(name))
-                if any(
-                    re.search(rf"(?i)(?:'{re.escape(old)}'|{re.escape(old)})!", formula.text or "")
-                    for formula in root.iter()
-                    if formula.tag.rsplit("}", 1)[-1] in formula_tags
-                ):
+                if next(_sheet_reference_updates(root, old, new), None) is not None:
                     exact.add(name)
         return exact
     if artifact_format == "docx" and operation in {
@@ -1484,14 +1482,10 @@ def _verify_exact_semantic_scope(
                 scripts = Path(__file__).resolve().parents[2] / "xlsx-workbook-design" / "scripts"
                 if str(scripts) not in sys.path:
                     sys.path.insert(0, str(scripts))
-                from xlsx_structured_editor import _replace_sheet_reference  # type: ignore
+                from xlsx_structured_editor import _replace_sheet_reference, _sheet_reference_updates  # type: ignore
 
                 old = str(payload.get("sheet", ""))
                 new = str(payload.get("newName", ""))
-                formula_tags = {
-                    "f", "formula", "formula1", "formula2",
-                    "calculatedColumnFormula", "totalsRowFormula",
-                }
                 for name, data in before.items():
                     expected_root = ET.fromstring(data)
                     if name == "xl/workbook.xml":
@@ -1505,9 +1499,8 @@ def _verify_exact_semantic_scope(
                             elif local == "definedName" and element.text:
                                 element.text = _replace_sheet_reference(element.text, old, new)
                     else:
-                        for element in expected_root.iter():
-                            if element.tag.rsplit("}", 1)[-1] in formula_tags and element.text:
-                                element.text = _replace_sheet_reference(element.text, old, new)
+                        for element, updated in _sheet_reference_updates(expected_root, old, new):
+                            element.text = updated
                     if _canonical_xml(expected_root) != _canonical_xml(ET.fromstring(after[name])):
                         raise RuntimeError(
                             f"strict XLSX rename changed semantics beyond sheet references in {name}"

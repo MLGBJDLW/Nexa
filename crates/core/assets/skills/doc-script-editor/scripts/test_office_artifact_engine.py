@@ -1293,6 +1293,10 @@ class OfficeArtifactEngineTests(unittest.TestCase):
         sheet.append(["Revenue", 100])
         sheet.append(["Cost", 40])
         workbook.create_sheet("Inputs")["A1"] = "=Summary!B2"
+        # A separate part references only the first endpoint of a 3-D
+        # range. Its eligibility cannot depend on a second 2-D reference.
+        workbook.create_sheet("Totals")["A1"] = "=SUM(Summary:Inputs!B2)"
+        workbook.create_sheet("Notes")["A1"] = '=IF(1,"Summary!A1","")'
         workbook.save(source)
         workbook.close()
         outcome = self.engine.execute({
@@ -1314,6 +1318,8 @@ class OfficeArtifactEngineTests(unittest.TestCase):
         self.assertTrue(outcome["preservationEvidence"]["verified"])
         workbook = openpyxl.load_workbook(Path(outcome["candidatePath"]), data_only=False)
         self.assertEqual("=Data!B2", workbook["Inputs"]["A1"].value)
+        self.assertEqual("=SUM('Data:Inputs'!B2)", workbook["Totals"]["A1"].value)
+        self.assertEqual('=IF(1,"Summary!A1","")', workbook["Notes"]["A1"].value)
         self.assertIn("DataTable", workbook["Data"].tables)
         self.assertEqual("0.00", workbook["Data"]["B2"].number_format)
         workbook.close()

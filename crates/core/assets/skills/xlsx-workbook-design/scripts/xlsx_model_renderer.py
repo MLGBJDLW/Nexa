@@ -40,7 +40,7 @@ DEFAULT_FORMULA_FONT = "000000"
 DEFAULT_LINK_FONT = "008000"
 
 SHEET_REF_RE = re.compile(
-    r"(?P<sheet>'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_ .]*)!(?P<ref>\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)"
+    r"(?P<sheet>'(?:[^']|'')+'|[\w.]+(?::[\w.]+)?)!(?P<ref>\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)"
 )
 CELL_REF_RE = re.compile(r"(?<![A-Za-z0-9_])(\$?[A-Z]{1,3}\$?\d+)(?::(\$?[A-Z]{1,3}\$?\d+))?(?![A-Za-z0-9_])")
 STRUCTURED_REF_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\[")
@@ -648,8 +648,11 @@ def _formula_issues_for_cell(
         found_sheet_spans.append(match.span())
         sheet_name = _unquote_sheet_name(match.group("sheet"))
         ref = match.group("ref")
-        if sheet_name.casefold() not in normalized_sheet_names:
-            issues.append(f"missing sheet reference: {sheet_name}")
+        # A colon cannot be part of an Excel sheet name. A quoted 3-D
+        # qualifier quotes the entire span, including the separator.
+        for endpoint in sheet_name.split(":"):
+            if endpoint.casefold() not in normalized_sheet_names:
+                issues.append(f"missing sheet reference: {endpoint}")
         if not _validate_cell_bounds(ref, libs):
             issues.append(f"cell reference out of Excel bounds: {ref}")
 
@@ -685,23 +688,28 @@ def audit_workbook_formulas(wb: Any, spec: dict[str, Any] | None = None) -> dict
     formula_count = 0
     formula_cells: list[str] = []
     for ws in wb.worksheets:
-        for row in ws.iter_rows():
-            for cell in row:
-                if not (isinstance(cell.value, str) and cell.value.startswith("=")):
-                    continue
-                formula_count += 1
-                location = f"{ws.title}!{cell.coordinate}"
-                formula_cells.append(location)
-                cell_issues, cell_warnings = _formula_issues_for_cell(
-                    formula=cell.value,
-                    current_sheet=ws.title,
-                    table_names=table_names,
-                    defined_names=defined_names,
-                    sheet_names=sheet_names,
-                    libs=libs,
-                )
-                issues.extend({"cell": location, "message": message} for message in cell_issues)
-                warnings.extend({"cell": location, "message": message} for message in cell_warnings)
+        # iter_rows on an editable worksheet creates every empty cell in
+        # its bounding rectangle. A single distant cell must stay sparse.
+        materialized = getattr(ws, "_cells", None)
+        cells = (materialized[key] for key in sorted(materialized)) if isinstance(
+            materialized, dict
+        ) else (cell for row in ws.iter_rows() for cell in row)
+        for cell in cells:
+            if not (isinstance(cell.value, str) and cell.value.startswith("=")):
+                continue
+            formula_count += 1
+            location = f"{ws.title}!{cell.coordinate}"
+            formula_cells.append(location)
+            cell_issues, cell_warnings = _formula_issues_for_cell(
+                formula=cell.value,
+                current_sheet=ws.title,
+                table_names=table_names,
+                defined_names=defined_names,
+                sheet_names=sheet_names,
+                libs=libs,
+            )
+            issues.extend({"cell": location, "message": message} for message in cell_issues)
+            warnings.extend({"cell": location, "message": message} for message in cell_warnings)
 
     min_formulas = int(_as_dict(spec.get("qa")).get("min_formulas") or spec.get("min_formulas") or 0)
     if min_formulas and formula_count < min_formulas:
@@ -836,6 +844,11 @@ def inspect_formula_inventory(path: str | Path) -> dict[str, Any]:
     with zipfile.ZipFile(Path(path).expanduser().resolve()) as archive:
         formula_items = inventory_xlsx_formulas(archive)
         workbook_root = ET.fromstring(archive.read("xl/workbook.xml"))
+        sheet_order = [
+            sheet.attrib["name"] for sheet in workbook_root.iter()
+            if sheet.tag.rsplit("}", 1)[-1] == "sheet" and "name" in sheet.attrib
+        ]
+        sheet_index = {name.casefold(): index for index, name in enumerate(sheet_order)}
         calc_pr = next(
             (item for item in workbook_root.iter() if item.tag.rsplit("}", 1)[-1] == "calcPr"),
             None,
@@ -886,7 +899,7 @@ def inspect_formula_inventory(path: str | Path) -> dict[str, Any]:
                 continue
             if "!" in raw_reference:
                 raw_sheet, raw_range = raw_reference.rsplit("!", 1)
-                target_sheet = raw_sheet.strip("'").replace("''", "'")
+                target_sheet = _unquote_sheet_name(raw_sheet)
             else:
                 target_sheet = source_sheet
                 raw_range = raw_reference
@@ -908,7 +921,21 @@ def inspect_formula_inventory(path: str | Path) -> dict[str, Any]:
                 })
                 continue
             cells = (max_col - min_col + 1) * (max_row - min_row + 1)
-            if cells > edge_budget - len(dependency_edges):
+            targets = [target_sheet]
+            if ":" in target_sheet:
+                first, last = target_sheet.split(":", 1)
+                a, b = sheet_index.get(first.casefold()), sheet_index.get(last.casefold())
+                if a is None or b is None:
+                    unresolved_references.append({
+                        "from": source, "reference": raw_reference, "reason": "unknown-sheet-span",
+                    })
+                    continue
+                # Check the expanded size before constructing the range.
+                if (abs(b - a) + 1) * cells <= edge_budget - len(dependency_edges):
+                    targets = sheet_order[min(a, b):max(a, b) + 1]
+                else:
+                    targets = []
+            if not targets or cells > edge_budget - len(dependency_edges):
                 unresolved_references.append({
                     "from": source,
                     "reference": raw_reference,
@@ -917,12 +944,13 @@ def inspect_formula_inventory(path: str | Path) -> dict[str, Any]:
                 continue
             from openpyxl.utils.cell import get_column_letter  # type: ignore
 
-            for row in range(min_row, max_row + 1):
-                for column in range(min_col, max_col + 1):
-                    dependency_edges.append({
-                        "from": source,
-                        "to": f"{target_sheet}!{get_column_letter(column)}{row}",
-                    })
+            for target in targets:
+                for row in range(min_row, max_row + 1):
+                    for column in range(min_col, max_col + 1):
+                        dependency_edges.append({
+                            "from": source,
+                            "to": f"{target}!{get_column_letter(column)}{row}",
+                        })
     fingerprint_payload = json.dumps(
         sorted(
             (_formula_identity(item) for item in formula_items),

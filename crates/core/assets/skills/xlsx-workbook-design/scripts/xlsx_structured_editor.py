@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
 from copy import copy, deepcopy
 from io import BytesIO
 import json
@@ -197,6 +198,18 @@ def _replace_sheet_reference(text: str, old: str, new: str) -> str:
         name = ":".join(new if item.casefold() == old.casefold() else item for item in names)
         return _formula_sheet_name(name) + "!"
     return _SHEET_TOKEN.sub(rewrite, text)
+
+
+def _sheet_reference_updates(
+    root: ET.Element, old: str, new: str,
+) -> Iterator[tuple[ET.Element, str]]:
+    """Share token and surface matching across inventory, editing and verification."""
+    tags = {"f", "formula", "formula1", "formula2", "calculatedColumnFormula", "totalsRowFormula"}
+    for formula in root.iter():
+        if _local(formula.tag) in tags and formula.text:
+            updated = _replace_sheet_reference(formula.text, old, new)
+            if updated != formula.text:
+                yield formula, updated
 
 
 def _sheet_relationships_name(sheet_part: str) -> str:
@@ -422,7 +435,6 @@ def _rename_sheet(
             element.text = _replace_sheet_reference(element.text, old, new)
     replacements["xl/workbook.xml"] = ET.tostring(workbook, encoding="utf-8", xml_declaration=True)
     changed = ["xl/workbook.xml"]
-    formula_tags = {"f", "formula", "formula1", "formula2", "calculatedColumnFormula", "totalsRowFormula"}
     for part in archive.namelist():
         if (
             not part.startswith("xl/")
@@ -430,15 +442,11 @@ def _rename_sheet(
             or part == "xl/workbook.xml"
         ):
             continue
-        root = ET.fromstring(replacements.get(part, archive.read(part)))
+        root = ET.fromstring(replacements[part] if part in replacements else archive.read(part))
         touched = False
-        for formula in root.iter():
-            if _local(formula.tag) not in formula_tags:
-                continue
-            updated = _replace_sheet_reference(formula.text or "", old, new)
-            if updated != (formula.text or ""):
-                formula.text = updated
-                touched = True
+        for formula, updated in _sheet_reference_updates(root, old, new):
+            formula.text = updated
+            touched = True
         if touched:
             replacements[part] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
             changed.append(part)
