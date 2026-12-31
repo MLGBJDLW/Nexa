@@ -1476,6 +1476,20 @@ impl AgentExecutor {
         } else {
             model_tool_registry.definitions()
         };
+        // On chat-only hosts the skill manager may be the only offered
+        // operation. With no matching skills, don't turn a simple follow-up
+        // into a paid catalog lookup. Explicit skill requests keep the tool.
+        if plain_chat
+            && skills.is_empty()
+            && !has_sources
+            && !expose_model_task_plan
+            && !user_query_text_for_tools
+                .to_ascii_lowercase()
+                .contains("skill")
+            && !user_query_text_for_tools.contains("技能")
+        {
+            tool_defs.retain(|tool| tool.name != "manage_skill");
+        }
         if desktop_intent == crate::nexa_mode::DesktopIntent::Guide {
             for tool in &mut tool_defs {
                 if tool.name == "computer_use" {

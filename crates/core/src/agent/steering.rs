@@ -302,6 +302,15 @@ impl AgentExecutor {
         steering_texts: &[String],
         has_sources: bool,
     ) {
+        if !tool_defs.iter().any(|tool| tool.name == "manage_skill")
+            && steering_texts
+                .iter()
+                .any(|text| text.contains("技能") || text.to_ascii_lowercase().contains("skill"))
+        {
+            if let Some(tool) = self.tools.definition("manage_skill") {
+                tool_defs.push(tool);
+            }
+        }
         let layout = prompt_layout::PromptLayout::for_cache_profile(
             self.config.provider_type,
             self.config.model.as_deref(),
