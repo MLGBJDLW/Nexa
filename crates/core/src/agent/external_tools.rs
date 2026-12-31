@@ -2953,6 +2953,7 @@ impl ExternalToolSession {
             config: &self.input.config,
             context_window_resolution: self.input.config.context_window_resolution,
             cancel_token: dispatch_cancel,
+            hook_cancel_token: &self.tool_cancellation,
             confirmation_callback: &None,
             approval_callback: &approval,
             tool_visual_interpreter: &self.input.visual_interpreter,

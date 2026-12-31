@@ -1056,6 +1056,9 @@ pub(super) struct ToolDispatchRuntime<'a> {
     pub(super) context_window_resolution:
         Option<crate::conversation::memory::ResolvedContextWindow>,
     pub(super) cancel_token: &'a CancellationToken,
+    /// An admitted project hook can mutate files. Only the owning turn or
+    /// session can cancel it, not a correction to the foreground tool batch.
+    pub(super) hook_cancel_token: &'a CancellationToken,
     pub(super) confirmation_callback: &'a Option<ConfirmationCallback>,
     pub(super) approval_callback: &'a Option<ApprovalCallback>,
     pub(super) tool_visual_interpreter: &'a Option<ToolVisualInterpreter>,
@@ -1086,6 +1089,7 @@ impl AgentExecutor {
             config: &self.config,
             context_window_resolution: self.context_window_resolution(),
             cancel_token: &batch_cancel,
+            hook_cancel_token: &self.cancel_token,
             confirmation_callback: &self.confirmation_callback,
             approval_callback: &self.approval_callback,
             tool_visual_interpreter: &self.tool_visual_interpreter,
@@ -3202,7 +3206,7 @@ impl ToolDispatchRuntime<'_> {
         if let Some(guard) = delegated_recovery {
             guard.check()?;
         }
-        let hook_runs = crate::project_hooks::run_event(
+        let hook_runs = crate::project_hooks::after_tool_dispatch(
             &crate::project_hooks::HookContext {
                 db,
                 tools: discovery_tools,
@@ -3210,12 +3214,12 @@ impl ToolDispatchRuntime<'_> {
                 source_scope,
                 conversation_id,
                 turn_id,
-                cancel: self.cancel_token,
+                cancel: self.hook_cancel_token,
                 plan_mode: self.config.execution_mode.is_plan(),
                 isolated: workspace_isolation,
                 approval_mode: self.config.tool_approval_mode,
             },
-            crate::project_hooks::HookEvent::AfterFileChange,
+            self.steering_pending,
         )
         .await?;
         if !hook_runs.is_empty() {
