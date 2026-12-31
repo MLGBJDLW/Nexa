@@ -1,3 +1,4 @@
+import { PageNavigation } from './PageNavigation';
 import { CollectPassage } from '../knowledge/CollectPassage';
 import { createNativeHtmlPreview } from '../../lib/nativeHtmlPreview';
 import { FieldWorkbook } from '../remote/FieldWorkbook';
@@ -57,9 +58,9 @@ import type { EvidenceRef } from '../../types/evidence';
 import { EvidenceReader } from './EvidenceReader';
 import { useAgentPreviewRequests, type AgentPreviewRequest } from './useAgentPreviewRequests';
 
-import { createPreviewLabels, TextPreview, MarkdownPreview, StructuredPreviewRenderer, type PreviewLabels } from './StructuredPreview';
+import { createPreviewLabels, DelimitedPreview, hasDelimitedTable, TextPreview, MarkdownPreview, StructuredPreviewRenderer, type PreviewLabels } from './StructuredPreview';
 
-type PreviewMode = 'preview' | 'text' | 'edit' | 'split';
+type PreviewMode = 'preview' | 'text' | 'edit' | 'split' | 'pages';
 
 const isMediaPreview = (preview: api.FilePreview) => ['image', 'audio', 'video'].includes(preview.kind);
 
@@ -97,6 +98,7 @@ type TextSelectionState = {
   start: number;
   end: number;
   origin: 'editor' | 'preview';
+  office?: { location: string; text: string };
 };
 
 type TextSelectionSummary = TextSelectionState & {
@@ -154,6 +156,11 @@ function getSelectionSummary(
   firstLine: number,
 ): TextSelectionSummary | null {
   if (!selection) return null;
+  if (selection.office) {
+    const { text } = selection.office;
+    const lineCount = text.split('\n').length;
+    return { ...selection, text, startLine: 1, endLine: lineCount, charCount: text.length, lineCount };
+  }
   const start = Math.max(0, Math.min(selection.start, content.length));
   const end = Math.max(0, Math.min(selection.end, content.length));
   if (end <= start) return null;
@@ -208,9 +215,28 @@ function hasStructuredPreview(preview: api.FilePreview | null): boolean {
 }
 
 function defaultModeForPreview(preview: api.FilePreview): PreviewMode {
-  if (preview.structuredPreview) return 'preview';
+  if (preview.structuredPreview || hasDelimitedTable(preview)) return 'preview';
+  if (preview.canRenderPdfPage) return 'pages';
   if (preview.editable) return 'edit';
   return 'preview';
+}
+
+// A structured preview is not a flat copy of the file. Bind repeated text
+// to the same source unit at both ends of the user's DOM selection.
+function officeSelectionUnit(element: Element | null, extension: string): string | undefined {
+  if (!element) return;
+  const data = (name: string) => element.closest('[data-' + name + ']')?.getAttribute('data-' + name);
+  if (extension === '.xlsx') {
+    const sheet = data('sheet-name'), cell = data('cell-address');
+    if (sheet && cell) return JSON.stringify({ sheet, cell });
+  } else if (extension === '.pptx') {
+    const slide = data('slide-number');
+    if (slide) return JSON.stringify({ slide: Number(slide), notes: data('slide-notes') != null, shape: data('slide-shape') || undefined });
+  } else if (extension === '.docx') {
+    const paragraph = data('docx-paragraph');
+    if (paragraph) return JSON.stringify({ part: data('word-part') || 'word/document.xml', paragraph: Number(paragraph),
+      table: data('docx-table') || undefined, row: data('docx-row') || undefined });
+  }
 }
 
 type TranslateFn = ReturnType<typeof useTranslation>['t'];
@@ -247,19 +273,50 @@ function buildAgentEditPrompt({
     lineRange,
     start: selection.start,
     end: selection.end,
-    hash: preview.hash,
+    hash: officeDocument
+      ? (preview.officeSourceSha256 ? 'SHA-256 ' + preview.officeSourceSha256 : 'BLAKE3 ' + preview.hash)
+      : preview.hash,
+    location: selection.office?.location || t('preview.lineRange') + ' ' + lineRange,
     instruction: finalInstruction,
     fence,
     text: selection.text,
   });
 }
 
-function OfficeRenderedPreview({
+function PdfPages({ source, labels, initialPage, conversationId, onResult }: {
+  source: api.FilePreview; labels: PreviewLabels; initialPage: number; conversationId?: string;
+  onResult: (path: string, error?: string) => void;
+}) {
+  const [page, setPage] = useState(initialPage);
+  const [result, setResult] = useState<api.RenderedPreview>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setError('');
+    void invoke<api.RenderedPreview>('preview_pdf_page_cmd', {
+      path: source.path, expectedHash: source.hash, conversationId, page,
+    }).then(value => { if (active) setResult(value); })
+      .catch(reason => { if (active) { setError(String(reason)); onResult(source.path, String(reason)); } });
+    return () => { active = false; };
+  }, [page, source.hash, source.path, conversationId, onResult]);
+  if (error) return <p role="alert" className="p-4 text-sm text-warning">{error}</p>;
+  return result?.pages[0]?.page === page
+    ? <RenderedPages source={source} rendered={result} labels={labels} go={setPage}
+      ready={() => onResult(source.path)} failed={() => { setError(labels.loadFailed); onResult(source.path, labels.loadFailed); }}/>
+    : <p role="status" className="p-4 text-sm">{labels.loading}</p>;
+}
+
+function RenderedPages({
   source,
   rendered,
   labels,
   locator,
+  go,
+  ready,
+  failed,
 }: {
+  go?: (page: number) => void;
+  ready?: () => void; failed?: () => void;
   source: api.FilePreview;
   rendered: api.RenderedPreview;
   labels: PreviewLabels;
@@ -294,8 +351,10 @@ function OfficeRenderedPreview({
         <div className="flex items-center gap-2">
           <div className="flex min-w-0 items-center gap-2 text-xs text-text-tertiary">
             <ImageIcon size={14} className="text-accent" />
-            <span className="whitespace-nowrap">{pageSummary}</span>
-            <span className="hidden whitespace-nowrap sm:inline">{rendered.dpi} DPI</span>
+            {go && rendered.truncated && <TriangleAlert size={14} className="text-warning" aria-label={labels.truncatedPreview}/>}
+            {go ? <PageNavigation page={rendered.pages[0].page} count={rendered.pageCount} go={go} label={labels.page}/>
+              : <span className="whitespace-nowrap">{pageSummary}</span>}
+            {!go && <span className="hidden whitespace-nowrap sm:inline">{rendered.dpi} DPI</span>}
           </div>
           <div className="flex-1" />
           <div className="flex items-center rounded-md border border-border bg-surface-2 p-0.5">
@@ -334,7 +393,7 @@ function OfficeRenderedPreview({
         <div className="mx-auto flex max-w-full flex-col items-center gap-5">
           {rendered.pages.map((page) => (
             <figure
-              key={`${page.page}-${page.path}`}
+              key={page.page}
               data-testid="file-preview-rendered-page"
               data-preview-page={page.page}
               className="m-0"
@@ -353,7 +412,8 @@ function OfficeRenderedPreview({
               </figcaption>
               <div className="overflow-hidden rounded-md border border-border/70 bg-white shadow-[0_18px_45px_rgba(0,0,0,0.28)]">
                 <img
-                  src={convertFileSrc(page.path)}
+                  src={page.path.startsWith("data:image/png;base64,") ? page.path : convertFileSrc(page.path)}
+                  onLoad={ready} onError={failed}
                   alt={`${labels.page} ${page.page}`}
                   draggable={false}
                   className="block w-full select-none"
@@ -439,6 +499,12 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
   const currentLocationKey = useRef(location.key);
   currentLocationKey.current = location.key;
   const mediaReady = useRef<{ path: string; resolve: () => void; reject: (error: Error) => void } | null>(null);
+  const settleMedia = useCallback((path: string, reason?: string) => {
+    const pending = mediaReady.current;
+    if (!pending || pending.path !== path) return;
+    mediaReady.current = null;
+    if (reason) pending.reject(new Error(reason)); else pending.resolve();
+  }, []);
 
   useEffect(() => {
     dirtyRef.current = dirty;
@@ -492,7 +558,9 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
         setTextSelection(null);
         setAgentInstruction('');
         setCopiedAgentRequest(false);
-        setMode(options.preferredMode ?? (!changed && options.locator?.kind === 'text' ? 'text' : defaultModeForPreview(next)));
+        const preferred = options.preferredMode === 'pages' && !next.canRenderPdfPage ? undefined : options.preferredMode;
+        setMode(next.canRenderPdfPage && !next.structuredPreview && !next.content
+          ? 'pages' : preferred ?? (!changed && options.locator?.kind === 'text' ? 'text' : defaultModeForPreview(next)));
         setActivePath(next.path);
         return next;
       } catch (err) {
@@ -528,8 +596,8 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
       conversationId: request.conversationId,
     });
     if (!next || agentPreviewRequest.current !== request.requestId) throw new Error('The preview failed or was replaced by another request.');
-    if (next.content == null && !isMediaPreview(next) && !next.structuredPreview && !next.renderedPreview?.pages.length) throw new Error('Nexa cannot preview this file. No external application was opened.');
-    if (isMediaPreview(next)) await new Promise<void>((resolve, reject) => { mediaReady.current = { path: next.path, resolve, reject }; });
+    if (!next.canRenderPdfPage && next.content == null && !isMediaPreview(next) && !next.structuredPreview && !next.renderedPreview?.pages.length) throw new Error('Nexa cannot preview this file. No external application was opened.');
+    if (isMediaPreview(next) || (next.canRenderPdfPage && !next.structuredPreview && !next.content)) await new Promise<void>((resolve, reject) => { mediaReady.current = { path: next.path, resolve, reject }; });
     await new Promise<void>(resolve => {
       let frame = 0;
       const finish = () => { cancelAnimationFrame(frame); clearTimeout(timer); resolve(); };
@@ -733,11 +801,22 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
   }, [draft, preview?.content]);
 
   const captureRenderedSelection = useCallback(() => {
-    if (!preview || !draft) return;
-    const raw = window.getSelection()?.toString() ?? '';
-    const selected = normalizeRenderedSelection(raw);
+    if (!preview) return;
+    const selection = window.getSelection();
+    const selected = normalizeRenderedSelection(selection?.toString() ?? '');
     if (!selected.trim()) return;
 
+    if (selection?.rangeCount === 1 && isOfficeDocumentPreview(preview)) {
+      const range = selection.getRangeAt(0);
+      const unit = (node: Node) => officeSelectionUnit(node instanceof Element ? node : node.parentElement, preview.extension.toLowerCase());
+      const location = unit(range.startContainer);
+      if (location && location === unit(range.endContainer)) {
+        setTextSelection({ origin: 'preview', start: 0, end: selected.length, office: { location, text: selected } });
+        setCopiedAgentRequest(false);
+        return;
+      }
+    }
+    if (!draft) return;
     const normalized = normalizeRenderedSelection(draft);
     const start = normalized.indexOf(selected);
     if (start < 0 || normalized.lastIndexOf(selected) !== start) {
@@ -859,7 +938,7 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
   const content = preview?.content ?? '';
   const hasStructured = hasStructuredPreview(preview);
   const hasRenderedPreview = Boolean(preview?.renderedPreview?.pages?.length);
-  const canShowPreview = Boolean(hasStructured || hasRenderedPreview || preview?.content != null || (preview && isMediaPreview(preview)));
+  const canShowPreview = Boolean(hasStructured || hasRenderedPreview || preview?.canRenderPdfPage || preview?.content != null || (preview && isMediaPreview(preview)));
   const supportsSplitPreview = Boolean(
     preview?.editable && preview.kind === 'markdown',
   );
@@ -981,10 +1060,12 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
 
               {preview && <div className="mt-3 flex flex-wrap items-center gap-2">
                 <div className="flex max-w-full flex-wrap rounded-md border border-border bg-surface-2 p-0.5">
-                  <ModeButton
+                  {preview?.canRenderPdfPage && <ModeButton active={mode === 'pages'} icon={<ImageIcon size={14}/>}
+                    label={labels.pages} onClick={() => { setTextSelection(null); setMode('pages'); }} />}
+                  {(!preview?.canRenderPdfPage || hasStructured || preview.content) && <ModeButton
                     active={mode === 'preview'}
                     icon={
-                      preview?.structuredPreview?.type === 'workbook'
+                      preview?.structuredPreview?.type === 'workbook' || (preview && hasDelimitedTable(preview))
                         ? <FileSpreadsheet size={14} />
                         : hasStructured
                           ? <ListTree size={14} />
@@ -1000,7 +1081,7 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                     onClick={() => {
                       setMode('preview');
                     }}
-                  />
+                  />}
                   {(hasStructured || hasRenderedPreview) && preview?.content && (
                     <ModeButton
                       active={mode === 'text'}
@@ -1150,12 +1231,16 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                     {t('preview.openFile')}
                   </button>
                 </div>
+              ) : mode === 'pages' && preview.canRenderPdfPage ? (
+                <PdfPages key={preview.hash + ':' + (previewLocation?.locator?.kind === 'pdf' ? previewLocation.locator.page : 1)}
+                  source={preview} labels={labels} conversationId={previewConversationId.current ?? undefined} onResult={settleMedia}
+                  initialPage={previewLocation?.locator?.kind === 'pdf' ? previewLocation.locator.page : 1}/>
               ) : mode === 'text' && preview.content != null ? (
                 <textarea ref={textPreview} data-testid="file-preview-text-view" aria-label={`${labels.extracted}: ${preview.displayName}`} readOnly value={content} onSelect={event => updateSelectionFromEditor(event.currentTarget)} className="h-full w-full resize-none border-0 bg-surface-0 px-4 py-3 font-mono text-xs leading-5 text-text-primary outline-none" />
               ) : isMediaPreview(preview) && error ? (
                 <div role="alert" className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">{error}</div>
               ) : isMediaPreview(preview) ? (
-                <MediaPreview key={`${preview.path}:${loadGeneration.current}`} preview={preview} startMs={previewLocation?.locator?.kind === 'media' ? previewLocation.locator.startMs : undefined} ready={() => { if (mediaReady.current?.path === preview.path) { mediaReady.current.resolve(); mediaReady.current = null; } }} failed={() => { setError(labels.unsupported); mediaReady.current?.reject(new Error(labels.unsupported)); mediaReady.current = null; toast.error(labels.unsupported); }} />
+                <MediaPreview key={`${preview.path}:${loadGeneration.current}`} preview={preview} startMs={previewLocation?.locator?.kind === 'media' ? previewLocation.locator.startMs : undefined} ready={() => settleMedia(preview.path)} failed={() => { setError(labels.unsupported); settleMedia(preview.path, labels.unsupported); toast.error(labels.unsupported); }} />
               ) : mode === 'edit' && preview.editable ? (
                 <textarea
                   data-testid="file-preview-editor"
@@ -1184,9 +1269,15 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                   </div>
                 </div>
               ) : canShowPreview ? (
-                mode === 'preview' && preview.structuredPreview ? (
+                mode === 'preview' && hasDelimitedTable(preview) ? (
+                  <DelimitedPreview key={preview.path} source={preview} text={preview.editable ? draft : content}
+                    labels={labels} onMouseUp={captureRenderedSelection}/>
+                ) : mode === 'preview' && preview.structuredPreview ? (
                   <StructuredPreviewRenderer
                     preview={preview.structuredPreview}
+                    source={preview}
+                    loadSlide={page => api.previewFile(preview.path, previewConversationId.current ?? undefined, true, undefined, page)}
+                    loadSheetWindow={window => api.previewFile(preview.path, previewConversationId.current ?? undefined, true, undefined, undefined, window)}
                     locator={previewLocation?.locator}
                     focusText={previewLocation?.focusText}
                     labels={labels}
@@ -1194,7 +1285,7 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                     onOpenWebLink={openWebLink}
                   />
                 ) : hasRenderedPreview && mode === 'preview' && preview.renderedPreview ? (
-                  <OfficeRenderedPreview source={preview} rendered={preview.renderedPreview} labels={labels} locator={previewLocation?.locator} />
+                  <RenderedPages source={preview} rendered={preview.renderedPreview} labels={labels} locator={previewLocation?.locator} />
                 ) : preview.content ? (
                 <div
                   data-testid="file-preview-readable-content"
@@ -1240,10 +1331,10 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-semibold text-text-primary">{labels.agentEdit}</span>
                         <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-text-tertiary">
-                          {labels.selected} {selectedText.charCount} {labels.chars} · {labels.lineRange}{' '}
-                          {selectedText.startLine === selectedText.endLine
-                            ? selectedText.startLine
-                            : `${selectedText.startLine}-${selectedText.endLine}`}
+                          {labels.selected} {selectedText.charCount} {labels.chars} · {selectedText.office?.location ??
+                            (labels.lineRange + ' ' + (selectedText.startLine === selectedText.endLine
+                              ? String(selectedText.startLine)
+                              : selectedText.startLine + '-' + selectedText.endLine))}
                         </span>
                       </div>
 

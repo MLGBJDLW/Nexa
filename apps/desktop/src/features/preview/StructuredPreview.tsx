@@ -1,8 +1,10 @@
-import { lazy, Suspense, useState, useMemo, useEffect, useRef, type CSSProperties } from 'react';
-import { FileSpreadsheet } from 'lucide-react';
+import { lazy, Suspense, useContext, useState, useMemo, useEffect, useRef, type CSSProperties } from 'react';
 import { useTranslation } from '../../i18n';
 import type * as api from '../../lib/api';
+import { delimitedTable } from './delimited';
 import { PreviewImage } from './PreviewImage';
+import { isInlineFileReference, localFileReference } from './localFileReference';
+import { WordPages, WordPageContext, paragraphStyle } from './WordPages';
 import type { PreviewLocation } from './filePreviewContext';
 type TranslateFn = ReturnType<typeof useTranslation>['t'];
 export function createPreviewLabels(t: TranslateFn) {
@@ -130,6 +132,7 @@ function textAlignClass(alignment: string | null | undefined): string {
     case 'center':
       return 'text-center';
     case 'right':
+    case 'end':
       return 'text-right';
     case 'both':
       return 'text-justify';
@@ -151,39 +154,65 @@ function runSizeClass(value: string | null | undefined): string {
   }
 }
 
+function DocumentImage({ image, assets }: {
+  image: Pick<api.DocumentImageBlock, 'assetId' | 'alt' | 'width'>;
+  assets: Map<string, api.PreviewAsset>;
+}) {
+  const { t } = useTranslation();
+  const asset = assets.get(image.assetId);
+  // Only render host-extracted files or inline raster data. Office links
+  // must never cause an automatic request to an external site or device.
+  if (!asset || !(/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(asset.path)
+    || isInlineFileReference(localFileReference(asset.path)))) {
+    return <span className="text-xs opacity-70">{image.alt ?? t('preview.unsupported')}</span>;
+  }
+  return <PreviewImage src={asset.path} alt={image.alt ?? t('preview.preview')}
+    width={image.width} className="h-auto max-w-full object-contain" />;
+}
+
 function DocumentRuns({
   runs,
+  assetMap,
   onOpenWebLink,
 }: {
   runs: api.DocumentPreviewRun[];
+  assetMap: Map<string, api.PreviewAsset>;
   onOpenWebLink: (url: string, title?: string) => void;
 }) {
+  const page = useContext(WordPageContext);
   return (
     <>
       {runs.map((run, index) => {
+        if (run.inlineImage) return <DocumentImage key={index} assets={assetMap} image={run.inlineImage}/>;
+        const href = run.hyperlink && /^https?:\/\//i.test(run.hyperlink) ? run.hyperlink : undefined;
+        const vertical = run.verticalAlign === 'superscript' ? 'super' : run.verticalAlign === 'subscript' ? 'sub' : undefined;
         const style: CSSProperties = {
           color: isSafeCssColor(run.color),
           backgroundColor: highlightColor(run.backgroundColor),
+          fontFamily: run.fontFamily && /^[\p{L}\p{N} ._-]{1,128}$/u.test(run.fontFamily) ? `"${run.fontFamily}"` : undefined,
+          fontSize: run.fontPoints ? `${Math.min(run.fontPoints, 160) * (vertical ? 0.75 : 1)}pt` : undefined,
+          verticalAlign: vertical,
+          textDecorationLine: run.strike ? (run.underline || href ? 'underline line-through' : 'line-through') : undefined,
         };
         const className = [
           run.bold ? 'font-semibold' : '',
           run.italic ? 'italic' : '',
-          run.underline || run.hyperlink ? 'underline underline-offset-2' : '',
-          run.hyperlink ? 'text-accent' : '',
+          run.underline || href ? 'underline underline-offset-2' : '',
+          href ? 'text-accent' : '',
           runSizeClass(run.fontSize),
         ]
           .filter(Boolean)
           .join(' ');
-        const text = run.text || ' ';
+        const text = run.pageField === 'PAGE' ? page.number : run.pageField === 'NUMPAGES' ? page.count : run.text || ' ';
 
-        if (run.hyperlink) {
+        if (href) {
           return (
             <a
               key={`${index}-${run.text}`}
-              href={run.hyperlink}
+              href={href}
               onClick={(event) => {
                 event.preventDefault();
-                onOpenWebLink(run.hyperlink!, run.text || undefined);
+                onOpenWebLink(href, run.text || undefined);
               }}
               className={className}
               style={style}
@@ -267,8 +296,8 @@ function DocumentBlockView({
             ? 'mt-6 text-xl font-semibold leading-tight'
             : 'mt-5 text-base font-semibold leading-snug';
       return (
-        <Tag data-docx-paragraph={block.sourceParagraph} className={`${headingClass} first:mt-0 ${textAlignClass(block.alignment)}`}>
-          <DocumentRuns runs={block.runs} onOpenWebLink={onOpenWebLink} />
+        <Tag data-docx-paragraph={block.sourceParagraph} style={paragraphStyle(block.format)} className={`${headingClass} first:mt-0 whitespace-pre-wrap ${textAlignClass(block.alignment)}`}>
+          <DocumentRuns runs={block.runs} assetMap={assetMap} onOpenWebLink={onOpenWebLink} />
         </Tag>
       );
     }
@@ -283,8 +312,8 @@ function DocumentBlockView({
         </p>;
       }
       return (
-        <p data-docx-paragraph={block.sourceParagraph} className={`my-3 whitespace-pre-wrap text-sm leading-7 ${textAlignClass(block.alignment)}`}>
-          <DocumentRuns runs={block.runs} onOpenWebLink={onOpenWebLink} />
+        <p data-docx-paragraph={block.sourceParagraph} style={paragraphStyle(block.format)} className={`my-3 whitespace-pre-wrap text-sm leading-7 ${textAlignClass(block.alignment)}`}>
+          <DocumentRuns runs={block.runs} assetMap={assetMap} onOpenWebLink={onOpenWebLink} />
         </p>
       );
     case 'list': {
@@ -297,24 +326,35 @@ function DocumentBlockView({
           style={{ paddingLeft: `${1.5 + block.level * 1.25}rem` }}
         >
           {block.items.map((item, index) => (
-            <li key={index} data-docx-paragraph={item.sourceParagraph}>
-              <DocumentRuns runs={item.runs} onOpenWebLink={onOpenWebLink} />
+            <li key={index} data-docx-paragraph={item.sourceParagraph} style={paragraphStyle(item.format)} className="whitespace-pre-wrap">
+              <DocumentRuns runs={item.runs} assetMap={assetMap} onOpenWebLink={onOpenWebLink} />
             </li>
           ))}
         </ListTag>
       );
     }
-    case 'table':
+    case 'table': {
+      const total = block.columns?.reduce((sum, w) => sum + w, 0) ?? 0;
       return (
-        <div className="my-4 overflow-x-auto rounded-md border border-border">
-          <table data-docx-table={block.sourceTable} className="min-w-full border-collapse text-sm">
+        <div className="my-3 max-w-full overflow-x-auto">
+          <table data-docx-table={block.sourceTable} className="w-full border-collapse text-sm"
+            style={total ? { tableLayout: 'fixed', minWidth: Math.min((block.columns?.length ?? 0) * 78, 2400) } : undefined}>
+            {total > 0 && <colgroup>{block.columns?.map((width, i) =>
+              <col key={i} style={{ width: width ? `${100 * width / total}%` : undefined }}/> )}</colgroup>}
             <tbody>
               {block.rows.map((row, rowIndex) => (
                 <tr key={rowIndex} data-docx-row={row.sourceRow} className="border-b border-border last:border-b-0">
-                  {row.cells.map((cell, cellIndex) => (
-                    <td
+                  {row.cells.map((cell, cellIndex) => {
+                    const Cell = row.header ? 'th' : 'td';
+                    return <Cell
                       key={cellIndex}
-                      className="min-w-32 border-r border-border bg-surface-0 px-3 py-2 align-top last:border-r-0"
+                      scope={row.header ? (cell.colSpan && cell.colSpan > 1 ? 'colgroup' : 'col') : undefined}
+                      colSpan={cell.colSpan} rowSpan={cell.rowSpan}
+                      style={{
+                        backgroundColor: isSafeCssColor(cell.fill),
+                        verticalAlign: cell.verticalAlign === 'center' ? 'middle' : cell.verticalAlign === 'bottom' ? 'bottom' : 'top',
+                      }}
+                      className="border border-[#b7bec7] px-2 py-1 text-left [overflow-wrap:anywhere] [&>p:first-child]:mt-0 [&>p:last-child]:mb-0"
                     >
                       {cell.blocks.length > 0 ? (
                         cell.blocks.map((child, childIndex) => (
@@ -329,35 +369,19 @@ function DocumentBlockView({
                       ) : (
                         <span className="text-text-tertiary"> </span>
                       )}
-                    </td>
-                  ))}
+                    </Cell>;
+                  })}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       );
+    }
     case 'image': {
-      const asset = assetMap.get(block.assetId);
-      if (!asset) {
-        return (
-          <div className="my-4 rounded-md border border-border bg-surface-0 px-3 py-2 text-xs text-text-tertiary">
-            {block.alt ?? labels.unsupported}
-          </div>
-        );
-      }
       return (
-        <figure className="my-5">
-          <PreviewImage
-            src={asset.path}
-            alt={block.alt ?? asset.id}
-            className="max-h-[520px] max-w-full rounded-md border border-border bg-surface-0 object-contain"
-          />
-          {(block.alt || asset.mimeType) && (
-            <figcaption className="mt-1 text-[11px] text-text-tertiary">
-              {block.alt ?? asset.mimeType}
-            </figcaption>
-          )}
+        <figure data-docx-paragraph={block.sourceParagraph} className={`my-2 ${textAlignClass(block.alignment)}`}>
+          <DocumentImage image={block} assets={assetMap}/>
         </figure>
       );
     }
@@ -409,6 +433,7 @@ function StructuredDocumentPreview({ preview, labels, onMouseUp, onOpenWebLink, 
   const [anchorMissing, setAnchorMissing] = useState(false);
   const assetMap = useMemo(() => new Map(preview.assets.map((asset) => [asset.id, asset])), [preview.assets]);
   const pdfPassage = useMemo(() => locatePdfPassage(preview, locator), [preview, locator]);
+  const isWord = useMemo(() => preview.blocks.some(block => block.type === 'wordSection'), [preview.blocks]);
   const blockPages = useMemo(() => {
     let page = 1;
     return preview.blocks.map((block) => { if (block.type === 'slide') page = block.number; else if (block.type === 'pageBreak') page += 1; return page; });
@@ -425,230 +450,53 @@ function StructuredDocumentPreview({ preview, labels, onMouseUp, onOpenWebLink, 
         setAnchorMissing(!pdfPassage.complete);
         return markEvidenceLocations(lines.length ? lines : target ? [target] : [], []);
       }
-    } else if (locator.kind === 'document' && locator.part === 'word/document.xml') {
+    } else if (locator.kind === 'document' && (isWord || locator.part === 'word/document.xml')) {
+      const part = isWord ? `[data-word-part="${CSS.escape(locator.part)}"] ` : '';
       if (locator.table) {
-        const table = root.current.querySelector<HTMLElement>(`[data-docx-table="${locator.table}"]`);
+        const table = root.current.querySelector<HTMLElement>(`${part}[data-docx-table="${locator.table}"]`);
         target = locator.row ? table?.querySelector<HTMLElement>(`:scope > tbody > [data-docx-row="${locator.row}"]`) : table;
         if (locator.contextRow) context = table?.querySelector<HTMLElement>(`:scope > tbody > [data-docx-row="${locator.contextRow}"]`) ?? null;
       }
       else {
-        target = root.current.querySelector<HTMLElement>(`[data-docx-paragraph="${locator.paragraph}"]`);
+        target = root.current.querySelector<HTMLElement>(`${part}[data-docx-paragraph="${locator.paragraph}"]`);
       }
     }
     setAnchorMissing(!target || (locator.kind === 'document' && Boolean(locator.contextRow) && !context));
     if (!target) return;
     return markEvidenceLocations([target], context ? [context] : []);
-  }, [locator, preview, pdfPassage]);
+  }, [locator, preview, pdfPassage, isWord]);
   return (
     <div ref={root} data-testid="file-preview-structured-document" className="h-full overflow-auto bg-surface-0 px-4 py-5" onMouseUp={onMouseUp}>
       {anchorMissing && <p role="status" className="mb-3 text-xs text-warning">{t('citation.previewLocationMissing')}</p>}
+      {isWord ? <WordPages blocks={preview.blocks} pageLabel={labels.page}
+        render={(block, index) => <DocumentBlockView key={index} block={block} assetMap={assetMap}
+          labels={labels} onOpenWebLink={onOpenWebLink} />} /> :
       <article className="mx-auto min-h-full max-w-[900px] rounded-md border border-border/70 bg-surface-1 px-6 py-6 text-text-primary shadow-[0_18px_45px_rgba(0,0,0,0.18)] sm:px-8 sm:py-7">
         {preview.blocks.map((block, index) => <div key={index} data-preview-page={blockPages[index]}>
           <DocumentBlockView block={block} assetMap={assetMap} labels={labels} onOpenWebLink={onOpenWebLink} pdfLines={pdfPassage?.ranges.get(block)} />
         </div>)}
-      </article>
+      </article>}
     </div>
   );
 }
 
-function columnName(column: number): string {
-  let value = column + 1;
-  let label = '';
-  while (value > 0) {
-    value -= 1;
-    label = String.fromCharCode(65 + (value % 26)) + label;
-    value = Math.floor(value / 26);
-  }
-  return label;
+const SlideDeck = lazy(() => import('./SlideDeck'));
+const WorkbookPreview = lazy(() => import('./WorkbookPreview'));
+
+export function hasDelimitedTable(source: api.FilePreview) {
+  return !source.truncated && !!source.content && /\.(csv|tsv)$/i.test(source.displayName);
 }
 
-function WorkbookPreview({
-  preview,
-  labels,
-  onMouseUp,
-  locator,
-}: {
-  preview: api.WorkbookStructuredPreview;
-  labels: PreviewLabels;
-  onMouseUp: () => void;
-  locator?: PreviewLocation['locator'];
+export function DelimitedPreview({ source, text, labels, onMouseUp }: {
+  source: api.FilePreview; text: string; labels: PreviewLabels; onMouseUp: () => void;
 }) {
-  const { t } = useTranslation();
-  const root = useRef<HTMLDivElement>(null);
-  const [anchorMissing, setAnchorMissing] = useState(false);
-  const [selectedSheetIndex, setSelectedSheetIndex] = useState(0);
-
-  useEffect(() => {
-    const index = locator?.kind === 'sheet' ? preview.sheets.findIndex((sheet) => sheet.name === locator.sheet) : 0;
-    setSelectedSheetIndex(Math.max(0, index));
-  }, [preview, locator]);
-
-  const sheet = preview.sheets[Math.min(selectedSheetIndex, Math.max(preview.sheets.length - 1, 0))];
-  useEffect(() => {
-    if (locator?.kind !== 'sheet' || !root.current) { setAnchorMissing(false); return; }
-    if (sheet?.name !== locator.sheet) { setAnchorMissing(!preview.sheets.some((value) => value.name === locator.sheet)); return; }
-    const coordinate = (address: string) => {
-      const match = /^([A-Z]+)([1-9]\d*)$/.exec(address.replace(/\$/g, '').toUpperCase());
-      return match ? { column: [...match[1]].reduce((value, char) => value * 26 + char.charCodeAt(0) - 64, 0), row: Number(match[2]) } : null;
-    };
-    const cells = [...root.current.querySelectorAll<HTMLElement>('[data-cell-address]')];
-    const inRange = (range?: string) => {
-      if (!range) return [];
-      const [first, last = first] = range.split(':');
-      const start = coordinate(first), end = coordinate(last);
-      if (!start || !end) return [];
-      return cells.filter(element => {
-        const cell = coordinate(element.dataset.cellAddress ?? '');
-        return cell && cell.row >= start.row && cell.row <= end.row && cell.column >= start.column && cell.column <= end.column;
-      });
-    };
-    const targets = inRange(locator.range), context = inRange(locator.contextRange);
-    setAnchorMissing(!targets.length || Boolean(locator.contextRange && !context.length));
-    if (!targets.length) return;
-    return markEvidenceLocations(targets, context);
-  }, [locator, sheet, preview]);
-  const cellMap = useMemo(() => {
-    const map = new Map<string, api.WorkbookPreviewCell>();
-    for (const cell of sheet?.cells ?? []) {
-      map.set(`${cell.row}:${cell.column}`, cell);
-    }
-    return map;
-  }, [sheet]);
-  const mergeInfo = useMemo(() => {
-    const starts = new Map<string, { rowSpan: number; colSpan: number }>();
-    const covered = new Set<string>();
-    for (const range of sheet?.mergedRanges ?? []) {
-      const rowSpan = range.endRow - range.startRow + 1;
-      const colSpan = range.endColumn - range.startColumn + 1;
-      starts.set(`${range.startRow}:${range.startColumn}`, { rowSpan, colSpan });
-      for (let row = range.startRow; row <= range.endRow; row += 1) {
-        for (let col = range.startColumn; col <= range.endColumn; col += 1) {
-          if (row !== range.startRow || col !== range.startColumn) {
-            covered.add(`${row}:${col}`);
-          }
-        }
-      }
-    }
-    return { starts, covered };
-  }, [sheet]);
-
-  if (!sheet) {
-    return (
-      <div className="flex h-full items-center justify-center px-6 text-center text-sm text-text-tertiary">
-        {labels.empty}
-      </div>
-    );
-  }
-
-  const rowCount = Math.max(sheet.previewRowCount, 1);
-  const columnCount = Math.max(sheet.previewColumnCount, 1);
-  const columns = Array.from({ length: columnCount }, (_, index) => index);
-  const rows = Array.from({ length: rowCount }, (_, index) => index);
-  const gridStyle: CSSProperties = {
-    gridTemplateColumns: `3rem repeat(${columnCount}, minmax(7rem, 1fr))`,
-    gridTemplateRows: `2rem repeat(${rowCount}, minmax(2rem, auto))`,
-  };
-
-  return (
-    <div ref={root} data-testid="file-preview-workbook" className="flex h-full min-h-0 flex-col bg-surface-0">
-      {anchorMissing && <p role="status" className="p-2 text-xs text-warning">{t('citation.previewLocationMissing')}</p>}
-      <div className="shrink-0 border-b border-border bg-surface-1/95 px-4 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <FileSpreadsheet size={14} className="shrink-0 text-accent" />
-          <span className="shrink-0 text-xs font-medium text-text-primary">
-            {preview.sheets.length} {labels.sheets}
-          </span>
-          {preview.truncated && (
-            <span className="rounded-full border border-warning/25 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning">
-              {labels.truncatedPreview}
-            </span>
-          )}
-          <div className="min-w-0 flex-1 overflow-x-auto">
-            <div className="flex gap-1">
-              {preview.sheets.map((candidate, index) => (
-                <button
-                  key={`${candidate.index}-${candidate.name}`}
-                  type="button"
-                  onClick={() => setSelectedSheetIndex(index)}
-                  className={`h-7 shrink-0 rounded-md px-2.5 text-[11px] font-medium transition-colors ${
-                    index === selectedSheetIndex
-                      ? 'bg-accent text-white'
-                      : 'text-text-secondary hover:bg-surface-3 hover:text-text-primary'
-                  }`}
-                >
-                  {candidate.name}
-                </button>
-              ))}
-            </div>
-          </div>
-          <span className="hidden shrink-0 text-[11px] text-text-tertiary sm:inline">
-            {sheet.rowCount} {labels.rows} · {sheet.columnCount} {labels.columns}
-          </span>
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-auto p-4" onMouseUp={onMouseUp}>
-        <div className="grid min-w-max rounded-md border border-border bg-surface-1 text-xs" style={gridStyle}>
-          <div className="sticky left-0 top-0 z-30 border-b border-r border-border bg-surface-2" />
-          {columns.map((column) => (
-            <div
-              key={`col-${column}`}
-              className="sticky top-0 z-20 flex h-8 items-center justify-center border-b border-r border-border bg-surface-2 font-medium text-text-tertiary"
-              style={{ gridColumn: column + 2, gridRow: 1 }}
-            >
-              {columnName(column + (sheet.startColumn ?? 0))}
-            </div>
-          ))}
-          {rows.map((row) => (
-            <div
-              key={`row-${row}`}
-              className="sticky left-0 z-10 flex h-8 items-center justify-end border-b border-r border-border bg-surface-2 px-2 font-medium text-text-tertiary"
-              style={{ gridColumn: 1, gridRow: row + 2 }}
-            >
-              {row + 1 + (sheet.startRow ?? 0)}
-            </div>
-          ))}
-          {rows.flatMap((row) =>
-            columns.map((column) => {
-              if (mergeInfo.covered.has(`${row}:${column}`)) return null;
-              const cell = cellMap.get(`${row}:${column}`);
-              const merged = mergeInfo.starts.get(`${row}:${column}`);
-              const style: CSSProperties = {
-                gridColumn: `${column + 2} / span ${merged?.colSpan ?? 1}`,
-                gridRow: `${row + 2} / span ${merged?.rowSpan ?? 1}`,
-              };
-              return (
-                <div
-                  key={`${row}-${column}`}
-                  data-cell-address={`${columnName(column + (sheet.startColumn ?? 0))}${row + 1 + (sheet.startRow ?? 0)}`}
-                  className={`min-h-8 overflow-hidden border-b border-r border-border px-2 py-1.5 leading-5 ${
-                    cell?.formula ? 'bg-accent/5' : 'bg-surface-1'
-                  }`}
-                  style={style}
-                  title={cell?.formula ? `${labels.formula}: ${cell.formula}` : cell?.value}
-                >
-                  {cell ? (
-                    <div className="flex min-w-0 items-start gap-1.5">
-                      {cell.formula && (
-                        <span className="mt-0.5 shrink-0 rounded border border-accent/30 px-1 text-[9px] font-semibold uppercase text-accent">
-                          fx
-                        </span>
-                      )}
-                      <span className="min-w-0 whitespace-pre-wrap break-words text-text-primary">
-                        {cell.value}
-                      </span>
-                    </div>
-                  ) : (
-                    <span className="text-text-tertiary"> </span>
-                  )}
-                </div>
-              );
-            }),
-          )}
-        </div>
-      </div>
-    </div>
-  );
+  const windowAt = useMemo(() => delimitedTable(text, source.displayName), [text, source.displayName]);
+  const first = useMemo(() => windowAt?.(), [windowAt]);
+  if (!first || !windowAt) return <div className="h-full overflow-auto" onMouseUp={onMouseUp}><TextPreview content={text}/></div>;
+  return <Suspense fallback={<p role="status">{labels.loading}</p>}>
+    <WorkbookPreview preview={first} source={source} labels={labels} onMouseUp={onMouseUp}
+      loadSheetWindow={async ([, row, column]) => ({ ...source, structuredPreview: windowAt(row, column) })}/>
+  </Suspense>;
 }
 
 export function StructuredPreviewRenderer({
@@ -658,8 +506,14 @@ export function StructuredPreviewRenderer({
   onOpenWebLink,
   locator,
   focusText,
+  source,
+  loadSheetWindow,
+  loadSlide,
 }: {
   preview: api.StructuredPreview;
+  source?: Pick<api.FilePreview, 'path' | 'hash'>;
+  loadSheetWindow?: (window: api.WorkbookWindow) => Promise<api.FilePreview>;
+  loadSlide?: (page: number) => Promise<api.FilePreview>;
   labels: PreviewLabels;
   onMouseUp: () => void;
   onOpenWebLink: (url: string, title?: string) => void;
@@ -667,7 +521,17 @@ export function StructuredPreviewRenderer({
   focusText?: string;
 }) {
   if (preview.type === 'workbook') {
-    return <WorkbookPreview preview={preview} locator={locator} labels={labels} onMouseUp={onMouseUp} />;
+    return <Suspense fallback={<p role="status">{labels.loading}</p>}>
+      <WorkbookPreview key={source ? JSON.stringify([source.path, source.hash]) : undefined}
+        preview={preview} source={source} loadSheetWindow={loadSheetWindow}
+        locator={locator} labels={labels} onMouseUp={onMouseUp} />
+    </Suspense>;
+  }
+  if (preview.blocks[0]?.type === 'slide' && preview.blocks[0].slideCount) {
+    return <Suspense fallback={<p role="status" className="p-4">{labels.loading}</p>}>
+      <SlideDeck key={source ? JSON.stringify([source.path, source.hash, preview.blocks[0].number]) : undefined}
+        preview={preview} source={source} labels={labels} locator={locator} loadSlide={loadSlide} onMouseUp={onMouseUp} />
+    </Suspense>;
   }
   return (
     <StructuredDocumentPreview
