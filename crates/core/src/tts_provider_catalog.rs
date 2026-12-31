@@ -263,6 +263,11 @@ pub fn validate_tts_selection(
     let Some(selected_model) = preset.models.iter().find(|item| item.id == model.trim()) else {
         return Ok(());
     };
+    if selected_model.status.as_deref() == Some("removed") {
+        return Err(CoreError::InvalidInput(format!(
+            "Speech model '{model}' has been retired by this provider. Choose another model in Settings."
+        )));
+    }
     if selected_model.voice_removed(voice) {
         return Err(CoreError::InvalidInput(
             "This voice is no longer available for the selected speech model. Choose another voice in Settings.".into(),

@@ -132,7 +132,8 @@ test('explicit speech presets select documented usable models without claiming c
   const withdrawnTranscription = { provider: router.provider, apiStyle: router.apiStyle, model: 'microsoft/mai-transcribe-1.5' };
   for (const baseUrl of [router.baseUrl, 'https://OPENROUTER.AI:443/api/v1/audio/transcriptions/']) {
     assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl }), true);
-    assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl, model: 'fish-audio/transcribe-1' }), false);
+    assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl, model: 'fish-audio/transcribe-1' }), true);
+    assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl, model: 'fish-audio/transcribe-1-pro' }), false);
     assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl, provider: 'custom' }), false);
   }
   for (const baseUrl of ['https://openrouter.ai/private/v1', 'https://private.example/api/v1', router.baseUrl + '?']) {
@@ -190,6 +191,12 @@ test('TTS model changes replace incompatible system voices and preserve private 
   assert.equal(playback.speechPlaybackInputLimit({ ...fish, model: inworld }), 4_000);
   assert.equal(playback.speechPlaybackInputLimit({ ...fish, model: 'hexgrad/kokoro-82m' }), Infinity);
   assert.equal(isTextToSpeechConfigured(fish), true);
+  for (const baseUrl of [router.baseUrl, 'https://OPENROUTER.AI:443/api/v1/']) {
+    assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl, model: 'fish-audio/s1' }), false);
+    assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl, model: 'fish-audio/s1', voice: 'private-voice' }), false);
+    assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl, model: 'fish-audio/s2-pro', voice: 'private-voice' }), true);
+  }
+  assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://private.example/v1', model: 'fish-audio/s1', voice: 'private-voice' }), true);
   assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://OPENROUTER.AI:443/api/v1/' }), true);
   for (const baseUrl of ['https://user@openrouter.ai/api/v1', 'https://openrouter.ai/api/v1?', 'https://openrouter.ai/other']) {
     assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl }), false);

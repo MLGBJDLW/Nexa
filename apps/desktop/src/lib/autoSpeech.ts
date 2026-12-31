@@ -16,10 +16,12 @@ export function isTextToSpeechConfigured(config: TextToSpeechConfig | null | und
   if (!config.apiKey.trim() || !config.model.trim()) return false;
   if (config.apiStyle === 'dashscope_audio_generation') return Boolean(config.baseUrl?.trim());
   if (ttsModelSelectsVoice(config.apiStyle) && (config.voice.trim() || config.outputFormat !== 'mp3')) return false;
-  if (config.voice.trim()) return !removedTtsVoiceIds(config)?.includes(config.voice.trim());
   const preset = findTtsProviderPreset(config);
-  return Boolean(preset && ttsPresetEndpointMatches(preset, config.baseUrl)
-    && preset.models.find(model => model.id === config.model.trim())?.voiceOptional);
+  const model = preset && ttsPresetEndpointMatches(preset, config.baseUrl)
+    ? preset.models.find(item => item.id === config.model.trim()) : undefined;
+  if (model?.descriptor?.lifecycle === 'removed') return false;
+  if (config.voice.trim()) return !removedTtsVoiceIds(config)?.includes(config.voice.trim());
+  return Boolean(model?.voiceOptional);
 }
 
 const markdownOptions = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] };

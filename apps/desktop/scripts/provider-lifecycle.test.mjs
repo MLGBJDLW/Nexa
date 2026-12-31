@@ -49,14 +49,16 @@ test('gateway retirements stay independent of the publisher and regional routes'
   }
   assert.equal(model('google', 'gemini-3.1-flash-lite').replacementModelId, 'gemini-3.5-flash-lite');
   assert.equal(model('openrouter', 'anthropic/claude-sonnet-4.5').status, 'deprecated');
+  assert.equal(model('openrouter', 'anthropic/claude-sonnet-4.5').deprecationDate, '2027-03-30');
 });
 
-test('TokenHub role sunsets are advisory and confined to the two mainland rows', () => {
+test('TokenHub role sunsets are removed without automatic replacement and confined to mainland', () => {
   for (const id of ['hy-role', 'hunyuan-role-latest']) {
     const routes = providers.filter(preset => preset.models.some(row => row.id === id));
     assert.deepEqual(routes.map(route => route.id), ['tencent-tokenhub-cn']);
     const row = model('tencent-tokenhub-cn', id);
-    assert.equal(row.status, 'deprecated');
+    assert.equal(row.status, 'removed');
+    assert.equal(row.recommended, false);
     assert.equal(row.deprecationDate, '2026-12-30');
     assert.equal(row.access, 'account_enablement');
     assert.equal(row.replacementModelId, undefined);

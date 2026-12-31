@@ -14925,11 +14925,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://openrouter.ai/anthropic/claude-sonnet-4.5",
         "maxOutputTokens": 64000,
         "status": "deprecated",
-        "recommended": false
+        "recommended": false,
+        "deprecationDate": "2027-03-30"
       },
       {
         "id": "deepseek/deepseek-v3.2-exp",
@@ -42940,11 +42941,11 @@
         "id": "hunyuan-role-latest",
         "name": "Hy-Role-Latest",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-30",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-12",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://cloud.tencent.com/announce/detail/2602",
         "inputModalities": [
           "text"
@@ -42958,17 +42959,18 @@
         "maxOutputTokens": 4096,
         "regions": [
           "cn-mainland"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "hy-role",
         "name": "Hy-Role",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-30",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-12",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://cloud.tencent.com/announce/detail/2602",
         "inputModalities": [
           "text"
@@ -42982,7 +42984,8 @@
         "maxOutputTokens": 4096,
         "regions": [
           "cn-mainland"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "deepseek/deepseek-flash",

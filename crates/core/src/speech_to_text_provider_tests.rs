@@ -93,6 +93,16 @@ fn openrouter_file_transcription_uses_one_iso_language_and_the_exact_model_id() 
             ..config.clone()
         }
         .is_configured());
+        assert!(!SpeechToTextConfig {
+            model: "fish-audio/transcribe-1".into(),
+            ..config.clone()
+        }
+        .is_configured());
+        assert!(SpeechToTextConfig {
+            model: "fish-audio/transcribe-1-pro".into(),
+            ..config.clone()
+        }
+        .is_configured());
         assert_eq!(
             transcription_form_fields(&config),
             vec![
