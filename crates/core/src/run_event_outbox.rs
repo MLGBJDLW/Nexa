@@ -1,5 +1,6 @@
 //! Durable, ordered publication for one Agent Run's Run Events.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1591,27 +1592,22 @@ async fn commit_and_deliver(
     if pending.is_empty() {
         return Ok(());
     }
-    let events = std::mem::take(pending);
-    let durable_events = coalesce_stream_deltas(
-        events
-            .iter()
-            .filter(|event| event.is_durable())
-            .cloned()
-            .map(approval_event_for_persistence)
-            .collect(),
-    );
-    let snapshots = if let Some(last) = durable_events.last() {
+    // Keep one immutable owner for the original live events until SQLite
+    // commits. The writer borrows full tool payloads and snapshots, copying
+    // only the entries whose journal representation actually differs.
+    let events = Arc::new(std::mem::take(pending));
+    let snapshots = if let Some(last) = events.iter().rfind(|event| event.is_durable()) {
         let durable_high_water = last.event_seq;
         let durable_run_id = run_id.to_string();
-        let durable_events = Arc::new(durable_events);
         let started = std::time::Instant::now();
         let mut attempt = 0;
         let snapshots = loop {
-            let batch = durable_events.clone();
+            let batch = Arc::clone(&events);
             let key = durable_run_id.clone();
             let result = database
                 .write_control(move |database| {
-                    AgentTaskRuntime::new(database).commit_run_event_batch(&key, &batch)
+                    let journal = journal_projection(&batch);
+                    AgentTaskRuntime::new(database).commit_run_event_batch(&key, &journal)
                 })
                 .await;
             match result {
@@ -1632,7 +1628,7 @@ async fn commit_and_deliver(
                         _ => "other".into(),
                     };
                     tracing::warn!(%category, attempt, durable_high_water, previous = *durable_sequence,
-                        batch_size = durable_events.len(), "Failed to commit run events");
+                        batch_size = events.len(), "Failed to commit run events");
                     return Err(error);
                 }
             }
@@ -1643,9 +1639,12 @@ async fn commit_and_deliver(
         Vec::new()
     };
 
-    for event in events.into_iter().map(approval_event_for_delivery) {
+    let mut live = Arc::unwrap_or_clone(events);
+    for event in live.drain(..).map(approval_event_for_delivery) {
         delivery.deliver_run_event(conversation_id, &event);
     }
+    // Return the bounded queue buffer to the actor for its next frame.
+    *pending = live;
     for snapshot in snapshots {
         delivery.deliver_task_run_snapshot(conversation_id, snapshot);
     }
@@ -1670,9 +1669,9 @@ fn fast_journal_never_retries_conflicts_or_constraints() {
 /// Live delivery keeps every original sequence; recovery reads the equivalent
 /// combined fragment at its last sequence and may trim an already-seen prefix.
 /// Lifecycle boundaries and unknown payload extensions are never compacted.
-fn coalesce_stream_deltas(events: Vec<AgentRunEvent>) -> Vec<AgentRunEvent> {
-    let mut compacted: Vec<AgentRunEvent> = Vec::with_capacity(events.len());
-    for event in events {
+fn journal_projection(events: &[AgentRunEvent]) -> Vec<Cow<'_, AgentRunEvent>> {
+    let mut compacted: Vec<Cow<'_, AgentRunEvent>> = Vec::with_capacity(events.len());
+    for event in events.iter().filter(|event| event.is_durable()) {
         let merge = compacted.last().is_some_and(|previous| {
             previous.kind == AgentRunEventKind::OutputDelta
                 && event.kind == previous.kind
@@ -1708,16 +1707,21 @@ fn coalesce_stream_deltas(events: Vec<AgentRunEvent>) -> Vec<AgentRunEvent> {
                     })
         });
         if merge {
-            let previous = compacted.last_mut().expect("merge requires previous event");
+            let previous = compacted
+                .last_mut()
+                .expect("merge requires previous event")
+                .to_mut();
             // The merge predicate verified both fragments and byte offsets.
             // Grow the existing buffer instead of copying its entire prefix.
             if let serde_json::Value::String(text) = &mut previous.payload["delta"] {
                 text.push_str(event.payload["delta"].as_str().unwrap_or_default());
             }
             previous.event_seq = event.event_seq;
-            previous.created_at = event.created_at;
+            previous.created_at.clone_from(&event.created_at);
+        } else if event.kind == AgentRunEventKind::ApprovalRequested {
+            compacted.push(Cow::Owned(approval_event_for_persistence(event.clone())));
         } else {
-            compacted.push(event);
+            compacted.push(Cow::Borrowed(event));
         }
     }
     compacted
@@ -1925,13 +1929,17 @@ mod tests {
         let reset = AgentRunEvent::from_agent_event(&AgentEvent::TextDelta {
             delta: "legacy".into(),
         });
-        let events = coalesce_stream_deltas(vec![
+        let live = [
             delta(1, 0, "你"),
             delta(2, 3, "🙂"),
             reset.clone(),
             delta(4, 7, "好"),
             delta(5, 99, "gap"),
-        ]);
+        ];
+        let events = journal_projection(&live);
+        assert!(matches!(events[0], Cow::Owned(_)));
+        assert!(matches!(events[1], Cow::Borrowed(_)));
+        assert_eq!(live[0].payload["delta"], "你");
         assert_eq!(events.len(), 4);
         assert_eq!(events[0].event_seq, 2);
         assert_eq!(events[0].payload["offset"], 0);

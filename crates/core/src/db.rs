@@ -655,17 +655,14 @@ impl Database {
 // ---------------------------------------------------------------------------
 
 const AGENT_RUN_EVENT_HEAD_SQL: &str = "SELECT COALESCE(MAX(event_seq), 0),
-            (EXISTS(
+            EXISTS(
                SELECT 1 FROM agent_run_events terminal
                WHERE terminal.run_id = ?1
                  AND (terminal.kind = 'error'
                       OR (terminal.kind = 'done' AND COALESCE(terminal.status, '') <> 'paused'))
-             )
-             OR EXISTS(
-               SELECT 1 FROM agent_task_runs task
-               WHERE task.id = ?1
-                 AND task.status IN ('completed', 'failed', 'timed_out', 'cancelled')
-             ))
+             ),
+             (SELECT task.status IN ('completed', 'failed', 'timed_out', 'cancelled')
+                FROM agent_task_runs task WHERE task.id = ?1)
      FROM agent_run_events WHERE run_id = ?1";
 
 impl Database {
@@ -678,16 +675,29 @@ impl Database {
         connection: &rusqlite::Connection,
         run_id: &str,
     ) -> Result<(u64, bool), CoreError> {
-        let (sequence, closed): (i64, bool) =
-            connection.query_row(AGENT_RUN_EVENT_HEAD_SQL, rusqlite::params![run_id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+        let (sequence, closed, _) = Self::agent_run_batch_head(connection, run_id)?;
+        Ok((sequence, closed))
+    }
+
+    /// Read ledger head, terminal arbitration and task presence in one query.
+    /// A legacy ledger may exist without a corresponding task row.
+    pub(crate) fn agent_run_batch_head(
+        connection: &rusqlite::Connection,
+        run_id: &str,
+    ) -> Result<(u64, bool, bool), CoreError> {
+        let (sequence, terminal, task_closed): (i64, bool, Option<bool>) = connection
+            .prepare_cached(AGENT_RUN_EVENT_HEAD_SQL)?
+            .query_row([run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         let sequence = u64::try_from(sequence).map_err(|_| {
             CoreError::Internal(format!(
                 "Agent run {run_id} has an invalid negative event sequence"
             ))
         })?;
-        Ok((sequence, closed))
+        Ok((
+            sequence,
+            terminal || task_closed.unwrap_or(false),
+            task_closed.is_some(),
+        ))
     }
 
     /// Persist one durable agent run event after validating the protocol contract.
@@ -735,9 +745,10 @@ impl Database {
             return Ok(());
         }
 
+        let prepared = prepare_agent_run_events(events)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        insert_agent_run_events(&tx, events)?;
+        insert_prepared_agent_run_events(&tx, prepared)?;
         tx.commit()?;
         Ok(())
     }
@@ -929,33 +940,58 @@ pub(crate) fn insert_agent_run_events(
     connection: &rusqlite::Connection,
     events: &[crate::agent_run::AgentRunEvent],
 ) -> Result<(), CoreError> {
-    if events.is_empty() {
-        return Ok(());
-    }
+    insert_prepared_agent_run_events(connection, prepare_agent_run_events(events)?)
+}
 
+pub(crate) struct PreparedRunEvent<'a> {
+    event: &'a crate::agent_run::AgentRunEvent,
+    sequence: i64,
+    payload: String,
+}
+
+/// Verify and encode the entire immutable batch before acquiring the writer
+/// lock. Keep allocation and JSON traversal outside the SQLite transaction.
+pub(crate) fn prepare_agent_run_events(
+    events: &[impl std::borrow::Borrow<crate::agent_run::AgentRunEvent>],
+) -> Result<Vec<PreparedRunEvent<'_>>, CoreError> {
     let mut prepared_events = Vec::with_capacity(events.len());
-    for event in events {
+    for entry in events {
+        let event = entry.borrow();
         event
             .validate_durable_contract()
             .map_err(|err| CoreError::InvalidInput(format!("invalid agent run event: {err}")))?;
-        prepared_events.push((
+        prepared_events.push(PreparedRunEvent {
             event,
-            agent_event_seq_to_i64(event.event_seq)?,
-            serde_json::to_string(&event.payload)?,
-        ));
+            sequence: agent_event_seq_to_i64(event.event_seq)?,
+            payload: serde_json::to_string(&event.payload)?,
+        });
     }
+    Ok(prepared_events)
+}
 
+pub(crate) fn insert_prepared_agent_run_events(
+    connection: &rusqlite::Connection,
+    prepared_events: Vec<PreparedRunEvent<'_>>,
+) -> Result<(), CoreError> {
+    if prepared_events.is_empty() {
+        return Ok(());
+    }
     let mut statement = connection.prepare_cached(
         "INSERT INTO agent_run_events
          (run_id, turn_id, event_seq, version, kind, phase, visibility, persistence,
           display_kind, importance, label, status, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?;
-    for (event, event_seq, payload_json) in prepared_events {
+    for PreparedRunEvent {
+        event,
+        sequence,
+        payload,
+    } in prepared_events
+    {
         statement.execute(rusqlite::params![
             event.run_id,
             event.turn_id,
-            event_seq,
+            sequence,
             event.version as i64,
             event.kind.as_str(),
             event.phase.as_str(),
@@ -965,7 +1001,7 @@ pub(crate) fn insert_agent_run_events(
             event.importance.as_str(),
             event.label,
             event.status,
-            payload_json,
+            payload,
         ])?;
     }
     Ok(())

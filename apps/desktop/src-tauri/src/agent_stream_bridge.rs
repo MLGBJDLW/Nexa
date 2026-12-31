@@ -320,6 +320,7 @@ impl AgentStreamForwarder {
                                             Some(&self.turn_id),
                                             Some(0),
                                         );
+                                    drop(event);
                                     run_event.persistence = AgentRunEventPersistence::Ephemeral;
                                     stream_emitter.emit_event(&self.conversation_id, run_event).await;
                                 }
@@ -353,6 +354,7 @@ impl AgentStreamForwarder {
                                             other,
                                         );
                                     let rotates_blocks = agent_event_rotates_stream_blocks(&frontend_event);
+                                    drop(frontend_event);
                                     if !run_event.is_terminal()
                                         && self.event_outbox.is_closed_for_submission()
                                     {

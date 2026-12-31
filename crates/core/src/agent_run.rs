@@ -1234,7 +1234,7 @@ fn agent_event_payload(event: &AgentEvent) -> serde_json::Value {
         )),
         AgentEvent::ToolRunStarted { run }
         | AgentEvent::ToolRunUpdated { run }
-        | AgentEvent::ToolRunCompleted { run } => Some(run.clone()),
+        | AgentEvent::ToolRunCompleted { run } => return serde_json::json!({ "run": run }),
         _ => None,
     };
 
