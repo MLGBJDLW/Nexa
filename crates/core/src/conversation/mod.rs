@@ -219,17 +219,70 @@ pub fn conversation_message_llm_context_content(message: &ConversationMessage) -
 /// Shared replay projection for native hosts. Provider envelopes and reasoning
 /// belong to the persisted sample, including when a second host reopens it.
 pub fn conversation_message_to_llm(msg: &ConversationMessage) -> crate::llm::Message {
-    let mut message = crate::llm::Message::text(
+    let (reasoning_content, envelope) = replay_parts(msg);
+    message_with_replay(
         msg.role.clone(),
-        conversation_message_llm_context_content(msg),
-    );
-    message.name = msg.tool_call_id.clone();
-    message.tool_calls = (!msg.tool_calls.is_empty()).then(|| msg.tool_calls.clone());
-    if msg.role == Role::Assistant {
-        message.reasoning_content = conversation_message_reasoning_replay(msg);
-        if let Some(envelope) = conversation_message_provider_turn(msg) {
-            message.set_provider_turn(envelope);
-        }
+        conversation_message_llm_context_content(msg).to_owned(),
+        msg.tool_call_id.clone(),
+        msg.tool_calls.clone(),
+        reasoning_content,
+        envelope,
+    )
+}
+
+/// Move owned history into the request. The caller has already applied the
+/// same model-history filter used by the borrowed projection.
+pub fn conversation_message_into_llm(mut msg: ConversationMessage) -> crate::llm::Message {
+    let (reasoning_content, envelope) = replay_parts(&msg);
+    let content = match msg
+        .artifacts
+        .as_mut()
+        .and_then(|fields| fields.get_mut(LLM_CONTEXT_CONTENT_ARTIFACT_KEY))
+        .map(serde_json::Value::take)
+    {
+        Some(serde_json::Value::String(text)) => text,
+        _ => msg.content,
+    };
+    message_with_replay(
+        msg.role,
+        content,
+        msg.tool_call_id,
+        msg.tool_calls,
+        reasoning_content,
+        envelope,
+    )
+}
+
+fn replay_parts(msg: &ConversationMessage) -> (Option<String>, Option<ProviderTurnEnvelope>) {
+    if msg.role != Role::Assistant {
+        return (None, None);
+    }
+    // A provider turn may carry a large signed replay. Decode it exactly
+    // once, including when its reasoning payload is intentionally absent.
+    if let Some(envelope) = conversation_message_provider_turn(msg) {
+        return (envelope.replay_payload.reasoning_content(), Some(envelope));
+    }
+    (legacy_reasoning_replay(msg), None)
+}
+
+fn message_with_replay(
+    role: Role,
+    text: String,
+    name: Option<String>,
+    calls: Vec<ToolCallRequest>,
+    reasoning_content: Option<String>,
+    envelope: Option<ProviderTurnEnvelope>,
+) -> crate::llm::Message {
+    let mut message = crate::llm::Message::from(crate::llm::MessageData {
+        role,
+        name,
+        parts: vec![crate::llm::ContentPart::Text { text }],
+        tool_calls: (!calls.is_empty()).then_some(calls),
+        reasoning_content,
+        prompt_cache_hint: None,
+    });
+    if let Some(envelope) = envelope {
+        message.set_provider_turn(envelope);
     }
     message
 }
@@ -338,12 +391,16 @@ pub fn conversation_message_reasoning_replay(message: &ConversationMessage) -> O
     if let Some(envelope) = conversation_message_provider_turn(message) {
         return envelope.replay_payload.reasoning_content();
     }
+    legacy_reasoning_replay(message)
+}
+
+fn legacy_reasoning_replay(message: &ConversationMessage) -> Option<String> {
     if let Some(envelope) = message
         .artifacts
         .as_ref()
         .and_then(|artifacts| artifacts.get(REASONING_ENVELOPE_ARTIFACT_KEY))
     {
-        return serde_json::from_value::<ReasoningEnvelope>(envelope.clone())
+        return ReasoningEnvelope::deserialize(envelope)
             .ok()
             .and_then(|envelope| envelope.replay_payload)
             .and_then(|payload| payload.as_str().map(str::to_string));
@@ -359,8 +416,7 @@ pub fn conversation_message_provider_turn(
         .artifacts
         .as_ref()
         .and_then(|artifacts| artifacts.get(PROVIDER_TURN_ENVELOPE_ARTIFACT_KEY))
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok());
+        .and_then(|value| ProviderTurnEnvelope::deserialize(value).ok());
     if stored.is_some() {
         return stored;
     }

@@ -7,7 +7,7 @@ use nexa_core::{
     agent_session::ExecutorAgentSession,
     approval::{ApprovalDecision, ApprovalRequest, ToolApprovalMode},
     conversation::{
-        conversation_message_is_model_history, conversation_message_to_llm, AgentTaskRun,
+        conversation_message_into_llm, conversation_message_is_model_history, AgentTaskRun,
         ConversationMessage, ImageAttachment, TurnModelRoute, TurnModelSelection,
     },
     db::Database,
@@ -173,7 +173,10 @@ pub struct LocalRuntime {
     pub(crate) workspace: Workspace,
     skills: ManageSkillTool,
     outboxes: AgentRunEventOutboxes,
-    // Admission and foreground-service transitions are serialized. Execution is per conversation.
+    // Serialize launch and foreground-service transitions independently of
+    // the live control handles. A slow host call for one chat must never
+    // block Stop, steering or approval reads in another active chat.
+    admission: Mutex<()>,
     active: Mutex<HashMap<String, ActivePhoneTurn>>,
     pending: std::sync::Mutex<HashMap<String, PendingPhoneApproval>>,
     control_lane: Arc<Mutex<()>>,
@@ -211,7 +214,25 @@ impl Drop for PhoneApprovalWait<'_> {
 
 impl LocalRuntime {
     pub(crate) fn turns_idle(&self) -> bool {
+        let Ok(_transition) = self.admission.try_lock() else {
+            return false;
+        };
         self.active.try_lock().is_ok_and(|active| active.is_empty())
+    }
+
+    async fn active_for_control(
+        &self,
+        chat: &str,
+    ) -> tokio::sync::MutexGuard<'_, HashMap<String, ActivePhoneTurn>> {
+        let active = self.active.lock().await;
+        if active.contains_key(chat) {
+            return active;
+        }
+        // Preserve the original pending-launch fence if this run has
+        // already been persisted but its sender is not registered yet.
+        drop(active);
+        let _transition = self.admission.lock().await;
+        self.active.lock().await
     }
 
     pub fn workspace_dir(&self) -> PathBuf {
@@ -246,6 +267,7 @@ impl LocalRuntime {
             workspace: Workspace::validate(&[workspace_dir.to_string_lossy().into_owned()])
                 .map_err(err)?,
             outboxes,
+            admission: Mutex::new(()),
             active: Mutex::new(HashMap::new()),
             control_lane: Arc::default(),
             scheduler: Mutex::new(()),
@@ -255,7 +277,7 @@ impl LocalRuntime {
     }
 
     pub async fn approvals(&self, conversation_id: &str) -> Result<Value, String> {
-        let active = self.active.lock().await;
+        let active = self.active_for_control(conversation_id).await;
         let Some(turn) = active.get(conversation_id) else {
             return Ok(json!([]));
         };
@@ -446,7 +468,7 @@ impl LocalRuntime {
             Some(Continuation::Retry { run_id, .. }) => Database::phone_retry_key(run_id),
             _ => request_id,
         };
-        let mut active = self.active.lock().await;
+        let _admission = self.admission.lock().await;
         let conversation = self
             .db
             .remote_conversation_model(
@@ -516,7 +538,7 @@ impl LocalRuntime {
             .db
             .find_agent_turn_by_idempotency_key(&conversation.id, &request_id)
             .map_err(err)?;
-        if active.contains_key(&conversation.id) && previous.is_none() {
+        if self.active.lock().await.contains_key(&conversation.id) && previous.is_none() {
             return Err("This conversation already has an active task.".into());
         }
         let app_config = self.db.load_app_config().map_err(err)?;
@@ -545,7 +567,11 @@ impl LocalRuntime {
                 8192,
             )
         } else {
-            nexa_core::context_maintenance::load_context_projection(&self.db, &conversation.id)
+            nexa_core::context_maintenance::load_inference_projection(
+                &self.db,
+                &conversation.id,
+                None,
+            )
         }
         .map_err(err)?;
         if projection.projected
@@ -566,12 +592,11 @@ impl LocalRuntime {
         }
         let history = projection
             .messages
-            .iter()
+            .into_iter()
             .filter(|m| retry_prompt.is_none_or(|prompt| m.sort_order < prompt.sort_order))
-            .filter(|m| conversation_message_is_model_history(m))
-            .map(conversation_message_to_llm)
+            .filter(conversation_message_is_model_history)
+            .map(conversation_message_into_llm)
             .collect();
-        drop(projection);
         let history = nexa_core::llm::message_validation::repair_persisted_message_history(
             history,
             Some(&conversation.id),
@@ -651,7 +676,12 @@ impl LocalRuntime {
             .get_effective_conversation_system_prompt(&conversation)
             .map_err(err)?;
         let token = host.cancel_token();
-        let first_foreground = !active.values().any(|turn| turn.foreground);
+        let first_foreground = !self
+            .active
+            .lock()
+            .await
+            .values()
+            .any(|turn| turn.foreground);
         let control_session = uuid::Uuid::new_v4().to_string();
         let channel = host
             .begin(&token, first_foreground, &control_session)
@@ -1017,7 +1047,7 @@ impl LocalRuntime {
                 base64_data: Some(image.base64_data),
             })
             .collect();
-        active.insert(
+        self.active.lock().await.insert(
             conversation.id.clone(),
             ActivePhoneTurn {
                 foreground: host.app().is_some(),
@@ -1049,9 +1079,12 @@ impl LocalRuntime {
             }
             drop(session);
             let completed = runtime.db.get_agent_task_run(&launch.run_id);
-            let mut active = runtime.active.lock().await;
-            let finished = active.remove(&conversation.id);
-            let last = !active.values().any(|turn| turn.foreground);
+            let admission = runtime.admission.lock().await;
+            let (finished, last) = {
+                let mut active = runtime.active.lock().await;
+                let finished = active.remove(&conversation.id);
+                (finished, !active.values().any(|turn| turn.foreground))
+            };
             // The result is already committed. Keep only the non-interactive
             // guide and the OS Stop channel alive briefly. A fresh launch
             // invalidates this lease before receiving any input authority.
@@ -1075,7 +1108,7 @@ impl LocalRuntime {
                             tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
                             // Serialize teardown against start, including the
                             // Android service's asynchronous onDestroy.
-                            let _admission = state.active.lock().await;
+                            let _admission = state.admission.lock().await;
                             let _ = platform::call(
                                 &app,
                                 "taskService",
@@ -1097,7 +1130,7 @@ impl LocalRuntime {
                 }
             }
             host.end(channel, last && !keep_display).await;
-            drop(active);
+            drop(admission);
             let result = if let Ok(run) = completed {
                 if let Some(id) = &workflow_run {
                     if let Err(error) = runtime.db.transition_workflow_automation_run(
@@ -1291,7 +1324,7 @@ impl LocalRuntime {
         if message.is_empty() {
             return Err("Enter a nonempty steering message.".into());
         }
-        let active = self.active.lock().await;
+        let active = self.active_for_control(conversation_id).await;
         let turn = active
             .get(conversation_id)
             .filter(|turn| turn.run_id == run_id && !turn.cancel.is_cancelled())
@@ -1302,7 +1335,11 @@ impl LocalRuntime {
     }
 
     pub async fn stop(&self, conversation_id: &str, run_id: Option<&str>) -> Result<(), String> {
-        if let Some(turn) = self.active.lock().await.get(conversation_id) {
+        if let Some(turn) = self
+            .active_for_control(conversation_id)
+            .await
+            .get(conversation_id)
+        {
             if run_id.is_some_and(|id| id != turn.run_id) {
                 return Err("The active task has changed. Refresh before stopping it.".into());
             }

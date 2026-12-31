@@ -188,6 +188,7 @@ pub(super) struct ContextMetrics {
     key: Option<PromptCacheProfileKey>,
     model: String,
     messages: HashMap<u64, Arc<MessageMetrics>>,
+    last: Option<Arc<ContextMetricsSnapshot>>,
     tools: Option<Arc<ToolMetrics>>,
     prefixes: [PrefixState; 3],
     observation: Option<ProviderObservation>,
@@ -213,12 +214,27 @@ impl ContextMetrics {
     fn bind_model(&mut self, key: &PromptCacheProfileKey, model: &str) {
         if self.key.as_ref() != Some(key) || self.model != model {
             self.messages.clear();
+            self.last = None;
             self.tools = None;
             self.prefixes = Default::default();
             self.observation = None;
             self.key = Some(key.clone());
             self.model = model.to_string();
         }
+    }
+
+    // Every mutable message access assigns a new process-local revision.
+    // A match may reuse analysis only. Actual provider occupancy and window
+    // admission are evaluated again by the caller.
+    fn same_messages(&self, messages: &[Message]) -> bool {
+        self.last.as_ref().is_some_and(|snapshot| {
+            snapshot.messages.len() == messages.len()
+                && snapshot
+                    .messages
+                    .iter()
+                    .zip(messages)
+                    .all(|(entry, msg)| entry.revision == msg.revision())
+        })
     }
 
     // The physical request is counted before canonical compaction and cache
@@ -237,6 +253,9 @@ impl ContextMetrics {
             return;
         }
         self.bind_model(key, model);
+        if self.same_messages(messages) {
+            return;
+        }
         if self.messages.is_empty() {
             // PrefixState::hash rechecks the complete cached revision prefix.
             self.prefixes = projected.prefixes.clone();
@@ -268,8 +287,17 @@ impl ContextMetrics {
         model: &str,
         messages: &[Message],
         tools: &[ToolDefinition],
-    ) -> ContextMetricsSnapshot {
+    ) -> Arc<ContextMetricsSnapshot> {
         self.bind_model(&key, model);
+        if self.same_messages(messages) {
+            if let Some(snapshot) = self
+                .last
+                .as_ref()
+                .filter(|snapshot| snapshot.tools.matches(tools))
+            {
+                return Arc::clone(snapshot);
+            }
+        }
         let reachable = messages
             .iter()
             .map(Message::revision)
@@ -303,11 +331,13 @@ impl ContextMetrics {
         let prefix_hashes = std::array::from_fn(|index| {
             self.prefixes[index].hash(&analyzed, PREFIX_WINDOWS[index])
         });
-        ContextMetricsSnapshot {
+        let snapshot = Arc::new(ContextMetricsSnapshot {
             messages: analyzed,
             tools: Arc::clone(self.tools.as_ref().expect("tool metrics initialized")),
             prefix_hashes,
-        }
+        });
+        self.last = Some(Arc::clone(&snapshot));
+        snapshot
     }
 
     fn input_tokens(&self, snapshot: &ContextMetricsSnapshot) -> u32 {
@@ -502,7 +532,7 @@ impl AgentExecutor {
         model: &str,
         messages: &[Message],
         tools: &[ToolDefinition],
-    ) -> ContextMetricsSnapshot {
+    ) -> Arc<ContextMetricsSnapshot> {
         let key = self.provider.prompt_cache_profile(model).key;
         let mut metrics = self
             .context_metrics
@@ -711,6 +741,7 @@ mod tests {
         assert_eq!(first.breakdown(None), second.breakdown(None));
         assert_eq!(metrics.analyzed_messages, 3);
         assert_eq!(metrics.analyzed_tool_surfaces, 1);
+        assert!(Arc::ptr_eq(&first, &second));
         assert!(Arc::ptr_eq(&first.messages[2], &second.messages[2]));
         messages.push(Message::text(Role::Assistant, "next action"));
         metrics.snapshot(key(model), model, &messages, &tools);

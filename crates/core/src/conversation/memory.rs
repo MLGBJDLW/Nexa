@@ -111,7 +111,7 @@ pub fn estimate_message_tokens_for_model(model: &str, msg: &Message) -> u32 {
 }
 
 fn estimate_message_tokens_with_model(model_hint: Option<&str>, msg: &Message) -> u32 {
-    let mut tokens = estimate_text_tokens_with_model(model_hint, &msg.text_content());
+    let mut tokens = estimate_text_tokens_with_model(model_hint, &msg.text_view());
 
     tokens = tokens.saturating_add(
         msg.parts

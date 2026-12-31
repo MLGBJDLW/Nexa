@@ -203,7 +203,7 @@ pub(super) fn serialized_message_for_hash(message: &Message) -> String {
         "role={};name={};text={};tool_calls={};reasoning={};provider_turn={}",
         role_label(&message.role),
         message.name.as_deref().unwrap_or_default(),
-        message.text_content(),
+        message.text_view(),
         tool_calls,
         message.reasoning_content.as_deref().unwrap_or_default(),
         provider_turn_digest,
@@ -265,7 +265,7 @@ pub(super) fn message_sequence_fingerprint(messages: &[Message]) -> u64 {
 pub(super) fn message_fingerprint(message: &Message) -> PromptCacheMessageFingerprint {
     PromptCacheMessageFingerprint {
         role: role_label(&message.role).to_string(),
-        text_hash: hash_text(&message.text_content()),
+        text_hash: hash_text(&message.text_view()),
         tool_calls_hash: hash_text(&serde_json::to_string(&message.tool_calls).unwrap_or_default()),
         reasoning_hash: hash_text(message.reasoning_content.as_deref().unwrap_or_default()),
     }

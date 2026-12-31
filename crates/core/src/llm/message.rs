@@ -235,15 +235,31 @@ impl Message {
 
     /// Get the combined text content from all text parts.
     pub fn text_content(&self) -> String {
-        self.parts
-            .iter()
-            .filter_map(|p| match p {
-                ContentPart::Text { text } => Some(text.as_str()),
-                ContentPart::Document { document } => Some(document.fallback_text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.text_view().into_owned()
+    }
+
+    /// Token accounting and prefix hashes can borrow the common one-text
+    /// message, including one with images or a provider replay sidecar.
+    pub(crate) fn text_view(&self) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+        let mut parts = self.parts.iter().filter_map(|p| match p {
+            ContentPart::Text { text } => Some(text.as_str()),
+            ContentPart::Document { document } => Some(document.fallback_text.as_str()),
+            _ => None,
+        });
+        let Some(first) = parts.next() else {
+            return Cow::Borrowed("");
+        };
+        let Some(second) = parts.next() else {
+            return Cow::Borrowed(first);
+        };
+        let mut joined = String::with_capacity(first.len() + second.len() + 1);
+        joined.push_str(first);
+        for part in std::iter::once(second).chain(parts) {
+            joined.push('\n');
+            joined.push_str(part);
+        }
+        Cow::Owned(joined)
     }
 
     /// Check if this message has any image parts.

@@ -879,7 +879,9 @@ impl AgentExecutor {
                     },
                 ) => {
                     let api_style = accepted.route_snapshot.api_style;
-                    bind_accepted_attempt!(accepted, first_for_sample);
+                    if first_for_sample || accepted_attempt.is_none() {
+                        bind_accepted_attempt!(accepted.as_ref().clone(), first_for_sample);
+                    }
                     let context_changed = chunk.usage.is_some()
                         || chunk.thinking_delta.as_ref().is_some_and(|s| !s.is_empty())
                         || stream_chunk_has_semantic_output(&chunk);
@@ -1030,7 +1032,9 @@ impl AgentExecutor {
                         first_for_sample,
                     },
                 ) => {
-                    bind_accepted_attempt!(accepted, first_for_sample);
+                    if first_for_sample || accepted_attempt.is_none() {
+                        bind_accepted_attempt!(accepted.as_ref().clone(), first_for_sample);
+                    }
 
                     *context_recovery_attempts = 0;
                     let status = tool.status;
@@ -1064,7 +1068,9 @@ impl AgentExecutor {
                         first_for_sample,
                     },
                 ) => {
-                    bind_accepted_attempt!(accepted, first_for_sample);
+                    if first_for_sample || accepted_attempt.is_none() {
+                        bind_accepted_attempt!(accepted.as_ref().clone(), first_for_sample);
+                    }
                     *context_recovery_attempts = 0;
                     if provider_replay
                         .as_ref()

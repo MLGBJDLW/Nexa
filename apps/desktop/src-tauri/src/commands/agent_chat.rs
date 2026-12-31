@@ -2481,7 +2481,11 @@ async fn load_turn_history(
                     8192,
                 )?
             } else {
-                nexa_core::context_maintenance::load_context_projection(database, &conversation)?
+                nexa_core::context_maintenance::load_inference_projection(
+                    database,
+                    &conversation,
+                    Some(before),
+                )?
             }
             .messages;
             if fast_control {
@@ -2494,7 +2498,7 @@ async fn load_turn_history(
             let history = history
                 .into_iter()
                 .filter(|entry| entry.id != current_message && entry.sort_order < before)
-                .map(|entry| conv_message_to_llm(&entry))
+                .map(nexa_core::conversation::conversation_message_into_llm)
                 .collect::<Vec<_>>();
             let history = sanitize_tool_call_history(history, Some(&conversation));
             // Do not charge the other branch's time to this independent read.
