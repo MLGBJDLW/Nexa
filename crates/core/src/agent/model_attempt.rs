@@ -195,7 +195,7 @@ struct ConnectionNotice {
 pub(super) struct ModelAttempt<'provider, 'events> {
     provider: &'provider dyn LlmProvider,
     events: &'events mpsc::Sender<AgentEvent>,
-    original_request: CompletionRequest,
+    original_request: std::sync::Arc<CompletionRequest>,
     policy: StreamRecoveryPolicy,
     connect_timeout: Option<Duration>,
     phase: AttemptPhase<'provider>,
@@ -219,7 +219,7 @@ pub(super) struct ModelAttempt<'provider, 'events> {
 impl<'provider, 'events> ModelAttempt<'provider, 'events> {
     pub(super) fn new(
         provider: &'provider dyn LlmProvider,
-        original_request: CompletionRequest,
+        original_request: impl Into<std::sync::Arc<CompletionRequest>>,
         events: &'events mpsc::Sender<AgentEvent>,
         force_non_streaming: bool,
     ) -> Self {
@@ -227,6 +227,7 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
         let _ = FIRST_ATTEMPT.try_with(|stamp| {
             stamp.get_or_init(Instant::now);
         });
+        let original_request = original_request.into();
         let initial_provider_id = provider.name().to_string();
         let initial_model_id = original_request.model.clone();
         let connect_timeout = (!provider.manages_request_timeout()).then(|| {
@@ -862,13 +863,19 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
 
     /// Rebuild every physical invocation from the original history, then honor
     /// the provider's typed projection-ownership contract.
-    fn request_for_invocation(&mut self) -> CompletionRequest {
-        let mut request = self.original_request.clone();
-        let (messages, omitted) =
-            crate::llm::reasoning_replay::prepare_invocation_history(self.provider, &request);
+    fn request_for_invocation(&mut self) -> std::sync::Arc<CompletionRequest> {
+        let (messages, omitted) = crate::llm::reasoning_replay::prepare_invocation_history(
+            self.provider,
+            &self.original_request,
+        );
         self.candidate_projection_omitted_units = omitted;
-        request.messages = messages;
-        request
+        match messages {
+            std::borrow::Cow::Borrowed(_) => self.original_request.clone(),
+            std::borrow::Cow::Owned(messages) => std::sync::Arc::new(CompletionRequest {
+                messages,
+                ..self.original_request.as_ref().clone()
+            }),
+        }
     }
 
     /// This is deliberately the only post-invocation route query. Streaming
@@ -880,11 +887,11 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
             .candidate_projection_omitted_units
             .take()
             .unwrap_or_else(|| {
-                crate::llm::reasoning_replay::prepare_provider_replay_history(
-                    &self.original_request.messages,
+                crate::llm::reasoning_replay::projected_history(
+                    std::borrow::Cow::Borrowed(&self.original_request.messages),
                     &route_snapshot,
                 )
-                .omitted_units
+                .1
             });
         AcceptedModelAttempt {
             sample_id: self

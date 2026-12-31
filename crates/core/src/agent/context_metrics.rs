@@ -431,11 +431,7 @@ impl AgentExecutor {
         if projection.is_none() {
             // This is an observation of the selected route, never the input
             // passed to fallback dispatch (which retains canonical history).
-            messages = crate::llm::reasoning_replay::prepare_provider_replay_history(
-                &messages,
-                &resolved_route,
-            )
-            .messages;
+            messages = crate::llm::reasoning_replay::projected_history(messages, &resolved_route).0;
         }
         let model = resolved_route.model_id.as_str();
         let tools = request.tools.as_deref().unwrap_or_default();
@@ -480,9 +476,7 @@ impl AgentExecutor {
             request,
         );
         if projection.is_none() {
-            messages =
-                crate::llm::reasoning_replay::prepare_provider_replay_history(&messages, route)
-                    .messages;
+            messages = crate::llm::reasoning_replay::projected_history(messages, route).0;
         }
         let mut metrics = self
             .projected_context_metrics

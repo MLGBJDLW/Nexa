@@ -1,6 +1,7 @@
 use super::provider_turn::RouteSnapshot;
 use super::reasoning_profile::ReasoningReplayPolicy;
 use super::{Message, Role};
+use std::borrow::Cow;
 
 pub const LEGACY_MISSING_REASONING_SENTINEL: &str =
     "[reasoning content unavailable in local history]";
@@ -15,29 +16,36 @@ pub struct ReasoningReplayProjection {
 
 /// One projection seam for physical requests, context occupancy and cache
 /// diagnostics. A route-selecting provider retains ownership until selection.
-pub(crate) fn prepare_invocation_history(
+pub(crate) fn prepare_invocation_history<'a>(
     provider: &dyn super::LlmProvider,
-    request: &super::CompletionRequest,
-) -> (Vec<Message>, Option<usize>) {
-    let messages = request
-        .messages
-        .iter()
-        .filter(|message| {
-            !message
-                .name
-                .as_deref()
-                .is_some_and(|name| name.starts_with("nexa_screen_"))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    request: &'a super::CompletionRequest,
+) -> (Cow<'a, [Message]>, Option<usize>) {
+    let screen = |message: &Message| {
+        message
+            .name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("nexa_screen_"))
+    };
+    let mut messages = Cow::Borrowed(request.messages.as_slice());
+    if messages.iter().any(screen) {
+        messages.to_mut().retain(|message| !screen(message));
+    }
     let policy = match provider.replay_history_projection(request) {
         super::ReplayHistoryProjection::ProviderSelectedRoute => return (messages, None),
         super::ReplayHistoryProjection::Caller(policy) => policy,
     };
     let mut route = provider.route_snapshot(request);
     route.replay_policy = policy;
-    let projection = prepare_provider_replay_history(&messages, &route);
-    (projection.messages, Some(projection.omitted_units))
+    let (messages, omitted) = project_history(messages, policy, Some(&route));
+    (messages, Some(omitted))
+}
+
+/// Observe a provider-owned projection only after selecting its route.
+pub(crate) fn projected_history<'a>(
+    messages: Cow<'a, [Message]>,
+    route: &RouteSnapshot,
+) -> (Cow<'a, [Message]>, usize) {
+    project_history(messages, route.replay_policy, Some(route))
 }
 
 pub fn sanitize_reasoning_text(value: Option<&str>) -> Option<String> {
@@ -73,14 +81,9 @@ fn compact_visible_conclusion(unit: &[Message]) -> Option<Message> {
                     .tool_calls
                     .as_ref()
                     .is_none_or(|calls| calls.is_empty())
-                && !message.text_content().trim().is_empty()
+                && !message.text_view().trim().is_empty()
         })
-        .map(|message| {
-            Message::text(
-                Role::Assistant,
-                bounded_visible_text(&message.text_content()),
-            )
-        })
+        .map(|message| Message::text(Role::Assistant, bounded_visible_text(&message.text_view())))
 }
 
 /// Return the exclusive end of one assistant/tool replay chain.
@@ -128,185 +131,125 @@ pub fn prepare_reasoning_replay_history(
     messages: &[Message],
     policy: ReasoningReplayPolicy,
 ) -> ReasoningReplayProjection {
-    project_reasoning_history(messages.to_vec(), policy)
-}
-
-fn project_reasoning_history(
-    mut normalized: Vec<Message>,
-    policy: ReasoningReplayPolicy,
-) -> ReasoningReplayProjection {
-    for message in &mut normalized {
-        let reasoning = if policy == ReasoningReplayPolicy::Forbidden {
-            None
-        } else {
-            message
-                .reasoning_content
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty() && *value != LEGACY_MISSING_REASONING_SENTINEL)
-        };
-        if message.reasoning_content.as_deref() != reasoning {
-            let reasoning = reasoning.map(str::to_owned);
-            message.reasoning_content = reasoning;
-        }
-    }
-
-    if !policy.requires_tool_call_payload() {
-        return ReasoningReplayProjection {
-            messages: normalized,
-            omitted_units: 0,
-        };
-    }
-
-    let mut projected = Vec::with_capacity(normalized.len());
-    let mut omitted_units = 0;
-    let mut index = 0;
-    while index < normalized.len() {
-        let message = &normalized[index];
-        let starts_tool_unit = message.role == Role::Assistant
-            && message
-                .tool_calls
-                .as_ref()
-                .is_some_and(|calls| !calls.is_empty());
-        if starts_tool_unit {
-            let end = atomic_tool_replay_unit_end(&normalized, index);
-            let missing_required_payload = normalized[index..end].iter().any(|message| {
-                message.role == Role::Assistant
-                    && message
-                        .tool_calls
-                        .as_ref()
-                        .is_some_and(|calls| !calls.is_empty())
-                    && message.reasoning_content.is_none()
-            });
-            if missing_required_payload {
-                omitted_units += 1;
-                if let Some(conclusion) = compact_visible_conclusion(&normalized[index..end]) {
-                    projected.push(conclusion);
-                }
-                index = end;
-                continue;
-            }
-            projected.extend_from_slice(&normalized[index..end]);
-            index = end;
-            continue;
-        }
-        projected.push(message.clone());
-        index += 1;
-    }
-
+    let (messages, omitted_units) = project_history(Cow::Borrowed(messages), policy, None);
     ReasoningReplayProjection {
-        messages: projected,
+        messages: messages.into_owned(),
         omitted_units,
     }
 }
 
 /// Project history for one concrete provider route. Required replay payloads
-/// must come from a compatible typed envelope; ambiguous legacy strings form
-/// a boundary instead of being reinterpreted as another provider dialect.
+/// must come from a compatible typed envelope. Legacy text cannot stand in for
+/// another provider's typed replay state.
 pub fn prepare_provider_replay_history(
     messages: &[Message],
     route: &RouteSnapshot,
 ) -> ReasoningReplayProjection {
-    let required_payload = route.replay_policy.requires_tool_call_payload();
-    let mut normalized = messages.to_vec();
-    // A hosted read may carry a signed page even when the assistant made no
-    // client calls. Keep its visible answer when the user changes routes.
-    for message in &mut normalized {
-        // Ollama's native thinking stays in its route-bound envelope. Other
-        // codecs must never reinterpret the display text as their own field.
-        if message.provider_turn().is_some_and(|turn| {
+    let (messages, omitted_units) = projected_history(Cow::Borrowed(messages), route);
+    ReasoningReplayProjection {
+        messages: messages.into_owned(),
+        omitted_units,
+    }
+}
+
+fn has_tool_calls(message: &Message) -> bool {
+    message.role == Role::Assistant
+        && message
+            .tool_calls
+            .as_ref()
+            .is_some_and(|calls| !calls.is_empty())
+}
+
+// Share the original snapshots until a concrete normalization or omission is
+// required. A display-only projection must never change the canonical replay.
+fn project_history<'a>(
+    mut messages: Cow<'a, [Message]>,
+    policy: ReasoningReplayPolicy,
+    route: Option<&RouteSnapshot>,
+) -> (Cow<'a, [Message]>, usize) {
+    let required = policy.requires_tool_call_payload();
+    let check_envelope = route.filter(|_| required || policy == ReasoningReplayPolicy::NotRequired);
+    for i in 0..messages.len() {
+        let message = &messages[i];
+        let envelope = route.and_then(|route| message.provider_turn().map(|turn| (turn, route)));
+        // A hosted read can have a signed page without a client tool call.
+        // Keep its visible answer but drop its signature on a route change.
+        let clear = message.tool_calls.as_ref().is_none_or(Vec::is_empty)
+            && envelope.is_some_and(|(turn, route)| !turn.route.same_route_identity(route));
+        let reasoning = if clear || policy == ReasoningReplayPolicy::Forbidden {
+            None
+        } else if let Some((turn, _)) = envelope.filter(|_| check_envelope.is_some()) {
+            turn.replay_payload.reasoning_content_ref()
+        } else if envelope.is_some_and(|(turn, route)| {
             (turn.route.provider_family == "strata" && !turn.route.same_route_identity(route))
                 || matches!(
                     turn.replay_payload,
                     super::provider_turn::ProviderReplayPayload::OllamaThinking(_)
                 )
         }) {
-            message.reasoning_content = None;
-        }
-        if message.tool_calls.as_ref().is_none_or(Vec::is_empty)
-            && message
-                .provider_turn()
-                .is_some_and(|turn| !turn.route.same_route_identity(route))
-        {
-            message.clear_provider_turn();
-            message.reasoning_content = None;
-        }
-    }
-    if !required_payload && route.replay_policy != ReasoningReplayPolicy::NotRequired {
-        return project_reasoning_history(normalized, route.replay_policy);
-    }
-
-    for message in &mut normalized {
-        let reasoning = if let Some(envelope) = message.provider_turn() {
-            envelope.replay_payload.reasoning_content_ref()
+            None
         } else {
             message
                 .reasoning_content
                 .as_deref()
                 .map(str::trim)
-                .filter(|value| !value.is_empty() && *value != LEGACY_MISSING_REASONING_SENTINEL)
+                .filter(|text| !text.is_empty() && *text != LEGACY_MISSING_REASONING_SENTINEL)
         };
-        if message.reasoning_content.as_deref() != reasoning {
+        if clear || message.reasoning_content.as_deref() != reasoning {
             let reasoning = reasoning.map(str::to_owned);
+            let message = &mut messages.to_mut()[i];
+            if clear {
+                message.clear_provider_turn();
+            }
             message.reasoning_content = reasoning;
         }
     }
 
-    let mut projected = Vec::with_capacity(normalized.len());
-    let mut omitted_units = 0;
+    if !required && check_envelope.is_none() {
+        return (messages, 0);
+    }
+    let invalid = |message: &Message| {
+        if !has_tool_calls(message) {
+            return false;
+        }
+        let Some(route) = check_envelope else {
+            return message.reasoning_content.is_none();
+        };
+        let Some(envelope) = message.provider_turn() else {
+            return required;
+        };
+        (required
+            || !matches!(
+                envelope.replay_payload,
+                super::provider_turn::ProviderReplayPayload::None
+            ))
+            && (!envelope.is_compatible_with(route) || !envelope.authorizes_tool_dispatch())
+    };
+    let mut projected = Vec::new();
+    let mut omitted = 0;
+    let mut retained = 0;
     let mut index = 0;
-    while index < normalized.len() {
-        let message = &normalized[index];
-        let starts_tool_unit = message.role == Role::Assistant
-            && message
-                .tool_calls
-                .as_ref()
-                .is_some_and(|calls| !calls.is_empty());
-        if starts_tool_unit {
-            let end = atomic_tool_replay_unit_end(&normalized, index);
-            let invalid_envelope = normalized[index..end].iter().any(|message| {
-                if message.role != Role::Assistant
-                    || message
-                        .tool_calls
-                        .as_ref()
-                        .is_none_or(|calls| calls.is_empty())
-                {
-                    return false;
-                }
-                if required_payload {
-                    message.provider_turn().is_none_or(|envelope| {
-                        !envelope.is_compatible_with(route) || !envelope.authorizes_tool_dispatch()
-                    })
-                } else {
-                    message.provider_turn().is_some_and(|envelope| {
-                        !matches!(
-                            &envelope.replay_payload,
-                            super::provider_turn::ProviderReplayPayload::None
-                        ) && (!envelope.is_compatible_with(route)
-                            || !envelope.authorizes_tool_dispatch())
-                    })
-                }
-            });
-            if invalid_envelope {
-                omitted_units += 1;
-                if let Some(conclusion) = compact_visible_conclusion(&normalized[index..end]) {
-                    projected.push(conclusion);
-                }
-                index = end;
-                continue;
-            }
-            projected.extend_from_slice(&normalized[index..end]);
-            index = end;
+    while index < messages.len() {
+        if !has_tool_calls(&messages[index]) {
+            index += 1;
             continue;
         }
-        projected.push(message.clone());
-        index += 1;
+        let end = atomic_tool_replay_unit_end(&messages, index);
+        if messages[index..end].iter().any(invalid) {
+            omitted += 1;
+            projected.extend_from_slice(&messages[retained..index]);
+            if let Some(conclusion) = compact_visible_conclusion(&messages[index..end]) {
+                projected.push(conclusion);
+            }
+            retained = end;
+        }
+        index = end;
     }
-
-    ReasoningReplayProjection {
-        messages: projected,
-        omitted_units,
+    if omitted == 0 {
+        return (messages, 0);
     }
+    projected.extend_from_slice(&messages[retained..]);
+    (Cow::Owned(projected), omitted)
 }
 
 #[cfg(test)]
