@@ -1253,6 +1253,16 @@
   ,"modelCatalogCached": "Die vorherige Modellliste wird verwendet."
   ,"modelCatalogReady": "Modellliste ist aktuell"
   ,"modelCatalogEmpty": "Für dieses Konto sind keine Modelle verfügbar.",
+  "displaySection": "Schriften und Animationen",
+  "displayMotion": "Animationen der Oberfläche",
+  "displayMotion.system": "Wie im System",
+  "displayMotion.full": "Alle Animationen",
+  "displayMotion.reduce": "Bewegung reduzieren",
+  "displayMotion.systemFull": "Das System lässt Animationen zu.",
+  "displayMotion.systemReduce": "Das System reduziert Animationen.",
+  "displayMotion.fullActive": "Nexa zeigt alle Animationen unabhängig von der Systemeinstellung.",
+  "displayMotion.reduceActive": "Nexa reduziert Animationen unabhängig von der Systemeinstellung.",
+  "displayMotion.themePaused": "Das Design deaktiviert einige Animationen. Mit „Alle Animationen“ werden sie wieder aktiviert.",
   "displayFonts": "Schriftarten",
   "displayFontsDesc": "Schriften für Oberfläche und Code getrennt wählen. Vorgaben funktionieren offline und gelten sofort.",
   "displayUiFont": "Oberfläche und Text",

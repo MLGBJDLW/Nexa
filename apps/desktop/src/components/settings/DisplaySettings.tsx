@@ -7,6 +7,7 @@ import * as api from '../../lib/api';
 import { FONT_PRESETS } from '../../lib/fontCatalog';
 import { useFonts } from '../../lib/FontProvider';
 import { getDisplayPreferences, updateDisplayPreferences, useDisplayPreferences, type StreamingMode } from '../../lib/displayPreferences';
+import { MotionPreferenceField } from './MotionPreferenceField';
 import { Button } from '../ui/Button';
 import { NexaSelect } from '../ui/overlay';
 
@@ -47,7 +48,8 @@ export function DisplaySettings() {
     finally { setBusy(false); }
   }
   return <div data-testid="display-settings" className="space-y-3">
-    <div className="space-y-3">
+    <MotionPreferenceField />
+    <div className="space-y-3 border-t border-border pt-3">
       <p className="text-sm font-medium text-text-primary">{t('settings.displayFonts')}</p>
       <p className="text-xs leading-relaxed text-text-tertiary">{t('settings.displayFontsDesc')}</p>
       <div className="divide-y divide-border/50">

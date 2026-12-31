@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import './lib/motionPreference';
 import { I18nProvider } from './i18n';
 import { MobileApp } from './features/remote/MobileApp';
 import '@fontsource-variable/inter';

@@ -55,6 +55,8 @@ function useBarCharacter(enabled: boolean) {
     subscriptions.forEach((subscription) => void subscription.catch(() => {}));
     const sync = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', sync);
+    // The panel can be restored while this optional avatar is disabled.
+    sync();
     update();
     return () => {
       current = false;

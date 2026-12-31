@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSettingsSurface } from '../../features/settings/packageSettingsSurfaces';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   Bot,
@@ -14,7 +14,7 @@ import {
 import { useTranslation } from '../../i18n';
 import type { OfficeDependencyStatus, OfficeRuntimeReadiness } from '../../lib/api';
 import * as api from '../../lib/api';
-import { getSoftCollapseMotion } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftCollapseMotion } from '../../lib/uiMotion';
 import type { CapabilityPackageView, CapabilityRuntimeCheck } from '../../types/conversation';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';

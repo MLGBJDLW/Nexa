@@ -44,7 +44,7 @@
 @media (max-width: 440px) {
   .remote-phone-tabs:has(> button:nth-child(3)) > button { flex-direction: column; gap: 4px; padding: 7px 2px; font-size: 12px; }
 }
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-nexa-motion="full"]) {
   .mobile-tabs::before { transition: transform var(--motion-duration-deliberate) var(--motion-ease-emphasized); }
   .mobile-tabs > button { transition: color var(--motion-duration-normal) var(--motion-ease-standard); }
 }

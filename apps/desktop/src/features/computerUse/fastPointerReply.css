@@ -67,11 +67,11 @@
   background: var(--color-accent);
   border-radius: 50%;
 }
-@media (prefers-reduced-motion:no-preference){
+@keyframes fast-dot-in {from{opacity:0}to{opacity:1}}
+@keyframes fast-caption-in {from{opacity:.2;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+@keyframes nexa-reveal {from{opacity:0;filter:blur(2px)}to{opacity:1;filter:blur(0)}}
+:where(html[data-nexa-motion="full"]) {
   .fast-reply-line b { animation: nexa-reveal 85ms ease-out both; }
   .fast-reply-line i { animation: fast-dot-in var(--motion-duration-normal) ease-out; }
   .fast-reply-line span { animation: fast-caption-in 120ms ease-out; }
-  @keyframes fast-dot-in {from{opacity:0}to{opacity:1}}
-  @keyframes fast-caption-in {from{opacity:.2;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
-  @keyframes nexa-reveal {from{opacity:0;filter:blur(2px)}to{opacity:1;filter:blur(0)}}
 }

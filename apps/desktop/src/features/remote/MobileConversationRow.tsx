@@ -1,6 +1,7 @@
 import { useDraggable } from '@dnd-kit/core';
 import { Archive, ArchiveRestore, GripVertical, Trash2 } from 'lucide-react';
-import { motion, useIsPresent, usePresenceData, useReducedMotion } from 'framer-motion';
+import { motion, useIsPresent, usePresenceData } from 'framer-motion';
+import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
 import { useTranslation } from '../../i18n';
 import { useEffect, useRef, type ReactNode, type PointerEvent } from 'react';
 

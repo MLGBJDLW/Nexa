@@ -34,6 +34,6 @@ button.inline-source-ref:focus-visible { outline: 2px solid var(--color-accent);
 @media (pointer: coarse) {
   button.inline-source-ref { min-block-size: 30px; margin-block: 2px; }
 }
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-nexa-motion="full"]) {
   button.inline-source-ref { transition: background-color .14s, border-color .14s, color .14s; }
 }

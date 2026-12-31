@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { useReducedMotion } from 'framer-motion';
+import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
 import { useTranslation } from '../../i18n';
 
 interface DiffStatsTickerProps {
@@ -27,7 +27,7 @@ export function RollingCount({ value, className }: { value: number; className?: 
     const previous = String(previousRef.current);
     previousRef.current = count;
     const root = rootRef.current;
-    if (!root || previous === String(count) || shouldReduceMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.visibilityState !== 'visible') return;
+    if (!root || previous === String(count) || shouldReduceMotion || document.visibilityState !== 'visible') return;
     const bounds = root.getBoundingClientRect();
     if (!bounds.width || !bounds.height || bounds.bottom < 0 || bounds.top > window.innerHeight) return;
     const animations: Animation[] = [];

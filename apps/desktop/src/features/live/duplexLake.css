@@ -51,12 +51,12 @@
 .duplex-wave i { height: 40%; width: 2px; border-radius: 2px; background: currentColor; }
 .duplex-wave i:nth-child(even) { height: 70%; }
 .duplex-wave i:nth-child(3) { height: 100%; }
-@media (prefers-reduced-motion: no-preference) {
+@keyframes duplex-wave { to { transform: scaleY(.45); } }
+:where(html[data-nexa-motion="full"]) {
   .duplex-lake, .duplex-water::after, .duplex-lake-meta, .duplex-lake-button, .duplex-lake-footer details, .duplex-lake-footer [role="log"] span {
     transition: color .7s ease-in-out, background-color .7s ease-in-out, border-color .7s ease-in-out;
   }
   button:is(:hover,:focus-visible) .duplex-wave i { animation: duplex-wave .7s ease-in-out infinite alternate; }
   button:is(:hover,:focus-visible) .duplex-wave i:nth-child(even) { animation-delay: -.45s; }
-  @keyframes duplex-wave { to { transform: scaleY(.45); } }
 }
 .duplex-call-chip { position: fixed; top: max(3.5rem, env(safe-area-inset-top)); right: 1rem; z-index: 40; display: flex; align-items: center; gap: .6rem; max-width: min(28rem, calc(100vw - 2rem)); padding: .65rem .85rem; border: 1px solid var(--color-border); border-radius: 1rem; background: var(--color-surface-1); color: var(--color-text-primary); font-size: .82rem; box-shadow: 0 3px 12px #0002; }

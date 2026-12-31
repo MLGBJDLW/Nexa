@@ -1,12 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getReducedMotionPreference, subscribeReducedMotion } from './motionPreference';
 
 /** Project the existing CSS theme, including plugins, into native feedback. */
 export function connectNativeComputerUseAppearance(): () => void {
   if (!('__TAURI_INTERNALS__' in window)) return () => {};
   try { if (getCurrentWindow().label !== 'main') return () => {}; }
   catch { return () => {}; }
-  const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -27,7 +27,7 @@ export function connectNativeComputerUseAppearance(): () => void {
     const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
     const appearance = {
       accent: [red, green, blue],
-      reducedMotion: media.matches || style.getPropertyValue('--theme-duration-scale').trim() === '0',
+      reducedMotion: getReducedMotionPreference() || style.getPropertyValue('--theme-duration-scale').trim() === '0',
     };
     const key = JSON.stringify(appearance);
     if (key === previous) return;
@@ -44,7 +44,7 @@ export function connectNativeComputerUseAppearance(): () => void {
   };
   const observer = new MutationObserver(schedule);
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
-  media.addEventListener('change', schedule);
+  const unsubscribe = subscribeReducedMotion(schedule);
   schedule();
-  return () => { disposed = true; observer.disconnect(); media.removeEventListener('change', schedule); };
+  return () => { disposed = true; observer.disconnect(); unsubscribe(); };
 }

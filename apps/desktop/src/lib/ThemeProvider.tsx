@@ -17,6 +17,7 @@ import {
 import { persistStartupAppearance, snapshotStartupAppearance } from './startupAppearance';
 import { connectEventSubscriptions } from './eventSubscriptions';
 import { connectNativeComputerUseAppearance } from './nativeComputerUseAppearance';
+import { useMotionAdjustedTheme } from './displayPreferences';
 
 interface ThemeContextValue {
   theme: ThemeId;
@@ -54,7 +55,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const registryRevisionRef = useRef(0);
   const mutationSequenceRef = useRef(0);
   const hydrationRef = useRef<Promise<api.AppearanceRegistry> | null>(null);
-  const activeCustomTheme = customThemes.find((profile) => profile.id === activeThemeId);
+  const activeCustomTheme = useMotionAdjustedTheme(customThemes.find((profile) => profile.id === activeThemeId));
   const theme = activeCustomTheme?.baseTheme ?? (isThemeId(activeThemeId) ? activeThemeId : 'dark');
   const content = activeCustomTheme?.content ?? {};
 

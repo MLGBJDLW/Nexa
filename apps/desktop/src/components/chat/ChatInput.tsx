@@ -12,7 +12,8 @@ import {
   NexaSelect,
 } from "../ui/overlay";
 import { TabButton, TabStrip } from "../ui/TabStrip";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
+import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
 import { ArrowUp, CornerDownRight, Square, Paperclip, X, FileText, Workflow, ClipboardList, ChevronDown, ArchiveRestore, Loader2, Command, BrainCircuit, Sparkles, CircleDollarSign, Timer, Users, ShieldCheck, TriangleAlert, Ellipsis } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation, type TranslationKey } from "../../i18n";

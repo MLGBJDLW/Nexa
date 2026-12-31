@@ -39,7 +39,7 @@
 @keyframes image-neural-breathe { 0%, 100% { transform: scale(0.95); } 50% { transform: scale(1.06); } }
 @keyframes image-generation-flow { 0% { transform: translateX(-110%); } 100% { transform: translateX(360%); } }
 .image-generation-activity[data-active='false'] * { animation: none; }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-nexa-motion="reduce"]) {
   .image-generation-activity .image-neural-network *,
   .image-generation-activity .image-generation-track > span { animation: none; }
   .image-neural-links path { stroke-dashoffset: 0; opacity: 0.35; }

@@ -81,7 +81,7 @@
   background: var(--color-text-secondary);
   opacity: .48;
 }
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-nexa-motion="full"]) {
   .mobile-fast .mf-reply-pending i {
     animation: mf-wait 1s ease-in-out infinite;
   }

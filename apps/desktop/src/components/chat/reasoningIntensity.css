@@ -76,10 +76,12 @@
 @media (hover: hover) {
   .nexa-intensity-options button:hover { background: var(--color-surface-2); }
 }
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+@media (hover: hover) {
+:where(html[data-nexa-motion="full"]) {
   .nexa-intensity-options button:hover { transform: translateY(-1px); }
 }
-@media (prefers-reduced-motion: no-preference) {
+}
+:where(html[data-nexa-motion="full"]) {
   .nexa-intensity-options button:active { transform: scale(.97); }
 }
 .nexa-intensity-persistent {
@@ -167,7 +169,7 @@
   68.75%, 81.25% { transform: translateY(-5.7164px); }
   75% { transform: translateY(-6.1875px); opacity: .2; }
 }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-nexa-motion="reduce"]) {
   .nexa-intensity, .nexa-intensity *, .nexa-intensity *::before { transition: none !important; animation: none !important; }
   .nexa-intensity-sheen { display: none; }
 }

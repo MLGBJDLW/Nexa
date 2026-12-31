@@ -1253,6 +1253,16 @@
   ,"modelCatalogCached": "Используется предыдущий список моделей."
   ,"modelCatalogReady": "Список моделей обновлён"
   ,"modelCatalogEmpty": "Для этой учётной записи нет доступных моделей.",
+  "displaySection": "Шрифты и анимация",
+  "displayMotion": "Анимация интерфейса",
+  "displayMotion.system": "Как в системе",
+  "displayMotion.full": "Все эффекты",
+  "displayMotion.reduce": "Уменьшить движение",
+  "displayMotion.systemFull": "В системе включена анимация.",
+  "displayMotion.systemReduce": "В системе уменьшено движение.",
+  "displayMotion.fullActive": "В Nexa включены все эффекты независимо от настроек системы.",
+  "displayMotion.reduceActive": "В Nexa уменьшено движение независимо от настроек системы.",
+  "displayMotion.themePaused": "Тема отключает некоторые эффекты. Выберите «Все эффекты», чтобы вернуть их.",
   "displayFonts": "Шрифты",
   "displayFontsDesc": "Выберите отдельные шрифты для текста и кода. Встроенные шрифты доступны без сети и применяются сразу.",
   "displayUiFont": "Интерфейс и текст",

@@ -27,7 +27,7 @@
   "continueHidden": "メイン画面を隠しても動作",
   "scale": "サイズ",
   "fps": "FPS 上限",
-  "reducedMotion": "動きを減らす",
+  "reducedMotion": "デスクトップペットの動きを減らす",
   "showBubbles": "状態バブルを表示",
   "privacy": "バブルにタスク内容を表示しない",
   "alwaysOnTop": "常に最前面",

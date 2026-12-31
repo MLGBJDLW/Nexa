@@ -1,8 +1,8 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
-import { getSoftDropdownMotion, INSTANT_TRANSITION } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftDropdownMotion, INSTANT_TRANSITION } from '../../lib/uiMotion';
 import { OverlayPortal } from './overlay/OverlayPortal';
 
 const FOCUSABLE_SELECTOR = [

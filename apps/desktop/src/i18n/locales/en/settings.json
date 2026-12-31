@@ -1253,6 +1253,16 @@
   ,"modelCatalogCached": "Using the previous model list."
   ,"modelCatalogReady": "Models up to date"
   ,"modelCatalogEmpty": "No models are available for this account.",
+  "displaySection": "Fonts and motion",
+  "displayMotion": "Interface motion",
+  "displayMotion.system": "Follow system",
+  "displayMotion.full": "Full motion",
+  "displayMotion.reduce": "Reduce motion",
+  "displayMotion.systemFull": "Your system allows animations.",
+  "displayMotion.systemReduce": "Your system reduces animations.",
+  "displayMotion.fullActive": "Nexa keeps animations on, even when the system reduces motion.",
+  "displayMotion.reduceActive": "Nexa reduces animations regardless of the system setting.",
+  "displayMotion.themePaused": "Your theme pauses some animations. Choose Full motion to restore them.",
   "displayFonts": "Fonts",
   "displayFontsDesc": "Choose separate fonts for interface text and code. Presets work offline and apply immediately.",
   "displayUiFont": "Interface and text",

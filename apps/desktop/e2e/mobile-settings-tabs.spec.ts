@@ -92,4 +92,13 @@ test('phone settings animate the selection, keep drafts and respect reduced moti
   await expect(field).toHaveValue('draft-key');
   expect(await tabs.evaluate(el => getComputedStyle(el, '::before').transitionDuration)).toBe('0s');
   expect(await edit.evaluate(el => getComputedStyle(el.closest('.mobile-settings-group')!).animationName)).toBe('none');
+  await sheet.locator('summary').filter({ hasText: 'Interface motion' }).click();
+  const mode = sheet.getByTestId('motion-mode-select');
+  await mode.selectOption('full');
+  await expect(page.locator('html')).toHaveAttribute('data-nexa-motion', 'full');
+  await expect(field).toHaveValue('draft-key');
+  await expect.poll(() => tabs.evaluate(el => getComputedStyle(el, '::before').transitionDuration)).not.toBe('0s');
+  await mode.selectOption('system');
+  await expect(page.locator('html')).toHaveAttribute('data-nexa-motion', 'reduce');
+  expect(await sheet.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
 });

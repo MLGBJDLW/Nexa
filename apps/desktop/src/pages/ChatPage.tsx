@@ -14,7 +14,8 @@ import { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef, use
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate, useLocation } from 'react-router';
 import { Archive, ArchiveRestore, Check, ChevronDown, Globe2, Loader2, Network, Settings, PanelLeftClose, PanelLeftOpen, TerminalSquare, UserRound, Volume2, VolumeX, X } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { useReducedMotionPreference as useReducedMotion } from '../lib/uiMotion';
 import { toast } from 'sonner';
 import { Logo } from '../components/Logo';
 import { useNarrowDock } from '../features/fleet/ChatWorkspaceDock';

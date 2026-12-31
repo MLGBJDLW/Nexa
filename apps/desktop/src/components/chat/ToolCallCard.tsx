@@ -3,7 +3,7 @@ import { RewindableTool } from './ToolStepRewind';
 import type { ReactNode } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { save as showSaveDialog } from '@tauri-apps/plugin-dialog';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import {
   Bot,
@@ -56,7 +56,7 @@ import { McpResultView } from './McpResultView';
 import { useStreamTool } from '../../lib/useStreamSelector';
 import { interactionOperation, interactionPresentation } from '../../lib/streaming/interactionPresentation';
 export { extractToolVisualEvidence } from '../../lib/toolVisualEvidence';
-import { getSoftCollapseMotion } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftCollapseMotion } from '../../lib/uiMotion';
 import type { ToolCallEvent } from '../../lib/streaming/protocol';
 import {
   isPendingToolCallStatus,

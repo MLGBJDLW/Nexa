@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { getReducedMotionPreference, subscribeReducedMotion } from '../../lib/motionPreference';
 import { createLakeSurface } from './lakeSurface';
 import { lakeThemeReader } from './lakePalette';
 import type { LakeScene } from './lakeScenery';
@@ -14,22 +15,22 @@ export function DuplexLake({ microphone, output, scene }: { microphone: Analyser
     const canvasNode = canvas.current!;
     const readTheme = lakeThemeReader(canvasNode);
     let theme = readTheme();
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    let reduced = getReducedMotionPreference();
     const surface = createLakeSurface(canvasNode, theme, initialScene.current, (): void => {
-      if (reduced.matches && !document.hidden) refresh();
+      if (reduced && !document.hidden) refresh();
     });
     if (!surface) return;
     const taps: { x:number; y:number }[] = [];
     const pointers = new Map<number, { fromX:number; fromY:number; x:number; y:number }>();
     const track = (event: PointerEvent) => {
-      if (reduced.matches || document.hidden) return;
+      if (reduced || document.hidden) return;
       const x = event.offsetX, y = event.offsetY;
       const point = pointers.get(event.pointerId);
       if (point) { point.x = x; point.y = y; }
       else pointers.set(event.pointerId, { fromX:x, fromY:y, x, y });
     };
     const tap = (event: PointerEvent) => {
-      if (event.button !== 0 || reduced.matches || document.hidden) return;
+      if (event.button !== 0 || reduced || document.hidden) return;
       pointers.delete(event.pointerId);
       track(event);
       if (taps.length < 4) taps.push({ x:event.offsetX, y:event.offsetY });
@@ -74,7 +75,7 @@ export function DuplexLake({ microphone, output, scene }: { microphone: Analyser
       pointers.clear(); taps.length = 0;
       last = null;
       if (document.hidden) return;
-      if (reduced.matches) {
+      if (reduced) {
         elapsed = Math.max(elapsed, 1.34);
         surface.draw(elapsed, 0, 0, true);
       } else frame = requestAnimationFrame(animate);
@@ -85,8 +86,8 @@ export function DuplexLake({ microphone, output, scene }: { microphone: Analyser
       refresh();
     };
     switchScene.current = next => {
-      surface.setScene(next, reduced.matches || document.hidden);
-      if (reduced.matches) refresh();
+      surface.setScene(next, reduced || document.hidden);
+      if (reduced) refresh();
     };
     const observer = new ResizeObserver(resize);
     observer.observe(canvasNode);
@@ -94,8 +95,8 @@ export function DuplexLake({ microphone, output, scene }: { microphone: Analyser
       const next = readTheme();
       if (theme === next) return;
       theme = next;
-      surface.setTheme(next, reduced.matches || document.hidden);
-      if (reduced.matches) refresh();
+      surface.setTheme(next, reduced || document.hidden);
+      if (reduced) refresh();
     };
     const appearance = new MutationObserver(syncTheme);
     const attributes = {attributes:true, attributeFilter:['class','style','data-theme-mode','data-themed','data-custom-theme']};
@@ -104,7 +105,10 @@ export function DuplexLake({ microphone, output, scene }: { microphone: Analyser
     if (phone) appearance.observe(phone, attributes);
     const scheme = matchMedia('(prefers-color-scheme: dark)');
     scheme.addEventListener('change', syncTheme);
-    reduced.addEventListener('change', refresh);
+    const unsubscribe = subscribeReducedMotion(() => {
+      reduced = getReducedMotionPreference();
+      refresh();
+    });
     document.addEventListener('visibilitychange', refresh);
     resize();
     return () => {
@@ -117,7 +121,7 @@ export function DuplexLake({ microphone, output, scene }: { microphone: Analyser
       canvasNode.removeEventListener('pointerup', release);
       canvasNode.removeEventListener('pointercancel', release);
       scheme.removeEventListener('change', syncTheme);
-      reduced.removeEventListener('change', refresh);
+      unsubscribe();
       document.removeEventListener('visibilitychange', refresh);
       canvasNode.width = canvasNode.height = 1;
     };

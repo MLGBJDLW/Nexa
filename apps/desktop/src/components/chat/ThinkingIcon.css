@@ -14,7 +14,7 @@
   100% { stroke-dashoffset: 0; opacity: 0; }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-nexa-motion="reduce"]) {
   .thinking-brain[data-active='true'] .thinking-brain-outline { opacity: 1; }
   .thinking-brain-ink { display: none; }
   .thinking-brain-ink path { animation: none; }

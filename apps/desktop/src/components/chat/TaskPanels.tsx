@@ -3,6 +3,7 @@ import { ConversationScheduleBadge, ConversationSchedules } from "./Conversation
 import { AlertTriangle, CheckCircle2, ChevronDown, Circle, ClipboardList, GitBranch, Loader2, ShieldCheck, Target, XCircle } from 'lucide-react';
 import { advisorPending, type AdvisorReceipt } from '../../lib/streaming/taskTimeline';
 import { workerReceipt, workerText } from '../../lib/workerLabels';
+import { getReducedMotionPreference } from '../../lib/motionPreference';
 import {
   useCallback,
   useEffect,
@@ -420,8 +421,7 @@ export function PlanProgressPanel({
       suppressClickRef.current = false;
     }, 0);
 
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduceMotion || typeof element.animate !== 'function') {
+    if (getReducedMotionPreference() || typeof element.animate !== 'function') {
       element.style.transform = '';
       element.style.willChange = '';
       return;

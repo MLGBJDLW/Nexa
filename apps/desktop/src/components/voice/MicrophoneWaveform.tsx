@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { useReducedMotion } from 'framer-motion';
+import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
 
 import { computeWaveformBars, smoothWaveformBars, toBarHeights } from '../../features/voice/waveform';
 

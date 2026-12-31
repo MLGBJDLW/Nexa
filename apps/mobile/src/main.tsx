@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import '../../desktop/src/lib/motionPreference';
 import { I18nProvider } from '../../desktop/src/i18n';
 import { applyTheme, getInitialTheme } from '../../desktop/src/lib/theme';
 import './mobile.css';

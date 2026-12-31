@@ -1253,6 +1253,16 @@
   ,"modelCatalogCached": "Se usa la lista anterior."
   ,"modelCatalogReady": "Modelos actualizados"
   ,"modelCatalogEmpty": "No hay modelos disponibles para esta cuenta.",
+  "displaySection": "Fuentes y movimiento",
+  "displayMotion": "Movimiento de la interfaz",
+  "displayMotion.system": "Usar el ajuste del sistema",
+  "displayMotion.full": "Movimiento completo",
+  "displayMotion.reduce": "Reducir movimiento",
+  "displayMotion.systemFull": "El sistema permite las animaciones.",
+  "displayMotion.systemReduce": "El sistema reduce las animaciones.",
+  "displayMotion.fullActive": "Nexa mantiene las animaciones activas aunque el sistema reduzca el movimiento.",
+  "displayMotion.reduceActive": "Nexa reduce las animaciones independientemente del ajuste del sistema.",
+  "displayMotion.themePaused": "El tema desactiva algunas animaciones. Elige «Movimiento completo» para recuperarlas.",
   "displayFonts": "Fuentes",
   "displayFontsDesc": "Elige fuentes independientes para el texto y el código. Los ajustes funcionan sin conexión y se aplican al instante.",
   "displayUiFont": "Interfaz y texto",

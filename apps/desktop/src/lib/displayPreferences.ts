@@ -1,38 +1,19 @@
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
+import { getDisplayPreferences, subscribeDisplayPreferences } from './displayPreferenceStore';
+import type { CustomThemeDefinition } from './themeProfile';
 
-import type { StreamingMode } from './streaming/textPresentation';
-export type { StreamingMode } from './streaming/textPresentation';
-export interface DisplayPreferences {
-  uiFontId: string;
-  codeFontId: string;
-  streamingMode: StreamingMode;
-  reasoningControl: 'list' | 'slider';
+export { getDisplayPreferences, updateDisplayPreferences } from './displayPreferenceStore';
+export type { DisplayPreferences, MotionMode, StreamingMode } from './displayPreferenceStore';
+
+export const useDisplayPreferences = () =>
+  useSyncExternalStore(subscribeDisplayPreferences, getDisplayPreferences, getDisplayPreferences);
+
+/** Full motion can resume a theme that paused animations, without modifying
+ * the installed profile or overriding any nonzero timing multiplier. */
+export function useMotionAdjustedTheme(theme?: CustomThemeDefinition) {
+  const resume = useSyncExternalStore(subscribeDisplayPreferences,
+    () => theme?.motion.durationScale === 0 && getDisplayPreferences().motionMode === 'full', () => false);
+  return useMemo(() => resume && theme
+    ? { ...theme, motion: { ...theme.motion, durationScale: 1 } }
+    : theme, [resume, theme]);
 }
-const KEY = 'nexa-display-preferences';
-const defaults: DisplayPreferences = { uiFontId: 'theme', codeFontId: 'theme', streamingMode: 'balanced', reasoningControl: 'list' };
-function read(): DisplayPreferences {
-  try {
-    const value = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<DisplayPreferences>;
-    return {
-      uiFontId: typeof value.uiFontId === 'string' ? value.uiFontId : 'theme',
-      codeFontId: typeof value.codeFontId === 'string' ? value.codeFontId : 'theme',
-      streamingMode: ['chunked', 'balanced', 'smooth'].includes(value.streamingMode ?? '') ? value.streamingMode! : 'balanced',
-      reasoningControl: value.reasoningControl === 'slider' ? 'slider' : 'list',
-    };
-  } catch { return defaults; }
-}
-let preferences = read();
-const listeners = new Set<() => void>();
-const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-export const getDisplayPreferences = () => preferences;
-export function updateDisplayPreferences(patch: Partial<DisplayPreferences>) {
-  preferences = { ...preferences, ...patch };
-  try { localStorage.setItem(KEY, JSON.stringify(preferences)); } catch { /* Current session still works. */ }
-  listeners.forEach(listener => listener());
-}
-if (typeof window !== 'undefined') window.addEventListener('storage', event => {
-  if (event.key !== KEY && event.key !== null) return;
-  preferences = read();
-  listeners.forEach(listener => listener());
-});
-export const useDisplayPreferences = () => useSyncExternalStore(subscribe, getDisplayPreferences);

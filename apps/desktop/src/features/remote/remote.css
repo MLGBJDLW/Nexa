@@ -107,7 +107,7 @@ html[data-remote='true'] textarea {
   color: var(--color-danger); border-radius: 14px; overflow-wrap: anywhere;
 }
 .remote-attachment-error span { max-height: 5.5em; overflow: auto; padding-block: 6px; }
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-nexa-motion="full"]) {
   .remote-draft-file { animation: remote-file-enter 180ms cubic-bezier(.16,1,.3,1); }
 }
 @keyframes remote-file-enter { from { opacity: 0; transform: translateY(5px) scale(.98); } }

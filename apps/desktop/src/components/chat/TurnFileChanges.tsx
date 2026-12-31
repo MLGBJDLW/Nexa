@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronRight, FileDiff, Loader2 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
 import { useTranslation } from '../../i18n';
 import { getTurnFileDiff, type TurnFileChange, type TurnFileChangeSummary } from '../../lib/api';
 import { RollingCount } from './DiffStatsTicker';

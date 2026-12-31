@@ -27,7 +27,7 @@
 @keyframes download-bar-travel { to { transform: translateX(185%); } }
 @keyframes update-package { 0%, 100% { transform: scale(.9); opacity: .6; } 50% { transform: scale(1); opacity: 1; } }
 @keyframes update-ready { from { transform: scale(.65); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-nexa-motion="reduce"]) {
   .download-bar-pending, .update-activity *, .update-activity *::before { animation: none !important; transition: none !important; }
   .update-activity-layer { will-change: auto; }
 }

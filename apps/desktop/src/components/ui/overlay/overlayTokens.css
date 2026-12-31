@@ -179,7 +179,7 @@
   to { opacity: 0; transform: translate3d(0, 2px, 0); }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-nexa-motion="reduce"]) {
   .nexa-select-trigger, .nexa-select-chevron, .nexa-overlay-item { transition: none; }
   .nexa-overlay-content,
   .nexa-overlay-content[data-state='closed'] {

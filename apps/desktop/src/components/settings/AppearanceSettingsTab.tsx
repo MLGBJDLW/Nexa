@@ -152,7 +152,7 @@ export function AppearanceSettingsTab({
 
         {appConfig && <ShellSettingsPanel config={appConfig} saving={appConfigLoading} onChange={onAppConfigChange} onSave={() => onAppConfigSave()} />}
 
-        <CollapsiblePanel title={t('settings.displayFonts')} description={t('settings.displayStreaming')} testId="display-preferences">
+        <CollapsiblePanel title={t('settings.displaySection')} description={t('settings.displayStreaming')} testId="display-preferences">
           <DisplaySettings />
         </CollapsiblePanel>
 

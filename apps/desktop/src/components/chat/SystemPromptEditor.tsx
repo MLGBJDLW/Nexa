@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { ScrollText, Check, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import * as api from '../../lib/api';
-import { getSoftDropdownMotion } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftDropdownMotion } from '../../lib/uiMotion';
 import { toast } from 'sonner';
 
 interface SystemPromptEditorProps {

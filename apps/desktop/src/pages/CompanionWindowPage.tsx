@@ -30,6 +30,7 @@ import {
 import { useTranslation } from '../i18n';
 import * as api from '../lib/api';
 import { connectEventSubscriptions } from '../lib/eventSubscriptions';
+import { useReducedMotionPreference } from '../lib/uiMotion';
 import type { CompanionSettings } from '../types/conversation';
 import './CompanionWindow.css';
 
@@ -83,7 +84,7 @@ export function CompanionWindowPage() {
   const longPressOpenedMenu = useRef(false);
   const actionPending = useRef(false);
   const [visible, setVisible] = useState(false);
-  const [systemReducedMotion, setSystemReducedMotion] = useState(false);
+  const appReducedMotion = useReducedMotionPreference();
   const [mainWindowVisible, setMainWindowVisible] = useState<boolean | null>(null);
   const [lookDirection, setLookDirection] = useState<number | null>(null);
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden');
@@ -268,16 +269,9 @@ export function CompanionWindowPage() {
     settings.activeRunPolicy, settings.pinnedRunId, settings.pinnedProjectId, refreshProjection, suspendProjection]);
 
   useEffect(() => {
-    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => setSystemReducedMotion(query.matches);
-    update();
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
-
-  useEffect(() => {
     const update = () => setPageVisible(document.visibilityState !== 'hidden');
     document.addEventListener('visibilitychange', update);
+    update();
     return () => document.removeEventListener('visibilitychange', update);
   }, []);
 
@@ -332,6 +326,15 @@ export function CompanionWindowPage() {
   }, [stableProjection?.runId, stableProjection?.state, stableProjection?.terminal]);
 
   useEffect(() => {
+    let disposed = false;
+    let observed = false;
+    const syncVisibility = (shown: boolean) => {
+      explicitlyHidden.current = !shown;
+      setVisible(shown);
+      if (!shown && displayMode.current !== 'during_tasks') suspendProjection();
+      if (shown && projectionDirty.current) void refreshProjection();
+      if (!shown) setContextMenuOpen(false);
+    };
     const connection = connectEventSubscriptions([
       active => listen('companion://projection-changed', () => {
         if (!active()) return;
@@ -342,15 +345,22 @@ export function CompanionWindowPage() {
       active => listen('companion://catalog-changed', () => { if (active()) void loadRuntime(); }),
       active => listen<boolean>('companion://visibility', event => {
         if (!active()) return;
-        explicitlyHidden.current = !event.payload;
-        setVisible(event.payload);
-        if (!event.payload && displayMode.current !== 'during_tasks') suspendProjection();
-        if (event.payload && projectionDirty.current) void refreshProjection();
-        if (!event.payload) setContextMenuOpen(false);
+        observed = true;
+        syncVisibility(event.payload);
       }),
       active => listen<boolean>('companion://main-visibility', event => { if (active()) setMainWindowVisible(event.payload); }),
-    ], state => { if (state.status === 'error') setFailedAction(true); });
-    return connection.stop;
+    ], state => {
+      if (state.status === 'error') setFailedAction(true);
+      if (state.status === 'connecting') observed = false;
+      if (state.status === 'ready' && !observed) {
+        // An already visible native window emits no new show event when its
+        // WebView reloads. A pending startup show must remain pending.
+        void api.getCompanionWindowDiagnostics().then(info => {
+          if (!disposed && !observed && info?.visible) syncVisibility(true);
+        }).catch(() => { /* Subsequent native events still own visibility. */ });
+      }
+    });
+    return () => { disposed = true; connection.stop(); };
   }, [loadRuntime, canReadProjection, refreshProjection, scheduleProjectionRefresh, suspendProjection]);
 
   useEffect(() => {
@@ -409,7 +419,7 @@ export function CompanionWindowPage() {
   const stableState = terminalAnimationConsumed ? 'idle' : stableProjection?.state ?? 'idle';
   const effectiveBehavior = behavior === 'idle' || (behavior === 'hovering' && stableState !== 'idle')
     ? taskBehavior(stableState) : behavior;
-  const reducedMotion = settings.reducedMotion || systemReducedMotion;
+  const reducedMotion = settings.reducedMotion || appReducedMotion;
   const motionActive = settings.enabled && visible && pageVisible && !contextMenuOpen && !motionPaused;
 
   useEffect(() => {

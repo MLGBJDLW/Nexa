@@ -233,6 +233,14 @@ test('rail icons respond to focus, hover and repeated clicks without moving thei
   await settings.hover();
   expect(await settings.locator('svg').evaluate(icon => icon.getAnimations().length)).toBe(0);
   expect(await chat.locator('svg').evaluate(icon => icon.getAnimations().length)).toBe(0);
+
+  await page.evaluate(async () => {
+    const store = '/src/lib/displayPreferenceStore.ts';
+    (await import(/* @vite-ignore */ store)).updateDisplayPreferences({ motionMode: 'full' });
+  });
+  await chat.hover();
+  expect(await chat.locator('svg').evaluate(icon =>
+    icon.getAnimations().some(animation => animation.id === 'rail-gesture'))).toBe(true);
 });
 
 test('themed workspace radial menu keeps editing menus, fits edges and executes existing commands', async ({ page }, info) => {
@@ -392,5 +400,9 @@ test('hydrates the startup surface from the last validated theme snapshot before
       scheme: document.documentElement.style.colorScheme,
     };
   })).toEqual({ canvas: '#fef3c7', accent: '#d97706', scheme: 'light' });
-
+  const canvas = splash.locator('nexa-loading-mark canvas');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(canvas).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect(canvas).toHaveCount(1);
 });
