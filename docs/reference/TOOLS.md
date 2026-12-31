@@ -88,7 +88,7 @@ and [subscription execution](../guides/SUBSCRIPTION_AGENTS.md).
 | [`manage_source`](../../crates/core/prompts/tools/manage_source.json) | Add, remove, or refresh knowledge source directories |
 | [`manage_user_memory`](../../crates/core/prompts/tools/manage_user_memory.json) | List, search, record, update, or delete cross-session user memories |
 | [`mcp_context`](../../crates/core/prompts/tools/mcp_context.json) | Discover MCP resources, URI templates and prompt templates |
-| [`office_artifact`](../../crates/core/prompts/tools/office_artifact.json) | Inspect, assess, create, edit, verify, publish, discard, or restore DOCX, XLSX, and PPTX artifacts through Nexa's transactional OfficeArtifactEngine |
+| [`office_artifact`](../../crates/core/prompts/tools/office_artifact.json) | Inspect, assess, create, edit, verify, publish, discard, or restore DOCX, XLSX, and PPTX through Nexa's OfficeArtifactEngine |
 | [`open_in_nexa`](../../crates/core/prompts/tools/open_in_nexa.json) | Open an authorized local file inside Nexa |
 | [`prepare_document_tools`](../../crates/core/prompts/tools/prepare_document_tools.json) | Check or prepare the local Python-backed document tools used by the Office skills |
 | [`project_tool`](../../crates/core/prompts/tools/project_tool.json) | Discover, describe, and run source-scoped project-local tool manifests |
@@ -603,7 +603,7 @@ Do not use `create_file` for DOCX/XLSX/PPTX/PDF. Use `office_artifact` for DOCX/
 
 ### `office_artifact`
 
-The preferred DOCX/XLSX/PPTX lifecycle is `capabilities`/`assess` → `execute` → `decide` → optional `restore`. `execute` creates a validated candidate by default and does not touch the destination. `decide: publish` atomically publishes it and returns a receipt; `restore` refuses to overwrite a destination that changed after publication.
+For an existing document, begin with `inspect`. Compare its SHA-256 and the targeted text or cell against the preview before editing. The preferred DOCX/XLSX/PPTX lifecycle is `capabilities`/`assess` → `execute` → `decide` → optional `restore`. `execute` creates a validated candidate by default and does not touch the destination. `decide: publish` atomically publishes it and returns a receipt; `restore` refuses to overwrite a destination that changed after publication.
 
 Calls require `action` and `workspace_root`; action-specific request shapes and
 live-host operations are defined in the
@@ -611,7 +611,22 @@ live-host operations are defined in the
 [Office add-in guide](../../integrations/office-addin/README.md) covers its separate
 pairing and deployment path.
 
-Requests use `requestVersion: 2`, a format and intent, typed operations, optional `preconditions.sourceSha256`, and explicit guarantees (`quality`, `preservation`, `calculation`, `render`). Inline validation requires `contractVersion: 2`; all schema fields are closed and unknown fields fail. `quality: publish` requires candidate-SHA-bound rendered evidence. `quality: native` and XLSX `calculation: native` require Microsoft Office COM. LibreOffice recalculation is labeled `compatible`, never Excel-native.
+Requests use `requestVersion: 2`, a format and intent, typed operations, `preconditions.sourceSha256` for modification and verification, and explicit guarantees (`quality`, `preservation`, `calculation`, `render`). Inline validation requires `contractVersion: 2`; all schema fields are closed and unknown fields fail. `quality: publish` requires candidate-SHA-bound rendered evidence. `quality: native` and XLSX `calculation: native` require Microsoft Office COM. LibreOffice recalculation is labeled `compatible`, never Excel-native.
+
+For creation, pass the specification inline or use a file within the authorized
+workspace. Keep helper scripts in a private task directory under .nexa. The
+engine applies follow-up operations to the candidate in order. Publish only
+the requested file by default. Execution manifests, validation results and
+restore receipts stay in .nexa unless the caller explicitly requests a
+delivery manifest. A failed operation or a changed source stops publication.
+
+When editing an existing file, qualify text matches by their location when
+possible. Word can retain run formatting across replacements and tracked
+changes. Sheets support targeted edits and range operations. Changing a
+number format preserves other cell styling. PowerPoint edits can verify
+expected text and address a specific shape, paragraph or table cell. Check
+the candidate and its change report before publishing, especially after
+a replacement that crosses multiple runs.
 
 The adapter contract reports local Open XML, LibreOffice-compatible, Windows COM, and disconnected Office.js-live surfaces separately. A local `.nexa/office-adapters/*.json` declaration is schema-validated and discoverable but is not executable merely because it exists. Live Office.js requires a separately authorized host session and exposes only the typed operations declared by that host: Word text/comments/change tracking/content controls, Excel ranges/tables/charts/calculation, and PowerPoint slides/text boxes/geometric shapes. Production deployment pins one exact HTTPS add-in origin and requires a user- or IT-provisioned trusted loopback certificate; Nexa never mutates the certificate trust store. Native Word/Excel/PowerPoint acceptance remains a separate environment-dependent check. The release workflow does not run or require a self-hosted Office acceptance job; hosted Office smoke tests do not establish native application acceptance.
 
