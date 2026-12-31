@@ -2146,6 +2146,31 @@ return count"#;
             .await
             .unwrap();
         session.input.config.tool_approval_mode = crate::approval::ToolApprovalMode::AllowAll;
+        let late = session.execute(call("late", 3)).await.unwrap().result;
+        assert!(late.is_error);
+        assert_eq!(late.artifacts.unwrap()["sideEffect"], "not_started");
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let session = Arc::new(session);
+        let inbox = crate::runtime::SteeringReadiness::starting();
+        inbox.bind_external_tools(&session);
+        let (tx, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+        inbox
+            .enqueue(&tx, AgentSteeringMessage::text("second correction"))
+            .unwrap();
+        assert!(inbox
+            .resume_external_tools(&session, &incoming)
+            .is_cancelled());
+        assert!(incoming.try_recv().is_ok());
+        let scope = inbox.resume_external_tools(&session, &incoming);
+        assert!(!scope.is_cancelled());
+        assert!(
+            session
+                .execute(call("late", 3))
+                .await
+                .unwrap()
+                .result
+                .is_error
+        );
         assert!(
             session
                 .execute(call("obsolete", 1))
@@ -2170,6 +2195,10 @@ return count"#;
             .unwrap();
         assert_eq!(history[2].tool_call_id.as_deref(), Some("obsolete"));
         assert_eq!(history[3].content, "new scope");
+        inbox
+            .enqueue(&tx, AgentSteeringMessage::text("stop the old scope"))
+            .unwrap();
+        assert!(scope.is_cancelled());
     }
 
     #[tokio::test]
@@ -2699,18 +2728,22 @@ impl ExternalToolSession {
         self.tool_cancellation.cancel();
     }
 
-    /// The protocol driver can accept a correction while a callback owns
-    /// the transcript lock. Interrupt only the callbacks admitted so far.
-    /// They still return normal receipts to the peer and idempotency ledger.
+    // Keep the cancelled generation installed while the peer applies input.
+    // Callbacks already waiting for the transcript keep their old token even
+    // after a later acknowledgement reopens admission.
+    pub(crate) fn dispatch_scope(&self, resume: bool) -> CancellationToken {
+        let mut active = self
+            .dispatch_cancellation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if resume && active.is_cancelled() {
+            *active = self.tool_cancellation.child_token();
+        }
+        active.clone()
+    }
+
     pub fn interrupt_tools_for_steering(&self) {
-        let previous = {
-            let mut active = self
-                .dispatch_cancellation
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            std::mem::replace(&mut *active, self.tool_cancellation.child_token())
-        };
-        previous.cancel();
+        self.dispatch_scope(false).cancel();
         self.interrupt_delegated_wait();
     }
 
@@ -2772,11 +2805,7 @@ impl ExternalToolSession {
 
     pub async fn execute(&self, call: ToolCallRequest) -> Result<ExternalToolOutput, CoreError> {
         self.privacy_lease.ensure_current()?;
-        let dispatch = self
-            .dispatch_cancellation
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let dispatch = self.dispatch_scope(false);
         tokio::select! {
             biased;
             _ = self.privacy_lease.cancelled() => Err(CoreError::Cancelled("Privacy settings changed before the tool result could be released".into())),
@@ -2827,6 +2856,21 @@ impl ExternalToolSession {
                     "Upstream reused a tool call ID with different arguments".into(),
                 ));
             }
+            return Ok(ExternalToolOutput {
+                result,
+                visual_parts: Vec::new(),
+            });
+        }
+        if dispatch_cancel.is_cancelled() {
+            // Preserve a negative receipt across retries using the same call
+            // ID. A rejected callback never consumes a tool round or approval.
+            let result = ToolResult {
+                call_id: call.id.clone(),
+                content: "Skipped before execution because the user changed the task. Follow the corrected request.".into(),
+                is_error: true,
+                artifacts: Some(serde_json::json!({"code":"tool_steered","sideEffect":"not_started"})),
+            };
+            state.completed.insert(&call.id, &signature, &result)?;
             return Ok(ExternalToolOutput {
                 result,
                 visual_parts: Vec::new(),

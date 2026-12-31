@@ -831,6 +831,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                 tier,
             );
             let response = wire.request("turn/start", params).await?;
+            turn.resume_tool_scope();
             response
                 .pointer("/turn/id")
                 .and_then(Value::as_str)
@@ -916,6 +917,9 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                         if message.get("method").is_none() {
                             if let Some(content) = replies.remove(&id) {
                                 rpc_result(message,"turn/steer")?;
+                                if replies.is_empty() && steering_queue.is_empty() {
+                                    turn.resume_tool_scope();
+                                }
                                 turn.events.send(AgentEvent::Steering {content}).await.map_err(protocol_error)?;
                             }
                             continue;
@@ -980,6 +984,9 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                         };
                         if turn.cancellation.is_cancelled() { return Err(CoreError::Cancelled("Stopped by user".into())); }
                         let response = wire.request("turn/start", turn_start_params(&thread_id, input, effort.as_ref(), tier.as_deref())).await?;
+                        if steering_queue.is_empty() {
+                            turn.resume_tool_scope();
+                        }
                         turn_start_output_tokens = projection.usage.completion_tokens;
                         turn_usage_observed = false;
                         turn_id = response.pointer("/turn/id").and_then(Value::as_str).ok_or_else(|| protocol_error("Codex created no continuation turn"))?.to_string();

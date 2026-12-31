@@ -108,6 +108,14 @@ struct PreparedTurn {
 }
 
 impl PreparedTurn {
+    // Native services and host tools use the same generation. Resume only
+    // after the driver has no unconfirmed or locally queued corrections.
+    fn resume_tool_scope(&mut self) {
+        self.files.cancellation = self
+            .steering_readiness
+            .resume_external_tools(self.transcript.nexa_tools(), &self.steering);
+    }
+
     /// Authenticated native runtimes own sampling. Start assigned workers
     /// through the host dispatcher before the first sample so the actor can
     /// work concurrently and join the same handles at its answer boundary.

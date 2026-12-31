@@ -202,6 +202,16 @@ for line in sys.stdin:
             reply(message, {"outcome":"promptRequired", "reason":"noRunningTurn"})
         else:
             assert mode == "steer_live"
+            # The old prompt races the steering receipt. Neither a file
+            # service nor a fresh approval can slip through in this window.
+            for request_id, service in (("late-write", "fs/write_text_file"), ("late-terminal", "terminal/create"), ("late-permission", "session/request_permission")):
+                emit({"id":request_id, "method":service, "params":{"sessionId":session}})
+                rejected = json.loads(sys.stdin.readline())
+                assert rejected["id"] == request_id
+                if service == "session/request_permission":
+                    assert rejected["result"]["outcome"]["outcome"] == "cancelled"
+                else:
+                    assert rejected["error"]["code"] == -32800
             reply(message, {"outcome":"injected"})
             update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" corrected answer"}})
             reply(pending, {"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":3,"totalTokens":5}})

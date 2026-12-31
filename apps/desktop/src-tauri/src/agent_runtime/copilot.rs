@@ -430,6 +430,9 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
             // subscriber queue. Ephemeral idle cannot be recovered by replaying
             // persisted messages after lag. The host cancellation token owns
             // deadlines; do not accidentally adopt the SDK's 60-second default.
+            if steering.is_empty() {
+                turn.resume_tool_scope();
+            }
             let operation = session.send_and_wait(next.with_wait_timeout(Duration::from_secs(u32::MAX as u64)));
             tokio::pin!(operation);
             let mut completed = None;
@@ -489,6 +492,9 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                                 if !immediate_receipts.is_empty() { idle_receipt_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(25)); }
                             } else if event.event_type == "user.message" && immediate_receipts.front().is_some_and(|(id, text)| event.id == *id || event.data["content"].as_str() == Some(text)) {
                                 immediate_receipts.pop_front();
+                                if immediate_receipts.is_empty() && steering.is_empty() {
+                                    turn.resume_tool_scope();
+                                }
                                 idle_receipt_deadline = None;
                                 idle_observed = false;
                                 native_active = true;

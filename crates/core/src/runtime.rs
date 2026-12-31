@@ -90,6 +90,20 @@ impl SteeringReadiness {
         message: AgentSteeringMessage,
     ) -> Result<(), CoreError> {
         let _admission = self.admission();
+        // Fence the old scope before waking the driver. External tool servers
+        // can otherwise run a late callback while the driver is writing to
+        // its peer. Leave delegated cancellation to the driver outside the
+        // sender's lifecycle lock.
+        if !sender.is_closed() {
+            if let Some(tools) = self
+                .0
+                .as_ref()
+                .and_then(|inbox| inbox.tools.get())
+                .and_then(Weak::upgrade)
+            {
+                tools.dispatch_scope(false).cancel();
+            }
+        }
         sender.send(message).map_err(|error| {
             if let Some(receipt) = error.0.receipt {
                 receipt.release();
@@ -98,6 +112,17 @@ impl SteeringReadiness {
                 "Agent turn is no longer accepting steering messages.".to_string(),
             )
         })
+    }
+
+    /// After all locally buffered corrections have been acknowledged, a
+    /// concurrently enqueued correction must still keep admission closed.
+    pub fn resume_external_tools(
+        &self,
+        tools: &ExternalToolSession,
+        receiver: &tokio::sync::mpsc::UnboundedReceiver<AgentSteeringMessage>,
+    ) -> CancellationToken {
+        let _admission = self.admission();
+        tools.dispatch_scope(receiver.is_empty())
     }
 
     /// An accepted correction keeps the receiver open for its continuation.

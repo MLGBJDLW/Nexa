@@ -933,7 +933,9 @@ async fn drive(
     type ServiceResult =
         std::pin::Pin<Box<dyn std::future::Future<Output = (Value, Result<Value>)> + Send>>;
     let mut pending_services = FuturesUnordered::<ServiceResult>::new();
-    turn.files.cancellation = turn.cancellation.child_token();
+    if steering.is_empty() {
+        turn.resume_tool_scope();
+    }
     let mut terminal_tick = tokio::time::interval(std::time::Duration::from_millis(250));
     terminal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -1008,8 +1010,6 @@ async fn drive(
                         Some(item) => {
                             let allow_images = session.images && native_command(&item.content, &session.commands).is_none();
                             if turn.can_deliver_steering(&item, allow_images).await? {
-                                turn.files.cancellation.cancel();
-                                turn.files.cancellation = turn.cancellation.child_token();
                                 steering.push_back(item);
                             }
                         }
@@ -1057,7 +1057,10 @@ async fn drive(
                 }
                 // Requests can already be in transit when the steering cancellation
                 // reaches the peer. Do not start new effects or show stale approvals.
-                if cancelled_for_steering {
+                if cancelled_for_steering
+                    || !steering.is_empty()
+                    || turn.files.cancellation.is_cancelled()
+                {
                     let response = if method == "session/request_permission" {
                         json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":{"outcome":"cancelled"}}})
                     } else {
@@ -1258,9 +1261,15 @@ async fn drive(
             match result["outcome"].as_str() {
                 Some("injected") => {
                     let item = turn.persist_queued_steering(steering, None).await?;
+                    if steering.is_empty() {
+                        turn.resume_tool_scope();
+                    }
                     turn.events.send(AgentEvent::Steering { content: item.content }).await.map_err(error)?;
                 }
-                Some("promptRequired") => waiting_for_idle = true,
+                Some("promptRequired") => {
+                    waiting_for_idle = true;
+                    steering_deadline = Some(tokio::time::Instant::now() + transport::RPC_TIMEOUT);
+                }
                 // Older adapters may start a detached turn in this race. Its input
                 // was consumed; replaying it as a new prompt could duplicate effects.
                 Some("startedNewTurn") => return Err(error("The adapter started an untracked continuation; check its session before continuing")),
@@ -1422,6 +1431,9 @@ async fn drive(
         waiting = true;
         prompt_started = std::time::Instant::now();
         prompt_id = wire.send("session/prompt", next).await?;
+        if steering.is_empty() {
+            turn.resume_tool_scope();
+        }
     }
 }
 
