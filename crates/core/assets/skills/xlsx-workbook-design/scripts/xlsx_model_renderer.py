@@ -23,6 +23,7 @@ _DOC_SCRIPT_DIR = Path(__file__).resolve().parents[2] / "doc-script-editor" / "s
 if str(_DOC_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_DOC_SCRIPT_DIR))
 from xlsx_formula_inventory import inventory_xlsx_formulas  # type: ignore  # noqa: E402
+from office_artifact_runtime import office_evidence_path  # noqa: E402
 
 
 EXCEL_MAX_ROW = 1_048_576
@@ -1095,7 +1096,7 @@ def create_xlsx_from_spec(
     qa["calculation"] = inspect_formula_cache(out_path)
     qa["formulaInventory"] = inspect_formula_inventory(out_path)
     qa["cachedErrors"] = inspect_formula_errors(out_path)
-    qa_path = out_path.with_suffix(".xlsx.qa.json")
+    qa_path = office_evidence_path(out_path, root, ".xlsx.qa.json")
     result = {
         "kind": "xlsxModelRender",
         "path": str(out_path),

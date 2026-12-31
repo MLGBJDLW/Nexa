@@ -121,7 +121,9 @@ class XlsxModelRendererTests(unittest.TestCase):
             self.assertEqual("pass", result["qa"]["status"])
             self.assertEqual(4, result["qa"]["formulas"])
             self.assertTrue(out_path.exists())
-            self.assertTrue(out_path.with_suffix(".xlsx.qa.json").exists())
+            self.assertFalse(out_path.with_suffix(".xlsx.qa.json").exists())
+            self.assertTrue(Path(result["qaPath"]).is_file())
+            self.assertTrue(Path(result["qaPath"]).is_relative_to(root.resolve() / ".nexa"))
 
             wb = openpyxl.load_workbook(out_path, data_only=False)
             try:

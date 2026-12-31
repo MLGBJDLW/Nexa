@@ -290,11 +290,34 @@ def shape_inventory(root) -> list[dict[str, object]]:
             transform = shape.find(".//a:xfrm", NS)
             offset = transform.find("a:off", NS) if transform is not None else None
             extent = transform.find("a:ext", NS) if transform is not None else None
+            text_body = shape.find("p:txBody", NS)
+            table = shape.find("a:graphic/a:graphicData/a:tbl", NS)
+            if table is not None:
+                transform = shape.find("p:xfrm", NS)
+                offset = transform.find("a:off", NS) if transform is not None else None
+                extent = transform.find("a:ext", NS) if transform is not None else None
             inventory.append({
                 "shapeId": properties.attrib.get("id", ""),
                 "shapeName": properties.attrib.get("name", ""),
                 "kind": kind,
                 "text": text,
+                **({"paragraphs": [
+                    "".join(
+                        "\v" if child.tag == f"{{{NS['a']}}}br" else (child.findtext("a:t", "", NS) or "")
+                        for child in paragraph
+                    )
+                    for paragraph in text_body.findall("a:p", NS)
+                ]} if text_body is not None else {}),
+                **({"table": {
+                    "rowCount": len(table.findall("a:tr", NS)),
+                    "columnCount": len(table.findall("a:tblGrid/a:gridCol", NS)),
+                    "cells": [
+                        ["\n".join("".join(item.text or "" for item in para.findall(".//a:t", NS))
+                                   for para in cell.findall("a:txBody/a:p", NS))
+                         for cell in row.findall("a:tc", NS)]
+                        for row in table.findall("a:tr", NS)
+                    ],
+                }} if table is not None else {}),
                 "placeholderType": placeholder.attrib.get("type") if placeholder is not None else None,
                 "placeholderIndex": placeholder.attrib.get("idx") if placeholder is not None else None,
                 "isTitle": (

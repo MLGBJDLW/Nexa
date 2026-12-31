@@ -4,15 +4,21 @@
 from __future__ import annotations
 
 import argparse
+from copy import copy, deepcopy
+from io import BytesIO
 import json
 import math
+import os
 import posixpath
 import re
+import shutil
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import quoteattr
 
 
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -28,11 +34,10 @@ CELL_RE = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$")
 RANGE_RE = re.compile(r"^(\$?[A-Z]{1,3}\$?[1-9][0-9]*)(?::(\$?[A-Z]{1,3}\$?[1-9][0-9]*))?$")
 SHEET_OPERATIONS = {
     "set_value", "set_formula", "set_range", "clear_range", "set_style",
-    "set_data_validation", "create_table",
+    "set_data_validation", "create_table", "set_number_format",
 }
 SUPPORTED_OPERATIONS = SHEET_OPERATIONS | {
-    "rename_sheet", "set_defined_name", "set_data_validation", "create_table",
-    "set_number_format", "set_chart_title", "set_chart_data",
+    "rename_sheet", "set_defined_name", "set_chart_title", "set_chart_data",
 }
 
 
@@ -64,9 +69,9 @@ def _column_letters(index: int) -> str:
 
 
 def _coordinate(value: str) -> tuple[int, int, str]:
-    normalized = value.replace("$", "").upper()
+    normalized = value.upper()
     match = CELL_RE.fullmatch(normalized)
-    if not match:
+    if not match or len(match.group(2)) > 7:
         raise XlsxEditError(f"invalid cell coordinate: {value}")
     column = _column_index(match.group(1))
     row = int(match.group(2))
@@ -75,30 +80,53 @@ def _coordinate(value: str) -> tuple[int, int, str]:
     return row, column, f"{match.group(1)}{row}"
 
 
-def _range_cells(value: str) -> list[str]:
-    match = RANGE_RE.fullmatch(value.replace(" ", "").upper())
+def _range_bounds(value: str) -> tuple[int, int, int, int]:
+    match = RANGE_RE.fullmatch(value.strip().upper())
     if not match:
         raise XlsxEditError(f"invalid range: {value}")
-    start_row, start_col, _ = _coordinate(match.group(1))
-    end_row, end_col, _ = _coordinate(match.group(2) or match.group(1))
-    if end_row < start_row or end_col < start_col:
+    top, left, _ = _coordinate(match.group(1))
+    bottom, right, _ = _coordinate(match.group(2) or match.group(1))
+    if bottom < top or right < left:
         raise XlsxEditError(f"range must be top-left to bottom-right: {value}")
+    return top, left, bottom, right
+
+
+def _range_cells(value: str) -> list[str]:
+    top, left, bottom, right = _range_bounds(value)
+    # A dense write creates one XML node and one receipt per cell. Allow
+    # a full Excel column. Sparse clears and validations use bounds only.
+    if (bottom - top + 1) * (right - left + 1) > 1_048_576:
+        raise XlsxEditError("Dense edits larger than 1,048,576 cells must be split into ranges.")
     return [
         f"{_column_letters(column)}{row}"
-        for row in range(start_row, end_row + 1)
-        for column in range(start_col, end_col + 1)
+        for row in range(top, bottom + 1)
+        for column in range(left, right + 1)
     ]
 
 
 def _range_shape(value: str) -> tuple[int, int]:
-    match = RANGE_RE.fullmatch(value.replace(" ", "").upper())
-    if not match:
-        raise XlsxEditError(f"invalid range: {value}")
-    start_row, start_col, _ = _coordinate(match.group(1))
-    end_row, end_col, _ = _coordinate(match.group(2) or match.group(1))
-    if end_row < start_row or end_col < start_col:
-        raise XlsxEditError(f"range must be top-left to bottom-right: {value}")
-    return end_row - start_row + 1, end_col - start_col + 1
+    top, left, bottom, right = _range_bounds(value)
+    return bottom - top + 1, right - left + 1
+
+
+def _check_write_scope(root: ET.Element, target: str, *, clearing: bool = False) -> None:
+    top, left, bottom, right = _range_bounds(target)
+    for item in root.iter():
+        merged = item.tag == _q("mergeCell")
+        if not merged and not (item.tag == _q("f") and item.get("t") in {"shared", "array", "dataTable"}):
+            continue
+        ref = item.get("ref")
+        if not ref:
+            continue
+        r1, c1, r2, c2 = _range_bounds(ref)
+        if bottom < r1 or right < c1 or top > r2 or left > c2:
+            continue
+        if merged:
+            if clearing or (top, left, bottom, right) == (r1, c1, r1, c1):
+                continue
+            raise XlsxEditError(f"edit only the top-left cell of merged range {ref}")
+        if not (top <= r1 and left <= c1 and bottom >= r2 and right >= c2):
+            raise XlsxEditError(f"partial edit would break a shared or array formula at {ref}")
 
 
 def _workbook_sheet_parts(archive: zipfile.ZipFile) -> dict[str, str]:
@@ -139,22 +167,36 @@ def _validate_sheet_name(name: str) -> None:
 
 
 def _formula_sheet_name(name: str) -> str:
-    escaped = name.replace("'", "''")
-    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name) else f"'{escaped}'"
+    if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name)
+            and not CELL_RE.fullmatch(name.upper())
+            and not re.fullmatch(r"(?i)R\d+C\d+|TRUE|FALSE", name)):
+        return name
+    return "'" + name.replace("'", "''") + "'"
+
+
+# A worksheet reference is a token, not a substring of a formula literal,
+# structured table column, or external workbook path.
+_SHEET_TOKEN = re.compile(
+    r'"(?:""|[^"])*"|\[[^\]]*\]|'
+    r"(?<![\w.\]'])('(?:''|[^'])*'|[\w.]+(?::[\w.]+)?)!"
+)
 
 
 def _replace_sheet_reference(text: str, old: str, new: str) -> str:
-    quoted_old = "'" + old.replace("'", "''") + "'!"
-    replacement = _formula_sheet_name(new) + "!"
-    text = re.sub(re.escape(quoted_old), replacement, text, flags=re.IGNORECASE)
-    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", old):
-        text = re.sub(
-            rf"(?<![A-Za-z0-9_.']){re.escape(old)}!",
-            replacement,
-            text,
-            flags=re.IGNORECASE,
-        )
-    return text
+    def rewrite(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if not token:
+            return match.group(0)
+        if token.startswith("'"):
+            token = token[1:-1].replace("''", "'")
+        if "[" in token or "]" in token:
+            return match.group(0)
+        names = token.split(":")
+        if not any(name.casefold() == old.casefold() for name in names):
+            return match.group(0)
+        name = ":".join(new if item.casefold() == old.casefold() else item for item in names)
+        return _formula_sheet_name(name) + "!"
+    return _SHEET_TOKEN.sub(rewrite, text)
 
 
 def _sheet_relationships_name(sheet_part: str) -> str:
@@ -205,123 +247,133 @@ def _cell_xfs_count(archive: zipfile.ZipFile) -> int:
     return 1
 
 
-def _find_or_create_row(sheet_data: ET.Element, row_number: int) -> ET.Element:
-    rows = [child for child in sheet_data if _local(child.tag) == "row"]
-    for row in rows:
-        current = int(row.attrib.get("r", "0") or 0)
-        if current == row_number:
-            return row
-        if current > row_number:
-            new_row = ET.Element(_q("row"), {"r": str(row_number)})
-            sheet_data.insert(list(sheet_data).index(row), new_row)
-            return new_row
-    new_row = ET.Element(_q("row"), {"r": str(row_number)})
-    sheet_data.append(new_row)
-    return new_row
+def _find_or_insert(
+    parent: ET.Element, kind: str, index: int, ref: str
+) -> ET.Element:
+    """Worksheet rows/cells are ordered by numeric coordinate, before extLst."""
+    lo, hi = 0, len(parent)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        child = parent[mid]
+        if child.tag != _q(kind):
+            hi = mid
+            continue
+        name = child.get("r", "")
+        if not name:
+            raise XlsxEditError(f"cannot safely patch implicit {kind} coordinates")
+        current = int(name) if kind == "row" else _coordinate(name)[1]
+        if current < index:
+            lo = mid + 1
+        elif current > index:
+            hi = mid
+        else:
+            if kind == "c" and _coordinate(name)[2] != ref:
+                raise XlsxEditError("cell reference does not match its worksheet row")
+            return child
+    element = ET.Element(_q(kind), {"r": ref})
+    parent.insert(lo, element)
+    return element
 
 
 def _find_or_create_cell(root: ET.Element, coordinate: str) -> ET.Element:
     row_number, column_number, normalized = _coordinate(coordinate)
-    sheet_data = next((child for child in root if _local(child.tag) == "sheetData"), None)
-    if sheet_data is None:
+    data = root.find(_q("sheetData"))
+    if data is None:
         raise XlsxEditError("worksheet has no sheetData element")
-    row = _find_or_create_row(sheet_data, row_number)
-    cells = [child for child in row if _local(child.tag) == "c"]
-    for cell in cells:
-        _, current_column, current_coordinate = _coordinate(cell.attrib.get("r", ""))
-        if current_coordinate == normalized:
-            return cell
-        if current_column > column_number:
-            new_cell = ET.Element(_q("c"), {"r": normalized})
-            row.insert(list(row).index(cell), new_cell)
-            return new_cell
-    new_cell = ET.Element(_q("c"), {"r": normalized})
-    row.append(new_cell)
-    return new_cell
+    row = _find_or_insert(data, "row", row_number, str(row_number))
+    return _find_or_insert(row, "c", column_number, normalized)
 
 
 def _remove_value_children(cell: ET.Element) -> None:
     for child in list(cell):
-        if _local(child.tag) in {"f", "v", "is"}:
+        if child.tag in {_q("f"), _q("v"), _q("is")}:
             cell.remove(child)
+    cell.attrib.pop("t", None)
+
+
+def _scalar(value: Any) -> None:
+    if value is None or type(value) is bool:
+        return
+    if type(value) in {float, int}:
+        try:
+            if math.isfinite(float(value)):
+                return
+        except OverflowError:
+            pass
+        raise XlsxEditError("cell numbers must be finite")
+    if not isinstance(value, str):
+        raise XlsxEditError("cell values must be JSON scalars")
+    if len(value) > 32_767 or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", value):
+        raise XlsxEditError("cell text exceeds Excel limits or contains invalid XML characters")
 
 
 def _write_literal(cell: ET.Element, value: Any) -> None:
+    _scalar(value)
     _remove_value_children(cell)
     if value is None:
-        cell.attrib.pop("t", None)
         return
-    if isinstance(value, bool):
-        cell.set("t", "b")
-        ET.SubElement(cell, _q("v")).text = "1" if value else "0"
-        return
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        cell.attrib.pop("t", None)
-        ET.SubElement(cell, _q("v")).text = str(value)
-        return
-    text = str(value)
-    cell.set("t", "inlineStr")
-    inline = ET.SubElement(cell, _q("is"))
-    node = ET.SubElement(inline, _q("t"))
-    if text[:1].isspace() or text[-1:].isspace():
-        node.set(f"{{{XML_NS}}}space", "preserve")
-    node.text = text
+    if isinstance(value, str):
+        cell.set("t", "inlineStr")
+        inline = ET.Element(_q("is"))
+        cell.insert(0, inline)
+        node = ET.SubElement(inline, _q("t"))
+        if value[:1].isspace() or value[-1:].isspace():
+            node.set(f"{{{XML_NS}}}space", "preserve")
+        node.text = value
+    else:
+        node = ET.Element(_q("v"))
+        cell.insert(0, node)
+        if type(value) is bool:
+            cell.set("t", "b")
+            node.text = "1" if value else "0"
+        else:
+            node.text = str(value)
 
 
 def _write_formula(cell: ET.Element, formula: Any, cached_value: Any = None) -> None:
-    formula_text = str(formula or "").strip()
-    if not formula_text:
-        raise XlsxEditError("formula cannot be empty")
+    if not isinstance(formula, str):
+        raise XlsxEditError("formula must be text")
+    text = formula.strip().removeprefix("=").strip()
+    _scalar(text)
+    if not text or text.startswith("=") or len(text) > 8192:
+        raise XlsxEditError("formula must contain one Excel expression of at most 8192 characters")
+    _scalar(cached_value)
     _remove_value_children(cell)
-    cell.attrib.pop("t", None)
-    ET.SubElement(cell, _q("f")).text = formula_text[1:] if formula_text.startswith("=") else formula_text
+    expression = ET.Element(_q("f"))
+    expression.text = text
+    cell.insert(0, expression)
     if cached_value is not None:
-        if isinstance(cached_value, bool):
+        node = ET.Element(_q("v"))
+        cell.insert(1, node)
+        if type(cached_value) is bool:
             cell.set("t", "b")
-            text = "1" if cached_value else "0"
-        elif isinstance(cached_value, (int, float)) and not isinstance(cached_value, bool):
-            text = str(cached_value)
+            node.text = "1" if cached_value else "0"
         else:
-            cell.set("t", "str")
-            text = str(cached_value)
-        ET.SubElement(cell, _q("v")).text = text
-
-
-def _remove_cell(root: ET.Element, coordinate: str) -> bool:
-    _, _, normalized = _coordinate(coordinate)
-    sheet_data = next((child for child in root if _local(child.tag) == "sheetData"), None)
-    if sheet_data is None:
-        return False
-    for row in list(sheet_data):
-        for cell in list(row):
-            if _local(cell.tag) == "c" and cell.attrib.get("r", "").replace("$", "").upper() == normalized:
-                row.remove(cell)
-                if not any(_local(child.tag) == "c" for child in row):
-                    sheet_data.remove(row)
-                return True
-    return False
+            if isinstance(cached_value, str):
+                cell.set("t", "str")
+            node.text = str(cached_value)
 
 
 def _update_dimension(root: ET.Element) -> None:
-    refs = [
-        cell.attrib.get("r", "")
-        for cell in root.iter()
-        if _local(cell.tag) == "c" and cell.attrib.get("r")
-    ]
-    if not refs:
-        bounds = "A1"
-    else:
-        coordinates = [_coordinate(ref) for ref in refs]
-        min_row = min(item[0] for item in coordinates)
-        max_row = max(item[0] for item in coordinates)
-        min_col = min(item[1] for item in coordinates)
-        max_col = max(item[1] for item in coordinates)
-        start = f"{_column_letters(min_col)}{min_row}"
-        end = f"{_column_letters(max_col)}{max_row}"
-        bounds = start if start == end else f"{start}:{end}"
-    dimension = next((child for child in root if _local(child.tag) == "dimension"), None)
-    if dimension is not None:
-        dimension.set("ref", bounds)
+    dimension = root.find(_q("dimension"))
+    if dimension is None:
+        return
+    # Retain worksheet extents implied by merged cells. Avoid allocating
+    # parallel coordinate lists for the entire worksheet.
+    top, left, bottom, right = 1_048_576, 16_384, 0, 0
+    for item in root.iter():
+        if item.tag == _q("c") and item.get("r"):
+            r1, c1, _ = _coordinate(item.attrib["r"])
+            r2, c2 = r1, c1
+        elif item.tag == _q("mergeCell") and item.get("ref"):
+            r1, c1, r2, c2 = _range_bounds(item.attrib["ref"])
+        else:
+            continue
+        top, left = min(top, r1), min(left, c1)
+        bottom, right = max(bottom, r2), max(right, c2)
+    start = f"{_column_letters(left)}{top}"
+    end = f"{_column_letters(right)}{bottom}"
+    dimension.set("ref", "A1" if not bottom else start if start == end else f"{start}:{end}")
 
 
 def _plan_operations(
@@ -440,7 +492,7 @@ def _set_data_validation(
     operation: dict[str, Any],
 ) -> None:
     range_ref = str(operation.get("range", ""))
-    _range_cells(range_ref)
+    _range_bounds(range_ref)
     validation_type = str(operation.get("validationType", ""))
     if validation_type not in {"whole", "decimal", "list", "date", "time", "textLength", "custom"}:
         raise XlsxEditError("unsupported data validation type")
@@ -684,6 +736,7 @@ def _write_chart_source_values(
         )
     part = str(target["part"])
     root = ET.fromstring(replacements.get(part, archive.read(part)))
+    _check_write_scope(root, f"{cells[0]}:{cells[-1]}")
     for cell, value in zip(cells, values, strict=True):
         _write_literal(_find_or_create_cell(root, cell), value)
     _update_dimension(root)
@@ -785,9 +838,7 @@ def _create_table(
     name = str(operation.get("name", ""))
     if re.fullmatch(r"[A-Za-z_\\][A-Za-z0-9_.]*", name) is None or CELL_RE.fullmatch(name.upper()):
         raise XlsxEditError("table name is not a valid Excel identifier")
-    cells = _range_cells(str(operation.get("range", "")))
-    start_row, start_column, _ = _coordinate(cells[0])
-    end_row, end_column, _ = _coordinate(cells[-1])
+    start_row, start_column, end_row, end_column = _range_bounds(str(operation.get("range", "")))
     if start_row == end_row:
         raise XlsxEditError("table range requires a header row and at least one data row")
     width = end_column - start_column + 1
@@ -878,44 +929,69 @@ def _create_table(
     return table_part
 
 
-def _create_number_format_style(
+def _apply_number_format(
     archive: zipfile.ZipFile,
     replacements: dict[str, bytes],
     operation: dict[str, Any],
+    root: ET.Element,
+    changed: list[str],
 ) -> int:
-    format_code = str(operation.get("formatCode", ""))
-    if not format_code or len(format_code) > 255:
+    code = operation.get("formatCode")
+    if not isinstance(code, str) or not code or len(code) > 255:
         raise XlsxEditError("formatCode must be 1-255 characters")
-    styles_name = "xl/styles.xml"
-    if styles_name not in archive.namelist():
+    _scalar(code)
+    part = "xl/styles.xml"
+    if part not in archive.namelist():
         raise XlsxEditError("set_number_format requires xl/styles.xml")
-    root = ET.fromstring(replacements.get(styles_name, archive.read(styles_name)))
-    num_formats = next((item for item in root if _local(item.tag) == "numFmts"), None)
-    if num_formats is None:
-        num_formats = ET.Element(_q("numFmts"), {"count": "0"})
-        cell_style_xfs = next((item for item in root if _local(item.tag) == "cellStyleXfs"), None)
-        root.insert(list(root).index(cell_style_xfs) if cell_style_xfs is not None else 0, num_formats)
-    existing_ids = [
-        int(item.attrib.get("numFmtId", "0") or 0)
-        for item in num_formats if _local(item.tag) == "numFmt"
-    ]
-    number_format_id = max([163, *existing_ids]) + 1
-    ET.SubElement(num_formats, _q("numFmt"), {
-        "numFmtId": str(number_format_id), "formatCode": format_code,
-    })
-    num_formats.set("count", str(len(list(num_formats))))
-    cell_xfs = next((item for item in root if _local(item.tag) == "cellXfs"), None)
-    if cell_xfs is None or not list(cell_xfs):
+    styles = ET.fromstring(replacements[part] if part in replacements else archive.read(part))
+    formats = styles.find(_q("numFmts"))
+    if formats is None:
+        formats = ET.Element(_q("numFmts"))
+        styles.insert(0, formats)
+    ids = {item.get("formatCode"): int(item.attrib["numFmtId"]) for item in formats.findall(_q("numFmt"))}
+    if code not in ids:
+        ids[code] = max([163, *ids.values()]) + 1
+        ET.SubElement(formats, _q("numFmt"), {"numFmtId": str(ids[code]), "formatCode": code})
+    formats.set("count", str(len(formats)))
+
+    xfs = styles.find(_q("cellXfs"))
+    if xfs is None or not len(xfs):
         raise XlsxEditError("styles.xml has no cellXfs")
-    base_style_id = int(operation.get("baseStyleId", 0))
-    if base_style_id < 0 or base_style_id >= len(list(cell_xfs)):
-        raise XlsxEditError("baseStyleId is outside workbook cellXfs")
-    base = dict(list(cell_xfs)[base_style_id].attrib)
-    base.update({"numFmtId": str(number_format_id), "applyNumberFormat": "1"})
-    ET.SubElement(cell_xfs, _q("xf"), base)
-    cell_xfs.set("count", str(len(list(cell_xfs))))
-    replacements[styles_name] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    return len(list(cell_xfs)) - 1
+    count = len(xfs)
+    # Effective formatting may come from a row or column. Only an explicit
+    # baseStyleId overrides it. Preserve alignment, protection and extensions.
+    row_styles = {int(r.attrib["r"]): r.get("s") for r in root.iter(_q("row")) if r.get("s") and r.get("r")}
+    column_styles = [(int(c.attrib["min"]), int(c.attrib["max"]), c.get("style"))
+                     for c in root.iter(_q("col")) if c.get("style")]
+    variants: dict[int, int] = {}
+    canonical = {ET.tostring(xf): i for i, xf in enumerate(xfs)}
+    for ref in _range_cells(str(operation.get("range") or operation.get("cell") or "")):
+        cell = _find_or_create_cell(root, ref)
+        base = operation.get("baseStyleId")
+        if base is None:
+            row, col, _ = _coordinate(ref)
+            base = cell.get("s") or row_styles.get(row) or next(
+                (s for a, b, s in reversed(column_styles) if a <= col <= b), 0
+            )
+        base_id = int(base)
+        if not 0 <= base_id < count:
+            raise XlsxEditError("baseStyleId is outside workbook cellXfs")
+        if base_id not in variants:
+            variant = deepcopy(xfs[base_id])
+            variant.set("numFmtId", str(ids[code]))
+            variant.set("applyNumberFormat", "1")
+            signature = ET.tostring(variant)
+            if signature not in canonical:
+                if len(xfs) >= 65_490:
+                    raise XlsxEditError("workbook exceeds the Excel limit for unique cell formats")
+                canonical[signature] = len(xfs)
+                xfs.append(variant)
+            variants[base_id] = canonical[signature]
+        cell.set("s", str(variants[base_id]))
+        changed.append(f"{operation['sheet']}!{ref}")
+    xfs.set("count", str(len(xfs)))
+    replacements[part] = ET.tostring(styles, encoding="utf-8", xml_declaration=True)
+    return len(xfs)
 
 
 def _apply_sheet_operation(
@@ -926,14 +1002,21 @@ def _apply_sheet_operation(
     operation: dict[str, Any],
     style_count: int,
     changed: list[str],
-) -> None:
+) -> int:
     name = str(operation["op"]).lower()
     sheet_name = str(operation.get("sheet", ""))
     part = sheet_parts.get(sheet_name.casefold())
     if not part:
         raise XlsxEditError(f"worksheet not found: {sheet_name}")
-    root = ET.fromstring(replacements.get(part, archive.read(part)))
+    root = ET.fromstring(replacements[part] if part in replacements else archive.read(part))
+    if root.tag != _q("worksheet"):
+        raise XlsxEditError("selected part is not a supported worksheet")
+    if name in {"set_value", "set_formula", "set_range", "clear_range"}:
+        target = str(operation.get("cell") if name in {"set_value", "set_formula"} else operation.get("range"))
+        _check_write_scope(root, target, clearing=name == "clear_range")
     if name == "set_value":
+        if "value" not in operation:
+            raise XlsxEditError("set_value requires an explicit value")
         cell_ref = str(operation.get("cell", ""))
         _write_literal(_find_or_create_cell(root, cell_ref), operation.get("value"))
         changed.append(f"{sheet_name}!{cell_ref.replace('$', '').upper()}")
@@ -947,7 +1030,6 @@ def _apply_sheet_operation(
         changed.append(f"{sheet_name}!{cell_ref.replace('$', '').upper()}")
     elif name == "set_range":
         range_ref = str(operation.get("range", ""))
-        cells = _range_cells(range_ref)
         rows, columns = _range_shape(range_ref)
         values = operation.get("values")
         if not isinstance(values, list) or not all(isinstance(row, list) for row in values):
@@ -959,14 +1041,22 @@ def _apply_sheet_operation(
             raise XlsxEditError(
                 f"set_range values shape {actual} does not match range shape {rows}x{columns}"
             )
-        flat_values = [value for row in values for value in row]
+        cells = _range_cells(range_ref)
+        flat_values = (value for row in values for value in row)
         for cell_ref, value in zip(cells, flat_values, strict=True):
             _write_literal(_find_or_create_cell(root, cell_ref), value)
             changed.append(f"{sheet_name}!{cell_ref}")
     elif name == "clear_range":
-        for cell_ref in _range_cells(str(operation.get("range", ""))):
-            if _remove_cell(root, cell_ref):
+        top, left, bottom, right = _range_bounds(str(operation.get("range", "")))
+        for cell in root.iter(_q("c")):
+            row, col, cell_ref = _coordinate(cell.get("r", ""))
+            if top <= row <= bottom and left <= col <= right and any(
+                child.tag in {_q("v"), _q("f"), _q("is")} for child in cell
+            ):
+                _write_literal(cell, None)
                 changed.append(f"{sheet_name}!{cell_ref}")
+    elif name == "set_number_format":
+        style_count = _apply_number_format(archive, replacements, operation, root, changed)
     elif name == "set_style":
         style_id = int(operation.get("styleId", -1))
         if style_id < 0 or style_id >= style_count:
@@ -989,6 +1079,34 @@ def _apply_sheet_operation(
         raise XlsxEditError(f"unsupported sheet operation: {name}")
     _update_dimension(root)
     replacements[part] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return style_count
+
+
+def _retain_extension_prefixes(original: bytes, edited: bytes) -> bytes:
+    """Restore prefixes referenced by compatibility attributes after ET serialization."""
+    if b"Ignorable" not in edited and b"Requires=" not in edited:
+        return edited
+    def root_bindings(data: bytes) -> dict[str, str]:
+        bindings = {}
+        for event, value in ET.iterparse(BytesIO(data), events=("start-ns", "start")):
+            if event == "start":
+                break
+            prefix, uri = value
+            if prefix:
+                bindings[prefix] = uri
+        return bindings
+    before, after = root_bindings(original), root_bindings(edited)
+    extra = "".join(
+        f" xmlns:{prefix}={quoteattr(uri)}"
+        for prefix, uri in before.items() if prefix not in after and prefix != "xml"
+    )
+    if not extra:
+        return edited
+    start = edited.find(b"<", edited.find(b"?>") + 2)
+    end = edited.index(b">", start)
+    if edited[end - 1:end] == b"/":
+        end -= 1
+    return edited[:end] + extra.encode("utf-8") + edited[end:]
 
 
 def patch_xlsx(
@@ -996,8 +1114,27 @@ def patch_xlsx(
     output: Path,
     operations: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    # Always finish and close the package before publishing, including an
+    # in-place edit. A failed write must leave the existing file readable.
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".xlsx-edit-") as staging:
+        draft = Path(staging) / "edited.xlsx"
+        result = _patch_package(source, draft, operations)
+        if output.is_file():
+            shutil.copymode(output, draft)
+        os.replace(draft, output)
+    return result
+
+
+def _patch_package(
+    source: Path,
+    output: Path,
+    operations: list[dict[str, Any]],
+) -> dict[str, Any]:
     changed: list[str] = []
     with zipfile.ZipFile(source) as archive:
+        if len(set(archive.namelist())) != len(archive.infolist()):
+            raise XlsxEditError("ambiguous duplicate workbook package parts")
         sheet_parts = _workbook_sheet_parts(archive)
         replacements: dict[str, bytes] = {}
         additions: dict[str, bytes] = {}
@@ -1024,26 +1161,8 @@ def patch_xlsx(
                 changed.extend(
                     _set_chart_data(archive, replacements, sheet_parts, operation)
                 )
-            elif name == "set_number_format":
-                style_id = _create_number_format_style(archive, replacements, operation)
-                style_count = max(style_count, style_id + 1)
-                _apply_sheet_operation(
-                    archive,
-                    replacements,
-                    additions,
-                    sheet_parts,
-                    {
-                    "op": "set_style",
-                    "sheet": operation.get("sheet"),
-                    "cell": operation.get("cell"),
-                    "range": operation.get("range"),
-                    "styleId": style_id,
-                    },
-                    style_count,
-                    changed,
-                )
             else:
-                _apply_sheet_operation(
+                style_count = _apply_sheet_operation(
                     archive,
                     replacements,
                     additions,
@@ -1053,12 +1172,21 @@ def patch_xlsx(
                     changed,
                 )
 
-        output.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(output, "w") as destination:
+            destination.comment = archive.comment
             for info in archive.infolist():
-                destination.writestr(info, replacements.get(info.filename, archive.read(info.filename)))
+                if info.filename in replacements:
+                    payload = replacements[info.filename]
+                    if b"Ignorable" in payload or b"Requires=" in payload:
+                        payload = _retain_extension_prefixes(archive.read(info), payload)
+                    ET.fromstring(payload)
+                    destination.writestr(copy(info), payload)
+                else:
+                    with archive.open(info) as src, destination.open(copy(info), "w") as dst:
+                        shutil.copyfileobj(src, dst, length=1024 * 1024)
             for name, data in sorted(additions.items()):
                 if name not in archive.namelist():
+                    ET.fromstring(data)
                     destination.writestr(name, data)
     return {
         "kind": "xlsxStructuredEdit",
@@ -1084,7 +1212,7 @@ def main() -> int:
         return 3
     try:
         result = patch_xlsx(source, output, operations)
-    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError, XlsxEditError) as error:
+    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError, ValueError, TypeError, OverflowError) as error:
         print(f"XLSX_EDIT_FAILED: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
