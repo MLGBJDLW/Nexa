@@ -985,16 +985,18 @@ impl McpManager {
         &self,
         db: &Database,
         timeout_secs: Option<u64>,
-    ) -> Result<(), CoreError> {
+    ) -> Result<bool, CoreError> {
         let servers = db.get_enabled_mcp_servers()?;
+        let mut ready = true;
         for slot in self.configure_slots(&servers, timeout_secs, Some(db)) {
             let fresh =
                 McpConnectorSlot::is_fresh(&slot.state.lock().unwrap_or_else(|e| e.into_inner()));
             if !fresh {
+                ready = false;
                 slot.queue_refresh();
             }
         }
-        Ok(())
+        Ok(ready)
     }
 
     fn configure_slots(
@@ -1029,7 +1031,16 @@ impl McpManager {
         stream::iter(slots)
             .map(|slot| async move {
                 let id = slot.id.clone();
-                slot.refresh(false, false)
+                // Join a cold start scheduled by the preceding greeting.
+                // Never wait for the operation lock of a usable connector.
+                let cold = slot.refresh_scheduled.load(Ordering::Acquire)
+                    && slot
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .catalog
+                        .is_none();
+                slot.refresh(false, cold)
                     .await
                     .err()
                     .map(|error| (id, error.to_string()))

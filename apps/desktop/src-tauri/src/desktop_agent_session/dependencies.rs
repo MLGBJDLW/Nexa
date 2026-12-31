@@ -253,10 +253,12 @@ pub async fn build_desktop_agent_session_dependencies(
         if registry_snapshot_complete && conversational {
             // Reconcile permissions synchronously. An incomplete projection
             // never becomes the cached registry for a subsequent tool task.
-            if let Err(error) = manager.schedule_catalog_refresh(db, Some(mcp_call_timeout_secs)) {
-                registry_snapshot_complete = false;
-                warn!("Failed to schedule enabled MCP servers: {error}");
-            }
+            registry_snapshot_complete = manager
+                .schedule_catalog_refresh(db, Some(mcp_call_timeout_secs))
+                .unwrap_or_else(|error| {
+                    warn!("Failed to schedule enabled MCP servers: {error}");
+                    false
+                });
         } else if registry_snapshot_complete {
             match manager
                 .sync_from_database(db, Some(mcp_call_timeout_secs))
