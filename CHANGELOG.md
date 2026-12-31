@@ -9,6 +9,18 @@
 * **office:** preserve existing documents, isolate scratch files and improve previews ([#731](https://github.com/MLGBJDLW/Nexa/issues/731)) ([9b6748c](https://github.com/MLGBJDLW/Nexa/commit/9b6748cc9c71e2bce6a2eafb5b223768602b5ecf))
 * **speech:** support Qwen Audio 4 and retire expired OpenRouter speech routes ([#730](https://github.com/MLGBJDLW/Nexa/issues/730)) ([748e383](https://github.com/MLGBJDLW/Nexa/commit/748e3830adb405a802818183dfbb5ced8194abe3))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 2d2e8ef86e059db28a571f3e9f32049bbc0688ab -->
+
+### What's Changed
+* feat(speech): support Qwen Audio 4 and retire expired OpenRouter speech routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/730
+* feat(office): preserve existing documents, isolate scratch files and improve previews by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/731
+* feat(agent): speed up first replies, show advisor feedback and interrupt active work by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/729
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.32...nexa-monorepo-v0.22.33
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.32](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.31...nexa-monorepo-v0.22.32) (2026-12-30)
 
 ### Highlights
