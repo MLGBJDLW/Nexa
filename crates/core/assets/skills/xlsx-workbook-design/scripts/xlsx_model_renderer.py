@@ -800,6 +800,34 @@ def _workbook_sheet_parts(archive: zipfile.ZipFile) -> list[tuple[str, str]]:
     return result
 
 
+# Excel writes absolute coordinates and removes redundant sheet quotes in
+# static chart sources on save. Keep cell formulas, names, operators, evolving
+# ranges, external links and all other surfaces byte sensitive.
+_CHART_A1 = re.compile(
+    r"(?P<sheet>'(?:[^'\[\]:/\\?*]|'')+'|[\w.]+)!"
+    r"(?P<range>\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}(?::\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6})?)"
+)
+
+
+def _formula_identity(item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("kind") != "chart_series" or item.get("type") != "f":
+        return item
+    match = _CHART_A1.fullmatch(item["formula"])
+    if not match:
+        return item
+    sheet = match["sheet"]
+    if sheet.startswith("'"):
+        sheet = sheet[1:-1].replace("''", "'")
+    coordinates = match["range"].replace("$", "")
+    for cell in coordinates.split(":"):
+        letters = cell.rstrip("0123456789")
+        if (len(letters) == 3 and letters > "XFD") or int(cell[len(letters):]) > 1048576:
+            return item
+    # A typed pair cannot collide with unparsed text or a differently
+    # qualified range. Leave the raw XML spelling in the evidence report.
+    return {**item, "formula": [sheet, coordinates]}
+
+
 def inspect_formula_inventory(path: str | Path) -> dict[str, Any]:
     """Inventory formula kinds, references, caches, and a cache-independent fingerprint."""
     dependency_edges: list[dict[str, str]] = []
@@ -897,7 +925,7 @@ def inspect_formula_inventory(path: str | Path) -> dict[str, Any]:
                     })
     fingerprint_payload = json.dumps(
         sorted(
-            formula_items,
+            (_formula_identity(item) for item in formula_items),
             key=lambda item: (
                 str(item.get("part", "")).casefold(),
                 str(item.get("location", "")).casefold(),
