@@ -2380,10 +2380,8 @@ mod tests {
                             "other",
                         )
                     };
-                    let body = provider
-                        .chat_body(&request("other", manual("Slow")), stream)
-                        .await
-                        .unwrap();
+                    let slow_request = request("other", manual("Slow"));
+                    let body = provider.chat_body(&slow_request, stream).await.unwrap();
                     assert_eq!(body.reasoning_effort.as_deref(), Some("Slow"));
                     assert!(provider
                         .chat_body(&request("other", manual("Fast")), stream)
