@@ -1253,6 +1253,16 @@
   ,"modelCatalogCached": "La liste précédente est utilisée."
   ,"modelCatalogReady": "Les modèles sont à jour"
   ,"modelCatalogEmpty": "Aucun modèle disponible pour ce compte.",
+  "displaySection": "Polices et animations",
+  "displayMotion": "Animations de l’interface",
+  "displayMotion.system": "Suivre le système",
+  "displayMotion.full": "Toutes les animations",
+  "displayMotion.reduce": "Réduire les animations",
+  "displayMotion.systemFull": "Le système autorise les animations.",
+  "displayMotion.systemReduce": "Le système réduit les animations.",
+  "displayMotion.fullActive": "Nexa maintient les animations actives même si le système les réduit.",
+  "displayMotion.reduceActive": "Nexa réduit les animations quel que soit le réglage du système.",
+  "displayMotion.themePaused": "Votre thème désactive certaines animations. Choisissez « Toutes les animations » pour les rétablir.",
   "displayFonts": "Polices",
   "displayFontsDesc": "Choisissez séparément les polices du texte et du code. Les préréglages fonctionnent hors ligne et sont appliqués immédiatement.",
   "displayUiFont": "Interface et texte",

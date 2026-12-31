@@ -51,12 +51,17 @@ test('gateway retirements stay independent of the publisher and regional routes'
   assert.equal(model('openrouter', 'anthropic/claude-sonnet-4.5').status, 'deprecated');
 });
 
-test('TokenHub role sunsets are advisory and confined to the two mainland rows', () => {
+test('TokenHub retires Hy3 and the two legacy mainland role models on their own endpoints', () => {
+  for (const endpoint of ['tencent-tokenhub-cn', 'tencent-tokenhub-cn-sg', 'tencent-tokenhub-intl', 'tencent-token-plan-cn']) {
+    const row = model(endpoint, 'hy3');
+    assert.deepEqual([row.status, row.recommended, row.deprecationDate], ['removed', false, '2026-12-30']);
+    assert.equal(model(endpoint, row.replacementModelId).status, 'active');
+  }
   for (const id of ['hy-role', 'hunyuan-role-latest']) {
     const routes = providers.filter(preset => preset.models.some(row => row.id === id));
     assert.deepEqual(routes.map(route => route.id), ['tencent-tokenhub-cn']);
     const row = model('tencent-tokenhub-cn', id);
-    assert.equal(row.status, 'deprecated');
+    assert.equal(row.status, 'removed');
     assert.equal(row.deprecationDate, '2026-12-30');
     assert.equal(row.access, 'account_enablement');
     assert.equal(row.replacementModelId, undefined);

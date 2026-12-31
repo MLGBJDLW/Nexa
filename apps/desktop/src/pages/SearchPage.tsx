@@ -3,7 +3,7 @@ import { NexaSelect } from '../components/ui/overlay';
 import { useNavigate, useLocation } from 'react-router';
 import { listen } from '@tauri-apps/api/event';
 import { connectEventSubscriptions } from '../lib/eventSubscriptions';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
   AlertTriangle,
@@ -48,7 +48,7 @@ import { Tooltip } from '../components/ui/Tooltip';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { useDebounce } from '../lib/useDebounce';
 import { getModelStatus } from '../lib/modelStatusCache';
-import { getSoftCollapseMotion } from '../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftCollapseMotion } from '../lib/uiMotion';
 import { formatUserError } from '../lib/userError';
 import { useTheme } from '../lib/ThemeProvider';
 import { ResearchWorkspace } from '../features/knowledge/ResearchWorkspace';

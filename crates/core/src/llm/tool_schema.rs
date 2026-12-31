@@ -6,6 +6,11 @@ const ROOT_COMBINATORS: [&str; 3] = ["oneOf", "anyOf", "allOf"];
 const ROOT_LITERALS: [&str; 3] = ["const", "enum", "not"];
 
 pub(crate) fn object_parameters(schema: &Value) -> Value {
+    object_parameters_view(schema).into_owned()
+}
+
+pub(crate) fn object_parameters_view(schema: &Value) -> std::borrow::Cow<'_, Value> {
+    use std::borrow::Cow;
     if schema.get("type").and_then(Value::as_str) == Some("object")
         && !ROOT_COMBINATORS
             .into_iter()
@@ -13,11 +18,16 @@ pub(crate) fn object_parameters(schema: &Value) -> Value {
             .chain(["$ref"])
             .any(|key| schema.get(key).is_some())
     {
-        return schema.clone();
+        return Cow::Borrowed(schema);
     }
     // Local references can form cycles or expand the same branches repeatedly.
     let mut remaining = 512;
-    Value::Object(object_shape(schema, schema, 0, &mut remaining))
+    Cow::Owned(Value::Object(object_shape(
+        schema,
+        schema,
+        0,
+        &mut remaining,
+    )))
 }
 
 // Realtime and local tool templates need a plain object at the root. Leave

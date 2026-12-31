@@ -102,10 +102,15 @@ impl EmbedderConfig {
                 &self.api_base_url,
                 &self.api_model,
             )
-            .and_then(|model| model.effective_input_tokens)
-            // UTF-8 byte capacity is conservative across tokenizer families;
-            // reserve serving-template tokens and preserve every split chunk.
-            .map(|tokens| (tokens.saturating_sub(64) / 4).clamp(1, 2000))
+            .map(|model| {
+                // Keep every split chunk within both serving limits. Reserve
+                // template tokens and budget four UTF-8 bytes per character.
+                let token_bound = model
+                    .effective_input_tokens
+                    .map(|tokens| (tokens.saturating_sub(64) / 4).clamp(1, 2000))
+                    .unwrap_or(existing);
+                token_bound.min(model.max_input_characters.unwrap_or(usize::MAX))
+            })
             .or(Some(existing)),
             _ => Some(existing),
         }

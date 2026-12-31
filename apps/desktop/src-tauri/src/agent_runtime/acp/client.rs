@@ -154,7 +154,7 @@ impl FileContext {
                     .map_err(error)?;
                 let decision = tokio::select! {
                     biased;
-                    _ = self.cancellation.cancelled() => return Err(error("ACP client request cancelled")),
+                    _ = self.cancellation.cancelled() => nexa_core::approval::ApprovalDecision::Deny,
                     answer = (self.approval)(request.clone()) => answer,
                 };
                 self.events
@@ -256,13 +256,20 @@ impl FileContext {
                     params,
                     &self.terminal_cwd(cwd)?,
                     self.native_provider.as_deref(),
+                    &self.cancellation,
                 )
             }
             _ => {
                 let id = params["terminalId"]
                     .as_str()
                     .ok_or_else(|| error("ACP terminalId is required"))?;
-                terminals.request(method, id).await
+                tokio::select! {
+                    biased;
+                    _ = self.cancellation.cancelled(), if method == "terminal/wait_for_exit" => {
+                        Err(error("Interrupted the wait for terminal exit. Check its status before starting another command."))
+                    }
+                    result = terminals.request(method, id) => result,
+                }
             }
         }
     }

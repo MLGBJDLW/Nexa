@@ -8,7 +8,7 @@ import type { ConversationMessage } from '../../src/types/conversation';
 const tasks = ['Audit renderer', 'Verify cancellation'];
 const spawn = tasks.map((title, index): ToolCallEvent => ({
   callId: `spawn-${index}`, toolName: 'spawn_subagent', status: 'done', arguments: '{}',
-  argsStatus: 'done', argsBytes: 2, artifacts: { kind: 'subagent_result', id: `agent-${index}`,
+  argsStatus: 'done', argsBytes: 2, artifacts: { kind: 'subagent_result', id: `agent-${index}`, name: 'Atlas',
     task: `${title}\n${'PRIVATE full task instructions '.repeat(100)}`, status: 'running', result: '', toolEvents: [] },
 }));
 const closed = tasks.map((task, index): ToolCallEvent => ({

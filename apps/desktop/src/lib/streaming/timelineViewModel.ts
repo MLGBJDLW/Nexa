@@ -11,6 +11,7 @@ import type {
   TraceEvent,
 } from './protocol';
 import { formatElapsedDuration } from '../useElapsedTime';
+import type { AdvisorReview } from './taskTimeline';
 import {
   isPendingToolCallStatus,
   isRoutineScratchpad,
@@ -31,6 +32,7 @@ export interface TimelineSkillRef extends PersistedTraceSkillRef {
 export type TimelineSection =
   | { kind: 'thinking'; id: string; text: string }
   | { kind: 'status'; id: string; text: string; tone?: TraceTone; code?: string }
+  | { kind: 'advisorReview'; id: string; review: AdvisorReview; names?: string[] }
   | { kind: 'steering'; id: string; text: string }
   | { kind: 'tool'; id: string; toolCall: ToolCallEvent; trace: boolean }
   | { kind: 'reply'; id: string; text: string; messageId?: string };
@@ -244,7 +246,7 @@ function mergeAdjacentThinkingSections(sections: TimelineSection[]): TimelineSec
 
 export function hasRenderableTimelineSection(section: TimelineSection): boolean {
   if (section.kind === 'thinking') {
-    return compactThinkingText(section.text).length > 0;
+    return normalizeThinking(section.text).length > 0;
   }
   if (section.kind === 'reply') {
     return section.text.trim().length > 0;
@@ -261,10 +263,10 @@ export function isLowSignalTimelineSection(section: TimelineSection): boolean {
   const text = compactThinkingText(section.text);
   if (!text) return true;
   if (/^[\p{P}\p{S}\s]+$/u.test(text)) return true;
+  if (text.length > 12) return false;
 
   const hasCjk = /[\u3400-\u9fff]/.test(text);
-  const wordCount = text.split(/\s+/).filter(Boolean).length;
-  return !hasCjk && text.length <= 12 && wordCount <= 2;
+  return !hasCjk && text.split(' ').length <= 2;
 }
 
 export function formatRouteKind(routeKind: string): string {
@@ -449,6 +451,9 @@ export function persistedTraceItemToTimelineSections(input: {
       }
       if (item.visibility === 'internal') return [];
       if (item.visibility === 'developer' && !includeDeveloper) return [];
+      if (item.advisorReview && item.visibility === 'user') {
+        return [{ kind: 'advisorReview', id, review: item.advisorReview }];
+      }
       if (isRoutineRunStatus(item.text, item.tone)) return [];
       return [{
         kind: 'status',
@@ -505,8 +510,19 @@ export function visibleTraceEventsForTimeline(
   });
 }
 
+// ToolEntities publishes immutable events. Reuse the same projection in the
+// current trace and the interleaved timeline, without retaining expired turns.
+const liveSections = new WeakMap<TraceEvent, TimelineSection[]>();
 export function traceEventToTimelineSections(event: TraceEvent): TimelineSection[] {
   if (event.kind === 'reply') return [];
+  const cached = liveSections.get(event);
+  if (cached) return cached;
+  const sections = projectTraceEvent(event);
+  liveSections.set(event, sections);
+  return sections;
+}
+
+function projectTraceEvent(event: Exclude<TraceEvent, { kind: 'reply' }>): TimelineSection[] {
   if (event.kind === 'thinking') {
     return event.text.trim().length > 0
       ? [{ kind: 'thinking', id: event.id, text: event.text }]
@@ -521,6 +537,9 @@ export function traceEventToTimelineSections(event: TraceEvent): TimelineSection
     });
   }
   if (event.code === 'model_planning_slow') return [];
+  if (event.advisorReview && event.visibility === 'user') {
+    return [{ kind: 'advisorReview', id: event.id, review: event.advisorReview }];
+  }
   if (isRoutineRunStatus(event.text, event.tone)) return [];
   {
     if (event.displayKind === 'steering') {
@@ -627,7 +646,7 @@ export function isCurrentTraceActive(input: {
   // is still open. Only new work can start another live trace after it.
   for (let index = visibleTraceEvents.length - 1; index >= 0; index--) {
     const event = visibleTraceEvents[index];
-    if (event.kind === 'status' && event.displayKind !== 'steering') continue;
+    if (event.kind === 'status' && !event.advisorReview && event.displayKind !== 'steering') continue;
     if (event.kind === 'thinking' && !event.text.trim()) continue;
     return event.kind !== 'reply';
   }
@@ -704,7 +723,8 @@ export function buildLiveTraceTimeline(input: {
     : -1;
   let renderedActiveStreamReply = false;
   const activeReplyEvent = visibleTraceEvents[lastReplyEventIndex];
-  const activeBlockText = activeReplyEvent?.kind === 'reply' && activeReplyEvent.blockId
+  // Only a block split around tools/steering requires rebuilding its prefix.
+  const activeBlockText = activeReplyEvent?.kind === 'reply' && activeReplyEvent.blockId && activeReplyEvent.text !== streamText
     ? blockTraceText(input.sourceTraceEvents ?? visibleTraceEvents, 'reply', activeReplyEvent.blockId) : '';
   const matchesActiveBlock = !!activeBlockText && activeBlockText === streamText;
 
@@ -731,12 +751,12 @@ export function buildLiveTraceTimeline(input: {
       return;
     }
 
-    activeSections = [...activeSections, ...traceEventToTimelineSections(event)];
+    activeSections.push(...traceEventToTimelineSections(event));
   });
 
   flushThinking('trace-thinking-tail');
 
-  const hasMatchingStreamReply = matchesActiveBlock || items.some(
+  const hasMatchingStreamReply = renderedActiveStreamReply || matchesActiveBlock || items.some(
     (item) => item.kind === 'reply' && item.content === activeStreamText,
   );
   if (activeStreamText && !renderedActiveStreamReply && !hasMatchingStreamReply) {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Command } from 'cmdk';
 import { useLocation, useNavigate } from 'react-router';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { Search, FolderOpen, MessageCircle, Settings, ScanSearch, Database, Clock, CalendarClock, Keyboard, Archive } from 'lucide-react';
 import * as api from '../lib/api';
 import type { QueryLog } from '../types';
@@ -11,7 +11,7 @@ import { OPEN_COMMAND_PALETTE, useAppCommands } from '../lib/appCommands';
 import type { Conversation } from '../types/conversation';
 import { Modal } from './ui/Modal';
 import { KeyboardShortcutsSettings } from './settings/KeyboardShortcutsSettings';
-import { getSoftDropdownMotion, INSTANT_TRANSITION } from '../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftDropdownMotion, INSTANT_TRANSITION } from '../lib/uiMotion';
 
 type BatchAction = 'scanAll' | 'rebuildEmbeddings';
 

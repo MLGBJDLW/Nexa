@@ -2,6 +2,7 @@ import './mobileDialog.css';
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { Menu, SquarePen, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+import { getReducedMotionPreference, subscribeReducedMotion } from '../../lib/motionPreference';
 import { OverlayProvider } from '../../components/ui/overlay/OverlayProvider';
 import type { ChatProjectStore } from './useMobileChatProjects';
 import type { ReadCapturePhoto } from './fieldNotePhotos';
@@ -22,7 +23,6 @@ export function MobileDialog({ title, side = false, open = true, children, onClo
   const motion = useRef<Animation | null>(null);
   const drag = useRef<{ id: number; x: number; y: number; at: number; distance: number; active: boolean } | null>(null);
   const suppressClick = useRef(false);
-  const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   useLayoutEffect(() => { if (open) setPresent(true); }, [open]);
   useLayoutEffect(() => {
     const node = dialog.current;
@@ -41,7 +41,7 @@ export function MobileDialog({ title, side = false, open = true, children, onClo
       if (!node.open) node.showModal();
       node.dataset.state = open ? 'open' : 'closing';
       animation = node.animate([{ transform: current }, { transform: open ? 'translate(0,0)' : outside }], {
-        duration: reduced() ? 0 : open ? 280 : 200, easing: open ? 'cubic-bezier(.22,1,.36,1)' : 'cubic-bezier(.4,0,1,1)', fill: 'both',
+        duration: getReducedMotionPreference() ? 0 : open ? 280 : 200, easing: open ? 'cubic-bezier(.22,1,.36,1)' : 'cubic-bezier(.4,0,1,1)', fill: 'both',
       });
       motion.current = animation;
       void animation.finished.then(() => {
@@ -51,7 +51,12 @@ export function MobileDialog({ title, side = false, open = true, children, onClo
       }).catch(() => {});
     };
     enter();
+    // Finish an in-flight transition without replaying an entrance or resetting a drag.
+    const unsubscribe = subscribeReducedMotion(() => {
+      if (getReducedMotionPreference() && motion.current?.playState === 'running') motion.current.finish();
+    });
     return () => {
+      unsubscribe();
       cancelAnimationFrame(frame);
       if (node.open) node.style.transform = getComputedStyle(node).transform;
       animation?.cancel();
@@ -86,7 +91,7 @@ export function MobileDialog({ title, side = false, open = true, children, onClo
     if (node.hasPointerCapture(event.pointerId)) node.releasePointerCapture(event.pointerId);
     const size = side ? node.clientWidth : node.clientHeight;
     if (!cancelled && (state.distance > Math.min(110,size*.25) || (state.distance > 24 && state.distance/Math.max(1,performance.now()-state.at) > .55))) { close.current(); return; }
-    motion.current = node.animate([{transform:node.style.transform},{transform:'translate(0,0)'}],{duration:reduced()?0:180,easing:'cubic-bezier(.22,1,.36,1)'});
+    motion.current = node.animate([{transform:node.style.transform},{transform:'translate(0,0)'}],{duration:getReducedMotionPreference()?0:180,easing:'cubic-bezier(.22,1,.36,1)'});
     node.style.removeProperty('transform'); node.style.removeProperty('--mobile-backdrop-opacity');
   };
   if (!present) return null;

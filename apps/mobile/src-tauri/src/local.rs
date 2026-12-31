@@ -7,7 +7,7 @@ use nexa_core::{
     agent_session::ExecutorAgentSession,
     approval::{ApprovalDecision, ApprovalRequest, ToolApprovalMode},
     conversation::{
-        conversation_message_is_model_history, conversation_message_to_llm, AgentTaskRun,
+        conversation_message_into_llm, conversation_message_is_model_history, AgentTaskRun,
         ConversationMessage, ImageAttachment, TurnModelRoute, TurnModelSelection,
     },
     db::Database,
@@ -173,9 +173,12 @@ pub struct LocalRuntime {
     pub(crate) workspace: Workspace,
     skills: ManageSkillTool,
     outboxes: AgentRunEventOutboxes,
-    // Admission and foreground-service transitions are serialized. Execution is per conversation.
+    // Serialize launch and foreground-service transitions independently of
+    // the live control handles. A slow host call for one chat must never
+    // block Stop, steering or approval reads in another active chat.
+    admission: Mutex<()>,
     active: Mutex<HashMap<String, ActivePhoneTurn>>,
-    pending: Mutex<HashMap<String, PendingPhoneApproval>>,
+    pending: std::sync::Mutex<HashMap<String, PendingPhoneApproval>>,
     control_lane: Arc<Mutex<()>>,
 }
 
@@ -185,9 +188,51 @@ struct PendingPhoneApproval {
     sender: oneshot::Sender<ApprovalDecision>,
 }
 
+// Steering can drop a single approval future without cancelling the turn.
+// Revoke its button immediately, even if Android's response is still in flight.
+struct PhoneApprovalWait<'a> {
+    runtime: &'a LocalRuntime,
+    app: &'a AppHandle,
+    id: &'a str,
+}
+
+impl Drop for PhoneApprovalWait<'_> {
+    fn drop(&mut self) {
+        self.runtime
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.id);
+        let app = self.app.clone();
+        let id = self.id.to_owned();
+        let _ = app.emit("mobile:refresh", ());
+        tauri::async_runtime::spawn(async move {
+            let _ = platform::call(&app, "approval", json!({"id":id,"cancel":true})).await;
+        });
+    }
+}
+
 impl LocalRuntime {
     pub(crate) fn turns_idle(&self) -> bool {
+        let Ok(_transition) = self.admission.try_lock() else {
+            return false;
+        };
         self.active.try_lock().is_ok_and(|active| active.is_empty())
+    }
+
+    async fn active_for_control(
+        &self,
+        chat: &str,
+    ) -> tokio::sync::MutexGuard<'_, HashMap<String, ActivePhoneTurn>> {
+        let active = self.active.lock().await;
+        if active.contains_key(chat) {
+            return active;
+        }
+        // Preserve the original pending-launch fence if this run has
+        // already been persisted but its sender is not registered yet.
+        drop(active);
+        let _transition = self.admission.lock().await;
+        self.active.lock().await
     }
 
     pub fn workspace_dir(&self) -> PathBuf {
@@ -222,23 +267,24 @@ impl LocalRuntime {
             workspace: Workspace::validate(&[workspace_dir.to_string_lossy().into_owned()])
                 .map_err(err)?,
             outboxes,
+            admission: Mutex::new(()),
             active: Mutex::new(HashMap::new()),
             control_lane: Arc::default(),
             scheduler: Mutex::new(()),
             arm_lock: Mutex::new(()),
-            pending: Mutex::new(HashMap::new()),
+            pending: Default::default(),
         }))
     }
 
     pub async fn approvals(&self, conversation_id: &str) -> Result<Value, String> {
-        let active = self.active.lock().await;
+        let active = self.active_for_control(conversation_id).await;
         let Some(turn) = active.get(conversation_id) else {
             return Ok(json!([]));
         };
         let approvals: Vec<_> = self
             .pending
             .lock()
-            .await
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|item| item.conversation_id == conversation_id)
             .map(|item| json!({"runId": turn.run_id, "request": item.request}))
@@ -422,7 +468,7 @@ impl LocalRuntime {
             Some(Continuation::Retry { run_id, .. }) => Database::phone_retry_key(run_id),
             _ => request_id,
         };
-        let mut active = self.active.lock().await;
+        let _admission = self.admission.lock().await;
         let conversation = self
             .db
             .remote_conversation_model(
@@ -478,6 +524,12 @@ impl LocalRuntime {
             return Err("This model is no longer available on this provider. Choose a supported model from the model picker.".into());
         }
         let settings = crate::connections::settings(&saved);
+        // Warm only the selected counter while the host prepares the turn.
+        // No conversation text or credentials are needed by the tokenizer.
+        let counter_model = settings.model.clone();
+        tokio::task::spawn_blocking(move || {
+            nexa_core::conversation::memory::estimate_tokens_for_model(&counter_model, "Nexa")
+        });
         let provider_type =
             nexa_core::provider_registry::provider_type_from_key(&settings.provider_type)
                 .ok_or("Unsupported provider type.")?;
@@ -486,7 +538,7 @@ impl LocalRuntime {
             .db
             .find_agent_turn_by_idempotency_key(&conversation.id, &request_id)
             .map_err(err)?;
-        if active.contains_key(&conversation.id) && previous.is_none() {
+        if self.active.lock().await.contains_key(&conversation.id) && previous.is_none() {
             return Err("This conversation already has an active task.".into());
         }
         let app_config = self.db.load_app_config().map_err(err)?;
@@ -515,7 +567,11 @@ impl LocalRuntime {
                 8192,
             )
         } else {
-            nexa_core::context_maintenance::load_context_projection(&self.db, &conversation.id)
+            nexa_core::context_maintenance::load_inference_projection(
+                &self.db,
+                &conversation.id,
+                None,
+            )
         }
         .map_err(err)?;
         if projection.projected
@@ -536,12 +592,11 @@ impl LocalRuntime {
         }
         let history = projection
             .messages
-            .iter()
+            .into_iter()
             .filter(|m| retry_prompt.is_none_or(|prompt| m.sort_order < prompt.sort_order))
-            .filter(|m| conversation_message_is_model_history(m))
-            .map(conversation_message_to_llm)
+            .filter(conversation_message_is_model_history)
+            .map(conversation_message_into_llm)
             .collect();
-        drop(projection);
         let history = nexa_core::llm::message_validation::repair_persisted_message_history(
             history,
             Some(&conversation.id),
@@ -621,7 +676,12 @@ impl LocalRuntime {
             .get_effective_conversation_system_prompt(&conversation)
             .map_err(err)?;
         let token = host.cancel_token();
-        let first_foreground = !active.values().any(|turn| turn.foreground);
+        let first_foreground = !self
+            .active
+            .lock()
+            .await
+            .values()
+            .any(|turn| turn.foreground);
         let control_session = uuid::Uuid::new_v4().to_string();
         let channel = host
             .begin(&token, first_foreground, &control_session)
@@ -877,15 +937,19 @@ impl LocalRuntime {
         let approve_app = host.app().cloned();
         let confirm_app = host.app().cloned();
         let has_skill_tool = capabilities.tools.contains("manage_skill");
-        let skills = self
-            .skills
-            .catalog(&self.db)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|skill| {
-                skill.enabled && (has_skill_tool || skill.canonical_name == "visual-explanations")
-            })
-            .collect::<Vec<_>>();
+        let skills = if options.fast_mode {
+            Vec::new()
+        } else {
+            self.skills
+                .catalog(&self.db)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|skill| {
+                    skill.enabled
+                        && (has_skill_tool || skill.canonical_name == "visual-explanations")
+                })
+                .collect::<Vec<_>>()
+        };
         let visual_skills = skills
             .iter()
             .filter(|skill| skill.canonical_name == "visual-explanations")
@@ -906,9 +970,6 @@ impl LocalRuntime {
                     ));
                 }
             }
-        }
-        if options.fast_mode {
-            loaded_skills.clear();
         }
         let mut session = ExecutorAgentSession::new(
             AgentSessionConfig {
@@ -986,7 +1047,7 @@ impl LocalRuntime {
                 base64_data: Some(image.base64_data),
             })
             .collect();
-        active.insert(
+        self.active.lock().await.insert(
             conversation.id.clone(),
             ActivePhoneTurn {
                 foreground: host.app().is_some(),
@@ -1018,9 +1079,12 @@ impl LocalRuntime {
             }
             drop(session);
             let completed = runtime.db.get_agent_task_run(&launch.run_id);
-            let mut active = runtime.active.lock().await;
-            let finished = active.remove(&conversation.id);
-            let last = !active.values().any(|turn| turn.foreground);
+            let admission = runtime.admission.lock().await;
+            let (finished, last) = {
+                let mut active = runtime.active.lock().await;
+                let finished = active.remove(&conversation.id);
+                (finished, !active.values().any(|turn| turn.foreground))
+            };
             // The result is already committed. Keep only the non-interactive
             // guide and the OS Stop channel alive briefly. A fresh launch
             // invalidates this lease before receiving any input authority.
@@ -1044,7 +1108,7 @@ impl LocalRuntime {
                             tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
                             // Serialize teardown against start, including the
                             // Android service's asynchronous onDestroy.
-                            let _admission = state.active.lock().await;
+                            let _admission = state.admission.lock().await;
                             let _ = platform::call(
                                 &app,
                                 "taskService",
@@ -1066,7 +1130,7 @@ impl LocalRuntime {
                 }
             }
             host.end(channel, last && !keep_display).await;
-            drop(active);
+            drop(admission);
             let result = if let Ok(run) = completed {
                 if let Some(id) = &workflow_run {
                     if let Err(error) = runtime.db.transition_workflow_automation_run(
@@ -1197,14 +1261,22 @@ impl LocalRuntime {
         let (tx, rx) = oneshot::channel();
         let id = request.id.clone();
         let has_choices = !request.choices.is_empty();
-        self.pending.lock().await.insert(
-            id.clone(),
-            PendingPhoneApproval {
-                conversation_id: conversation_id.to_owned(),
-                request,
-                sender: tx,
-            },
-        );
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id.clone(),
+                PendingPhoneApproval {
+                    conversation_id: conversation_id.to_owned(),
+                    request,
+                    sender: tx,
+                },
+            );
+        let wait = PhoneApprovalWait {
+            runtime: self,
+            app,
+            id: &id,
+        };
         let _ = app.emit("mobile:refresh", ());
         let result = tokio::select! {
             biased;
@@ -1214,8 +1286,7 @@ impl LocalRuntime {
                 if !has_choices && result.is_ok_and(|v|v["allow"] == true) { ApprovalDecision::AllowOnce } else { ApprovalDecision::Deny }
             }
         };
-        let _ = platform::call(app, "approval", json!({"id":id,"cancel":true})).await;
-        self.pending.lock().await.remove(&id);
+        drop(wait);
         if result == ApprovalDecision::AllowOnce {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
@@ -1223,7 +1294,7 @@ impl LocalRuntime {
     }
 
     pub async fn respond(&self, id: &str, decision: ApprovalDecision) -> Result<(), String> {
-        let mut pending = self.pending.lock().await;
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let request = pending
             .get(id)
             .ok_or("This approval is no longer pending.")?;
@@ -1253,7 +1324,7 @@ impl LocalRuntime {
         if message.is_empty() {
             return Err("Enter a nonempty steering message.".into());
         }
-        let active = self.active.lock().await;
+        let active = self.active_for_control(conversation_id).await;
         let turn = active
             .get(conversation_id)
             .filter(|turn| turn.run_id == run_id && !turn.cancel.is_cancelled())
@@ -1264,7 +1335,11 @@ impl LocalRuntime {
     }
 
     pub async fn stop(&self, conversation_id: &str, run_id: Option<&str>) -> Result<(), String> {
-        if let Some(turn) = self.active.lock().await.get(conversation_id) {
+        if let Some(turn) = self
+            .active_for_control(conversation_id)
+            .await
+            .get(conversation_id)
+        {
             if run_id.is_some_and(|id| id != turn.run_id) {
                 return Err("The active task has changed. Refresh before stopping it.".into());
             }

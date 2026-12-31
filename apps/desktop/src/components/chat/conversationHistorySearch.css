@@ -15,4 +15,4 @@
 .history-search-hit strong { text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 .history-search-hit small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--color-text-secondary); overflow-wrap: anywhere; }
 .mobile-app .history-search-bar button, .mobile-app .history-search-field input { min-height: 44px; }
-@media (prefers-reduced-motion: reduce) { .history-search-field { transition: none; } }
+:where(html[data-nexa-motion="reduce"]) { .history-search-field { transition: none; } }

@@ -40,27 +40,16 @@ pub(super) fn applied_skills(skills: &[Skill]) -> Vec<AppliedSkillRef> {
         })
         .collect()
 }
-pub(super) fn filter_enabled_skills(
-    skills: &[Skill],
-    allowed_skill_ids: Option<&[String]>,
-) -> Vec<Skill> {
-    match allowed_skill_ids {
-        Some(ids) => {
-            let allowed: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
-            skills
-                .iter()
-                .filter(|skill| allowed.contains(skill.id.as_str()))
-                .cloned()
-                .collect()
-        }
-        None => skills.to_vec(),
-    }
-}
 pub(super) fn load_skill_index_snapshot(db: &Database) -> SkillIndexSnapshot {
     let skills = db.get_runtime_skills().unwrap_or_default();
-    let encoded = serde_json::to_vec(&skills).unwrap_or_default();
+    // Keep the exact serialized generation without a second catalog-sized
+    // buffer during the first worker's startup.
+    let mut digest = blake3::Hasher::new();
+    if serde_json::to_writer(std::io::BufWriter::new(&mut digest), &skills).is_err() {
+        digest.reset();
+    }
     SkillIndexSnapshot {
-        generation: blake3::hash(&encoded).to_hex().to_string(),
+        generation: digest.finalize().to_hex().to_string(),
         skills: Arc::from(skills),
     }
 }
@@ -98,8 +87,8 @@ pub(super) fn load_delegation_context_snapshot(
                 if message.role == Role::Tool {
                     continue;
                 }
-                let content = conversation_message_llm_context_content(&message).to_string();
-                let message_tokens = estimate_tokens_for_model(model, &content);
+                let content = conversation_message_llm_context_content(&message);
+                let message_tokens = estimate_tokens_for_model(model, content);
                 if message_tokens > token_budget {
                     dropped_invalid_messages = dropped_invalid_messages.saturating_add(1);
                     continue;
@@ -109,7 +98,12 @@ pub(super) fn load_delegation_context_snapshot(
                 {
                     break;
                 }
-                let projected = Message::text(message.role.clone(), content);
+                let content = if std::ptr::eq(content, message.content.as_str()) {
+                    message.content
+                } else {
+                    content.to_owned()
+                };
+                let projected = Message::text(message.role, content);
                 let context = MessageNormalizationContext {
                     provider: None,
                     model: Some(model),
@@ -146,7 +140,11 @@ pub(super) fn load_delegation_context_snapshot(
     hasher.update(&handoff_token_budget.to_le_bytes());
     for (id, message) in &selected {
         hasher.update(id.as_bytes());
-        hasher.update(message.text_content().as_bytes());
+        if let [ContentPart::Text { text }] = message.parts.as_slice() {
+            hasher.update(text.as_bytes());
+        } else {
+            hasher.update(message.text_content().as_bytes());
+        }
         if let Some(tool_calls) = message.tool_calls.as_ref() {
             hasher.update(&serde_json::to_vec(tool_calls).unwrap_or_default());
         }
@@ -154,8 +152,8 @@ pub(super) fn load_delegation_context_snapshot(
     let (selected_message_ids, messages): (Vec<_>, Vec<_>) = selected.into_iter().unzip();
     DelegationContextSnapshot {
         id: hasher.finalize().to_hex().to_string(),
-        selected_message_ids: Arc::from(selected_message_ids),
-        messages: Arc::from(messages),
+        selected_message_ids,
+        messages,
         token_estimate,
         context_limit,
         handoff_token_budget: token_budget,

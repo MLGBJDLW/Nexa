@@ -242,7 +242,24 @@ pub async fn build_desktop_agent_session_dependencies(
             });
         let mcp_sync_started = Instant::now();
         let mut registry_snapshot_complete = matches!(enabled_servers, Some(Ok(_)));
-        if registry_snapshot_complete {
+        let conversational = executor_config.request_kind == AgentRequestKind::MainAgentStep
+            && parent_runtime.is_none()
+            && !plan_mode
+            && root_allowed_tools.is_none()
+            && pinned_skill_ids.is_empty()
+            && auto_loaded_skills.is_empty()
+            && !executor_config.assigned_workers.any()
+            && nexa_core::agent::route::independent_question(message);
+        if registry_snapshot_complete && conversational {
+            // Reconcile permissions synchronously. An incomplete projection
+            // never becomes the cached registry for a subsequent tool task.
+            registry_snapshot_complete = manager
+                .schedule_catalog_refresh(db, Some(mcp_call_timeout_secs))
+                .unwrap_or_else(|error| {
+                    warn!("Failed to schedule enabled MCP servers: {error}");
+                    false
+                });
+        } else if registry_snapshot_complete {
             match manager
                 .sync_from_database(db, Some(mcp_call_timeout_secs))
                 .await

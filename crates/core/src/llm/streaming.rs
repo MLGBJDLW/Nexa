@@ -631,39 +631,34 @@ fn extract_reasoning_delta(delta: &SseDelta) -> Option<String> {
     None
 }
 
-fn extract_reasoning_from_choice(choice: &SseChoice) -> Option<String> {
-    extract_reasoning_delta(&choice.delta)
-        .or_else(|| choice.message.as_ref().and_then(extract_reasoning_delta))
-        .or_else(|| {
-            choice
-                .delta
-                .content
-                .as_ref()
-                .and_then(|content| partition_openai_content(content).1)
-        })
-        .or_else(|| {
-            choice
-                .message
-                .as_ref()
-                .and_then(|message| message.content.as_ref())
-                .and_then(|content| partition_openai_content(content).1)
-        })
-}
-
-fn extract_text_delta_from_choice(choice: &SseChoice) -> String {
-    choice
-        .delta
-        .content
-        .as_ref()
-        .map(|content| partition_openai_content(content).0)
-        .or_else(|| {
-            choice
-                .message
-                .as_ref()
-                .and_then(|message| message.content.as_ref())
-                .map(|content| partition_openai_content(content).0)
-        })
-        .unwrap_or_default()
+// Capture provider replay before taking ownership of any text. A common
+// single-string delta can then travel all the way to StreamChunk without a
+// second allocation. Keep native reasoning ahead of embedded thinking.
+fn take_choice_content(choice: &mut SseChoice) -> (String, Option<String>) {
+    fn take(value: &mut serde_json::Value) -> (String, Option<String>) {
+        match value {
+            serde_json::Value::String(text) => (std::mem::take(text), None),
+            other => partition_openai_content(other),
+        }
+    }
+    let native = extract_reasoning_delta(&choice.delta)
+        .or_else(|| choice.message.as_ref().and_then(extract_reasoning_delta));
+    let fallback = choice
+        .message
+        .as_mut()
+        .and_then(|message| message.content.as_mut());
+    let (text, embedded) = if let Some(delta) = choice.delta.content.as_mut() {
+        let (text, embedded) = take(delta);
+        let embedded = embedded.or_else(|| {
+            fallback
+                .filter(|message| native.is_none() && !message.is_string())
+                .and_then(|message| partition_openai_content(message).1)
+        });
+        (text, embedded)
+    } else {
+        fallback.map(take).unwrap_or_default()
+    };
+    (text, native.or(embedded))
 }
 
 // ---------------------------------------------------------------------------
@@ -687,6 +682,22 @@ pub(super) const OLLAMA_THINK_TAGS: ThinkTags = ThinkTags {
 impl ThinkTags {
     pub(super) fn complete(&self, text: &str) -> (String, Option<String>) {
         self.split(text, &mut false, &mut String::new(), true)
+    }
+
+    fn split_owned(
+        &self,
+        delta: String,
+        inside: &mut bool,
+        pending: &mut String,
+        terminal: bool,
+    ) -> (String, Option<String>) {
+        if pending.is_empty() && !delta.contains('<') {
+            if *inside {
+                return (String::new(), (!delta.is_empty()).then_some(delta));
+            }
+            return (delta, None);
+        }
+        self.split(&delta, inside, pending, terminal)
     }
 
     /// Scan each delta once. Only a possible partial marker crosses chunks.
@@ -859,6 +870,26 @@ async fn flush_pending_tag(tx: &mut SseOutput, inside: bool, pending: &mut Strin
         .await;
 }
 
+fn decode_sse_payload(
+    data: &str,
+) -> Result<(SseChunk, Option<serde_json::Value>), serde_json::Error> {
+    // Most frames contain just a delta. Skip the intermediate object tree.
+    // Preserve raw usage fields and the previous duplicate-key behaviour.
+    if let Ok(chunk) = serde_json::from_str::<SseChunk>(data) {
+        if chunk.usage.is_none() {
+            return Ok((chunk, None));
+        }
+        let value = serde_json::from_str(data)?;
+        return Ok((chunk, provider_observability_fragment(&value)));
+    }
+    let value = serde_json::from_str::<serde_json::Value>(data)?;
+    let raw = value
+        .get("usage")
+        .filter(|usage| !usage.is_null())
+        .and_then(|_| provider_observability_fragment(&value));
+    Ok((serde_json::from_value(value)?, raw))
+}
+
 async fn process_sse_payload(
     data: &str,
     tx: &mut SseOutput,
@@ -875,14 +906,7 @@ async fn process_sse_payload(
         return Ok(true);
     }
 
-    // Parse JSON and send through channel.
-    match serde_json::from_str::<serde_json::Value>(data).and_then(|value| {
-        let raw = value
-            .get("usage")
-            .filter(|usage| !usage.is_null())
-            .and_then(|_| provider_observability_fragment(&value));
-        serde_json::from_value::<SseChunk>(value).map(|chunk| (chunk, raw))
-    }) {
+    match decode_sse_payload(data) {
         Ok((sse, provider_raw)) => {
             if let Some(error) = sse.error {
                 let message = error
@@ -904,13 +928,15 @@ async fn process_sse_payload(
                     },
                 );
             }
-            let choice = sse.choices.as_ref().and_then(|c| c.first());
-            if let Some(choice) = choice {
-                tx.capture(choice);
-            }
-            let raw_delta = choice
-                .map(extract_text_delta_from_choice)
+            let mut choice = sse.choices.and_then(|choices| choices.into_iter().next());
+            let (raw_delta, native_thinking) = choice
+                .as_mut()
+                .map(|choice| {
+                    tx.capture(choice);
+                    take_choice_content(choice)
+                })
                 .unwrap_or_default();
+            let choice = choice.as_ref();
             let finish_reason = choice
                 .and_then(|c| c.finish_reason.as_deref())
                 .map(parse_finish_reason)
@@ -923,8 +949,8 @@ async fn process_sse_payload(
                     )
                 });
             *terminal_finish_seen |= finish_reason.is_some();
-            let (delta, think_from_tags) = OPENAI_THINK_TAGS.split(
-                &raw_delta,
+            let (delta, think_from_tags) = OPENAI_THINK_TAGS.split_owned(
+                raw_delta,
                 in_think_block,
                 think_tag_buffer,
                 finish_reason.is_some(),
@@ -950,10 +976,7 @@ async fn process_sse_payload(
                 }
             });
 
-            let thinking_delta = merge_thinking_delta(
-                choice.and_then(extract_reasoning_from_choice),
-                think_from_tags,
-            );
+            let thinking_delta = merge_thinking_delta(native_thinking, think_from_tags);
 
             // Emit text/finish/usage metadata as one chunk.
             #[allow(clippy::collapsible_if)]
@@ -1759,7 +1782,7 @@ mod tests {
 
     #[test]
     fn extracts_reasoning_from_delta_reasoning_content() {
-        let choice: SseChoice = serde_json::from_value(serde_json::json!({
+        let mut choice: SseChoice = serde_json::from_value(serde_json::json!({
             "delta": {
                 "reasoning_content": "thinking from delta"
             },
@@ -1768,7 +1791,7 @@ mod tests {
         .expect("deserialize choice");
 
         assert_eq!(
-            extract_reasoning_from_choice(&choice).as_deref(),
+            take_choice_content(&mut choice).1.as_deref(),
             Some("thinking from delta")
         );
     }
@@ -1794,7 +1817,7 @@ mod tests {
 
     #[test]
     fn extracts_reasoning_from_message_fallback() {
-        let choice: SseChoice = serde_json::from_value(serde_json::json!({
+        let mut choice: SseChoice = serde_json::from_value(serde_json::json!({
             "delta": {},
             "message": {
                 "reasoning_content": "thinking from message"
@@ -1804,14 +1827,14 @@ mod tests {
         .expect("deserialize choice");
 
         assert_eq!(
-            extract_reasoning_from_choice(&choice).as_deref(),
+            take_choice_content(&mut choice).1.as_deref(),
             Some("thinking from message")
         );
     }
 
     #[test]
     fn extracts_reasoning_from_nested_delta_key() {
-        let choice: SseChoice = serde_json::from_value(serde_json::json!({
+        let mut choice: SseChoice = serde_json::from_value(serde_json::json!({
             "delta": {
                 "reasoning": {
                     "delta": "partial reasoning"
@@ -1821,14 +1844,14 @@ mod tests {
         .expect("deserialize choice");
 
         assert_eq!(
-            extract_reasoning_from_choice(&choice).as_deref(),
+            take_choice_content(&mut choice).1.as_deref(),
             Some("partial reasoning")
         );
     }
 
     #[test]
     fn extracts_reasoning_from_openrouter_reasoning_details() {
-        let choice: SseChoice = serde_json::from_value(serde_json::json!({
+        let mut choice: SseChoice = serde_json::from_value(serde_json::json!({
             "delta": {
                 "reasoning_details": [
                     { "type": "reasoning.text", "text": "first " },
@@ -1839,14 +1862,14 @@ mod tests {
         .expect("deserialize choice");
 
         assert_eq!(
-            extract_reasoning_from_choice(&choice).as_deref(),
+            take_choice_content(&mut choice).1.as_deref(),
             Some("first second")
         );
     }
 
     #[test]
     fn extracts_text_from_message_when_delta_content_missing() {
-        let choice: SseChoice = serde_json::from_value(serde_json::json!({
+        let mut choice: SseChoice = serde_json::from_value(serde_json::json!({
             "delta": {},
             "message": {
                 "content": "assistant output"
@@ -1854,12 +1877,12 @@ mod tests {
         }))
         .expect("deserialize choice");
 
-        assert_eq!(extract_text_delta_from_choice(&choice), "assistant output");
+        assert_eq!(take_choice_content(&mut choice).0, "assistant output");
     }
 
     #[test]
     fn partitions_mistral_thinking_chunks_from_visible_text() {
-        let choice: SseChoice = serde_json::from_value(serde_json::json!({
+        let mut choice: SseChoice = serde_json::from_value(serde_json::json!({
             "delta": {
                 "content": [
                     {
@@ -1872,11 +1895,9 @@ mod tests {
         }))
         .expect("deserialize choice");
 
-        assert_eq!(extract_text_delta_from_choice(&choice), "final answer");
-        assert_eq!(
-            extract_reasoning_from_choice(&choice).as_deref(),
-            Some("work it out")
-        );
+        let (answer, reasoning) = take_choice_content(&mut choice);
+        assert_eq!(answer, "final answer");
+        assert_eq!(reasoning.as_deref(), Some("work it out"));
     }
 
     #[test]

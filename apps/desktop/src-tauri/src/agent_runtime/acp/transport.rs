@@ -21,6 +21,28 @@ use tokio::{
 pub(super) const RPC_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 
+fn initialization_window(command: &tokio::process::Command) -> Duration {
+    // Only launchers that can install an adapter in-process need the long
+    // bootstrap window. This deadline never limits model generation.
+    let command = command.as_std();
+    let installs = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .filter_map(|arg| Path::new(arg).file_stem()?.to_str())
+        .any(|stem| {
+            [
+                "npx", "npx-cli", "npm", "npm-cli", "uvx", "uv", "bunx", "pnpx", "pnpm", "yarn",
+                "bun",
+            ]
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name))
+        });
+    if installs {
+        Duration::from_secs(600)
+    } else {
+        RPC_TIMEOUT
+    }
+}
+
 async fn read_messages(source: impl tokio::io::AsyncRead + Unpin, tx: EventWriter<Value>) {
     let mut reader = BufReader::new(source);
     let mut frame = Vec::new();
@@ -73,8 +95,14 @@ async fn read_messages(source: impl tokio::io::AsyncRead + Unpin, tx: EventWrite
             if tx.send(parsed).is_err() || invalid {
                 break;
             }
-            frame.clear();
-            tokio::task::yield_now().await;
+            // A one-off large model catalog should not pin a multi-megabyte
+            // buffer in every idle connection. Reuse it across large bursts.
+            if frame.capacity() > 256 * 1024 && frame.len() < 8192 {
+                frame = Vec::new();
+            } else {
+                frame.clear();
+            }
+            tokio::task::consume_budget().await;
         }
     }
 }
@@ -129,10 +157,11 @@ pub(super) async fn prepare_plan(
     launch: &ExternalAgentLaunch,
     cache_root: Option<&Path>,
 ) -> Result<nexa_core::external_agent::launch::LaunchPlan> {
-    let installed = nexa_core::external_agent::launch::installed(preset, launch)?;
     let preset_owned = preset.clone();
     let launch_owned = launch.clone();
     let installed = tokio::task::spawn_blocking(move || {
+        // PATH and package discovery can touch slow or remote directories.
+        let installed = nexa_core::external_agent::launch::installed(&preset_owned, &launch_owned)?;
         with_bundled_runtime(
             &preset_owned,
             &launch_owned,
@@ -151,6 +180,7 @@ pub(super) async fn prepare_plan(
 }
 
 pub(super) struct Wire {
+    initialization_window: Duration,
     child: Child,
     _tree: ProcessTree,
     stdin: ChildStdin,
@@ -272,6 +302,7 @@ impl Wire {
     }
 
     pub(super) fn spawn(mut command: tokio::process::Command) -> Result<Self> {
+        let initialization_window = initialization_window(&command);
         let secrets = inherited_diagnostic_secrets(std::env::vars_os())
             .into_iter()
             .chain(
@@ -311,6 +342,7 @@ impl Wire {
         let (tx, messages) = EventInbox::new()?;
         let reader = tokio::spawn(read_messages(stdout, tx));
         Ok(Self {
+            initialization_window,
             child,
             _tree: tree,
             stdin,
@@ -430,7 +462,7 @@ impl Wire {
         // A reviewed package runner may perform its first installation before
         // initialization. Ordinary RPCs keep the short liveness timeout.
         let timeout = match method {
-            "initialize" => Duration::from_secs(600),
+            "initialize" => self.initialization_window,
             "session/new" => Duration::from_secs(120),
             "authenticate" => Duration::from_secs(300),
             _ => RPC_TIMEOUT,
@@ -635,6 +667,18 @@ mod launch_tests {
         assert!(!redacted.contains("private"));
         assert!(redacted.contains("[REDACTED]"));
     }
+    #[test]
+    fn installed_agents_do_not_wait_for_the_package_bootstrap_deadline() {
+        let mut native = tokio::process::Command::new("agent.exe");
+        native.arg("--acp");
+        assert_eq!(initialization_window(&native), RPC_TIMEOUT);
+        let mut node = tokio::process::Command::new("node");
+        node.args(["npm/bin/npx-cli.js", "--yes", "adapter"]);
+        for runner in [node, tokio::process::Command::new("uvx")] {
+            assert_eq!(initialization_window(&runner), Duration::from_secs(600));
+        }
+    }
+
     #[test]
     fn bundled_copilot_fills_a_legacy_runtime_without_overriding_selected_versions() {
         let directory = tempfile::tempdir().unwrap();

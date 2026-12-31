@@ -1,12 +1,12 @@
 import './inlineSource.css';
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { FileText, Film, Music, Clock, ExternalLink, Copy, Check, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { openFileInDefaultApp, showInFileExplorer, getEvidenceCard } from '../../lib/api';
 import { canPreviewInApp, useFilePreview } from '../../features/preview';
-import { getSoftDropdownMotion } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftDropdownMotion } from '../../lib/uiMotion';
 import { VideoPreviewModal } from '../media/VideoPreviewModal';
 import { evidenceLocationLabel } from '../../lib/evidenceLocation';
 import type { CitationCardData } from '../../lib/citationParser';

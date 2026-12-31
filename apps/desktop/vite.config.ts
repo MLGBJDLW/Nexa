@@ -1,4 +1,5 @@
 import { defineConfig } from "vite";
+import { chatModelIds } from '../../shared/vite-chat-model-ids';
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fontsourceAssets } from './scripts/fontsource-assets.mjs';
@@ -28,8 +29,12 @@ function manualChunks(id: string) {
   return undefined;
 }
 
-export default defineConfig(async () => ({
-  plugins: [fontsourceAssets(), react(), tailwindcss()],
+export default defineConfig(async ({ command }) => ({
+  plugins: [chatModelIds(), fontsourceAssets(), react(), tailwindcss()],
+
+  // Let the production minifier emit object literals without a second
+  // layer of JSON escaping. Dev keeps Vite's fast JSON/HMR transform.
+  json: { stringify: command === 'build' ? false : 'auto' },
 
   clearScreen: false,
 

@@ -1156,7 +1156,9 @@ async fn acp_advisors_receive_only_current_text_and_skip_native_commands() {
             provider: Arc::new(TestAdvisor(calls.clone())),
         };
         let group = MoaReviewGroup::new(preset, vec![advisor]).unwrap();
-        attach_review(&mut turn, group).await.unwrap();
+        attach_review(&mut turn, group, &mut VecDeque::new())
+            .await
+            .unwrap();
         assert_eq!(
             turn.prompt,
             format!("{prompt}\nprivate image observation\nprivate document extraction")
@@ -1402,6 +1404,62 @@ fn fixture_launch(
         ]),
         ..Default::default()
     }
+}
+
+#[tokio::test]
+async fn tool_turns_reuse_only_the_negotiated_transport_and_rotate_each_bridge() {
+    let directory = tempfile::tempdir().unwrap();
+    let _cleanup = ClearFixtureSessions(directory.path().to_owned());
+    let log = directory.path().join("setup.jsonl");
+    let provider = "custom_acp";
+    let binding = super::super::ExternalAgentBinding {
+        worker_revision: None,
+        profile_id: uuid::Uuid::new_v4().to_string(),
+        launch: fixture_launch(directory.path(), "options_reuse", &log),
+        reasoning_effort: None,
+    };
+    let fixture = || {
+        super::super::tests::fixture(
+            super::super::AgentRuntimeKind::Acp(provider.into()),
+            "vendor/模型",
+        )
+    };
+    let (mut first, _events, first_calls, first_nonce) = fixture();
+    let db = first.db.clone();
+    let chat = first.conversation_id.clone();
+    first.external = Some(binding.clone());
+    let start = std::time::Instant::now();
+    let reply = run(provider, first).await.unwrap();
+    let cold = start.elapsed();
+    assert_eq!(reply.text_content(), first_nonce);
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+
+    let (mut next, _events2, next_calls, next_nonce) = fixture();
+    let history = db.get_messages(&chat).unwrap();
+    let mut user = history[0].clone();
+    user.id = uuid::Uuid::new_v4().to_string();
+    user.sort_order = history.last().unwrap().sort_order + 1;
+    db.add_message(&user).unwrap();
+    next.turn_id = db
+        .create_conversation_turn(&chat, &user.id, None)
+        .unwrap()
+        .id;
+    next.conversation_id = chat;
+    next.next_sort_order = user.sort_order + 1;
+    next.db = db;
+    next.external = Some(binding);
+    let start = std::time::Instant::now();
+    let reply = run(provider, next).await.unwrap();
+    eprintln!("ACP fixture cold={cold:?} warm={:?}", start.elapsed());
+    assert_eq!(reply.text_content(), next_nonce);
+    assert_eq!(next_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    let frames = option_requests(&log);
+    let count = |name: &str| frames.iter().filter(|f| f["method"] == name).count();
+    assert_eq!(count("initialize"), 1);
+    assert_eq!(count("session/options"), 1);
+    assert_eq!(count("session/new"), 2);
+    assert!(count("session/close") >= 1);
 }
 
 #[tokio::test]
@@ -1848,12 +1906,84 @@ async fn external_protocol_rejects_false_success_and_unconfirmed_model_changes()
 }
 
 #[tokio::test]
+async fn steering_preempts_acp_review_before_the_actor_can_start_obsolete_work() {
+    use nexa_core::mixture_of_agents::{
+        MoaAdvisor, MoaAdvisorModel, MoaPreset, MoaPresetId, MoaReviewGroup,
+    };
+    struct PendingAdvisor(tokio::sync::mpsc::UnboundedSender<AgentSteeringMessage>);
+    #[async_trait::async_trait]
+    impl MoaAdvisorModel for PendingAdvisor {
+        async fn advise(
+            &self,
+            _: &nexa_core::llm::CompletionRequest,
+        ) -> std::result::Result<nexa_core::llm::CompletionResponse, CoreError> {
+            self.0
+                .send(AgentSteeringMessage::text("corrected"))
+                .unwrap();
+            std::future::pending().await
+        }
+    }
+    let (mut request, mut rx, _, _) = super::super::tests::fixture(
+        super::super::AgentRuntimeKind::Acp("opencode".into()),
+        "first",
+    );
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    request.steering = receiver;
+    let preset = MoaPreset::builtin(MoaPresetId::FastReview, "opencode", "first");
+    let advisor = MoaAdvisor {
+        slot: preset.references[0].clone(),
+        provider: Arc::new(PendingAdvisor(sender)),
+    };
+    request.advisors = Some(MoaReviewGroup::new(preset, vec![advisor]).unwrap());
+    let db = request.db.clone();
+    let conversation = request.conversation_id.clone();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(8),
+        run_connected("opencode", request, wire("steer_review"), "fixture"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer.text_content(), "corrected answer");
+    let mut applied = 0;
+    while let Ok(event) = rx.try_recv() {
+        if matches!(event, AgentEvent::Steering { .. }) {
+            applied += 1;
+        }
+    }
+    assert_eq!(applied, 1);
+    assert_eq!(
+        db.get_messages(&conversation).unwrap()[1].content,
+        "corrected"
+    );
+}
+
+#[tokio::test]
 async fn steering_during_streaming_reaches_the_same_session_once() {
-    for mode in ["steer_live", "steer_race", "steer_baseline"] {
+    let directory = tempfile::tempdir().unwrap();
+    for mode in [
+        "steer_live",
+        "steer_race",
+        "steer_baseline",
+        "steer_terminal",
+    ] {
+        let terminal = mode == "steer_terminal";
         let (mut request, mut rx, _, _) = super::super::tests::fixture(
             super::super::AgentRuntimeKind::Acp("opencode".into()),
-            "first",
+            if terminal { "native" } else { "first" },
         );
+        let (wire, cwd) =
+            if terminal {
+                let cwd = directory.path().to_string_lossy().into_owned();
+                request.dependencies.tools = request.dependencies.tools.with_workspace(Some(
+                    nexa_core::workspace::Workspace {
+                        roots: vec![cwd.clone()],
+                    },
+                ));
+                (client_wire(directory.path(), mode), cwd)
+            } else {
+                (wire(mode), "fixture".to_string())
+            };
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         request.steering = receiver;
         let db = request.db.clone();
@@ -1867,8 +1997,8 @@ async fn steering_during_streaming_reaches_the_same_session_once() {
                 match event {
                     AgentEvent::StreamBlockDelta { .. } if !sent => {
                         assert!(readiness.is_ready());
-                        sender
-                            .send(AgentSteeringMessage::text("corrected"))
+                        readiness
+                            .enqueue(&sender, AgentSteeringMessage::text("corrected"))
                             .unwrap();
                         sent = true;
                     }
@@ -1882,8 +2012,8 @@ async fn steering_during_streaming_reaches_the_same_session_once() {
             (acknowledged, speed.unwrap())
         });
         let answer = tokio::time::timeout(
-            Duration::from_secs(8),
-            run_connected("opencode", request, wire(mode), "fixture"),
+            Duration::from_secs(if terminal { 20 } else { 8 }),
+            run_connected("opencode", request, wire, &cwd),
         )
         .await
         .unwrap()

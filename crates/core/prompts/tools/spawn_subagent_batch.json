@@ -123,7 +123,7 @@
             },
             "name": {
               "type": "string",
-              "description": "Optional human-friendly display name chosen by the parent, e.g. Atlas or UI Research. Plain text, at most 80 characters; does not change identity, permissions, or role. On task_id resume, omission inherits the prior name."
+              "description": "Give each new worker a short distinct name for the board in the user's language, e.g. UI Review. Plain text up to 80 characters. Omit to keep the name on task_id resume. Use the returned id for controls."
             }
           },
           "required": [

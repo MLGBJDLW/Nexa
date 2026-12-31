@@ -74,7 +74,7 @@ html.nexa-control-surface, .nexa-control-surface body, .nexa-control-surface #ro
   100% { transform: translateX(calc(100vw - 64px)); opacity: 0; }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-nexa-motion="reduce"]) {
   .nexa-control-status,
   .nexa-control-aura,
   .nexa-control-bond .nexa-logo-orbit,

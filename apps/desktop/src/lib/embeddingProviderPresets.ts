@@ -20,6 +20,7 @@ export interface EmbeddingModelPreset {
   minDimensions?: number;
   maxDimensions?: number;
   maxBatchSize?: number;
+  maxInputCharacters?: number;
   recommended?: boolean;
   descriptor: ModelDescriptor;
 }

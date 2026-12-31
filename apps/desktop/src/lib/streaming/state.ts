@@ -14,6 +14,7 @@ export interface InternalStreamState extends StreamState {
   _pendingRunEvents: Map<number, AgentRunEvent>;
   _activeAnswerBlockId: string | null;
   _activeAnswerOffset: number;
+  _activeAnswerVisible: boolean;
   _activeThinkingBlockId: string | null;
   _activeThinkingOffset: number;
   _pendingAnswerBlockDeltas: Map<string, Map<number, string>>;
@@ -67,6 +68,7 @@ export function createDefaultState(conversationId?: string): InternalStreamState
     _pendingRunEvents: new Map(),
     _activeAnswerBlockId: null,
     _activeAnswerOffset: 0,
+    _activeAnswerVisible: false,
     _activeThinkingBlockId: null,
     _activeThinkingOffset: 0,
     _pendingAnswerBlockDeltas: new Map(),

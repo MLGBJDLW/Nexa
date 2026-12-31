@@ -35,8 +35,7 @@ impl AgentExecutor {
         let mut graph_guided_query: Option<String> = None;
         let pre_graph_id = format!("pre-graph-{}", Uuid::new_v4());
         match self
-            .tools
-            .execute(
+            .controller_read(
                 "query_knowledge_graph",
                 crate::tools::ToolExecutionContext {
                     workspace: None,
@@ -49,7 +48,7 @@ impl AgentExecutor {
                     turn_id,
                     execution_id: Some(&pre_graph_id),
                     tool_registry: Some(&self.tools),
-                    cancel_token: Some(&self.cancel_token),
+                    cancel_token: None,
                     activity_runtime: Some(&self.activity_runtime),
                     event_tx: Some(tx),
                 },
@@ -96,8 +95,7 @@ impl AgentExecutor {
         let search_args = graph_guided_search_args(user_query_text, graph_guided_query.as_deref());
         let pre_search_id = format!("pre-search-{}", Uuid::new_v4());
         match self
-            .tools
-            .execute(
+            .controller_read(
                 "search_knowledge_base",
                 crate::tools::ToolExecutionContext {
                     workspace: None,
@@ -110,7 +108,7 @@ impl AgentExecutor {
                     turn_id,
                     execution_id: Some(&pre_search_id),
                     tool_registry: Some(&self.tools),
-                    cancel_token: Some(&self.cancel_token),
+                    cancel_token: None,
                     activity_runtime: Some(&self.activity_runtime),
                     event_tx: Some(tx),
                 },

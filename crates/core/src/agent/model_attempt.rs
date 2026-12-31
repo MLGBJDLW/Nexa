@@ -54,7 +54,9 @@ pub(super) struct ModelAttemptTiming {
 #[derive(Debug)]
 pub(super) struct ModelAttemptProviderEvent {
     pub(super) event: AcceptedProviderEvent,
-    pub(super) accepted: AcceptedModelAttempt,
+    // Share immutable route metadata and sample ID across fragments to avoid
+    // copying five strings for every token.
+    pub(super) accepted: std::sync::Arc<AcceptedModelAttempt>,
     pub(super) first_for_sample: bool,
 }
 
@@ -120,8 +122,8 @@ pub(super) struct ModelAttemptContextOverflow {
 /// events have already been handled before a value is returned.
 #[derive(Debug)]
 pub(super) enum ModelAttemptProgress {
-    /// The stream wire request is established. Callers may begin selecting
-    /// `next()` against steering only after receiving this transition.
+    /// The stream wire request is established. This is a transport milestone,
+    /// independent of whether the user can already interrupt the request.
     StreamOpened,
     Provider(ModelAttemptProviderEvent),
     StreamComplete {
@@ -193,13 +195,13 @@ struct ConnectionNotice {
 pub(super) struct ModelAttempt<'provider, 'events> {
     provider: &'provider dyn LlmProvider,
     events: &'events mpsc::Sender<AgentEvent>,
-    original_request: CompletionRequest,
+    original_request: std::sync::Arc<CompletionRequest>,
     policy: StreamRecoveryPolicy,
     connect_timeout: Option<Duration>,
     phase: AttemptPhase<'provider>,
     request_started_at: Instant,
     candidate_sample_id: Option<String>,
-    accepted: Option<AcceptedModelAttempt>,
+    accepted: Option<std::sync::Arc<AcceptedModelAttempt>>,
     sample_progress_seen: bool,
     replay_barrier_crossed: bool,
     disconnect_retries: u32,
@@ -217,7 +219,7 @@ pub(super) struct ModelAttempt<'provider, 'events> {
 impl<'provider, 'events> ModelAttempt<'provider, 'events> {
     pub(super) fn new(
         provider: &'provider dyn LlmProvider,
-        original_request: CompletionRequest,
+        original_request: impl Into<std::sync::Arc<CompletionRequest>>,
         events: &'events mpsc::Sender<AgentEvent>,
         force_non_streaming: bool,
     ) -> Self {
@@ -225,6 +227,7 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
         let _ = FIRST_ATTEMPT.try_with(|stamp| {
             stamp.get_or_init(Instant::now);
         });
+        let original_request = original_request.into();
         let initial_provider_id = provider.name().to_string();
         let initial_model_id = original_request.model.clone();
         let connect_timeout = (!provider.manages_request_timeout()).then(|| {
@@ -410,7 +413,7 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
                             self.phase = AttemptPhase::Done;
                             return ModelAttemptProgress::Cancelled(ModelAttemptCancellation {
                                 message,
-                                accepted: self.accepted.clone(),
+                                accepted: self.accepted.as_deref().cloned(),
                                 timing: self.timing(),
                             });
                         }
@@ -469,12 +472,12 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
                             // explicit RecoverableError before this point.
                             if self.accepted.is_none() {
                                 let accepted = self.capture_accepted_route();
-                                self.accepted = Some(accepted.clone());
+                                self.accepted = Some(std::sync::Arc::new(accepted));
                             }
-                            let accepted = self
-                                .accepted
-                                .clone()
-                                .expect("clean stream completion binds empty-sample provenance");
+                            let accepted =
+                                self.accepted.as_deref().cloned().expect(
+                                    "clean stream completion binds empty-sample provenance",
+                                );
                             if !self.sample_progress_seen {
                                 let connect_retries = std::mem::take(&mut self.connect_retries);
                                 self.queue_connected(&accepted, connect_retries);
@@ -505,7 +508,7 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
                             self.time_to_first_token_ms
                                 .get_or_insert_with(|| elapsed_millis(self.request_started_at));
                             let accepted = self.capture_accepted_route();
-                            self.accepted = Some(accepted.clone());
+                            self.accepted = Some(std::sync::Arc::new(accepted.clone()));
                             let connect_retries = self.connect_retries;
                             self.connect_retries = 0;
                             self.phase = AttemptPhase::Done;
@@ -569,16 +572,16 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
         self.pending_progress = None;
         ModelAttemptProgress::Cancelled(ModelAttemptCancellation {
             message: "cancelled by user".to_string(),
-            accepted: self.accepted.clone(),
+            accepted: self.accepted.as_deref().cloned(),
             timing: self.timing(),
         })
     }
 
-    /// Whether the attempt currently owns an established provider stream.
-    /// Every in-flight wire future is retained in the phase state, so cancelling
-    /// `next()` never discards and resends a physical provider request.
-    pub(super) fn accepts_stream_steering(&self) -> bool {
-        matches!(self.phase, AttemptPhase::Streaming(_))
+    /// Every in-flight request and backoff is retained in the phase state.
+    /// Control messages can resume the same pull; a user correction abandons
+    /// it. Do not preempt a terminal result already consumed into the attempt.
+    pub(super) fn accepts_steering(&self) -> bool {
+        self.pending_progress.is_none() && !matches!(self.phase, AttemptPhase::Done)
     }
 
     fn begin_stream_open(&mut self) {
@@ -721,7 +724,7 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
         let first_for_sample = self.accepted.is_none();
         if first_for_sample {
             let accepted = self.capture_accepted_route();
-            self.accepted = Some(accepted.clone());
+            self.accepted = Some(std::sync::Arc::new(accepted));
         }
         if semantic_progress && !self.sample_progress_seen {
             let accepted = self
@@ -768,7 +771,8 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
                     ModelAttemptInterruption {
                         accepted: self
                             .accepted
-                            .clone()
+                            .as_deref()
+                            .cloned()
                             .expect("a replay barrier always has accepted route provenance"),
                         user_message,
                         trace_message,
@@ -847,7 +851,8 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
             ModelAttemptInterruption {
                 accepted: self
                     .accepted
-                    .clone()
+                    .as_deref()
+                    .cloned()
                     .expect("a replay barrier always has accepted route provenance"),
                 user_message,
                 trace_message,
@@ -858,13 +863,19 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
 
     /// Rebuild every physical invocation from the original history, then honor
     /// the provider's typed projection-ownership contract.
-    fn request_for_invocation(&mut self) -> CompletionRequest {
-        let mut request = self.original_request.clone();
-        let (messages, omitted) =
-            crate::llm::reasoning_replay::prepare_invocation_history(self.provider, &request);
+    fn request_for_invocation(&mut self) -> std::sync::Arc<CompletionRequest> {
+        let (messages, omitted) = crate::llm::reasoning_replay::prepare_invocation_history(
+            self.provider,
+            &self.original_request,
+        );
         self.candidate_projection_omitted_units = omitted;
-        request.messages = messages;
-        request
+        match messages {
+            std::borrow::Cow::Borrowed(_) => self.original_request.clone(),
+            std::borrow::Cow::Owned(messages) => std::sync::Arc::new(CompletionRequest {
+                messages,
+                ..self.original_request.as_ref().clone()
+            }),
+        }
     }
 
     /// This is deliberately the only post-invocation route query. Streaming
@@ -876,11 +887,11 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
             .candidate_projection_omitted_units
             .take()
             .unwrap_or_else(|| {
-                crate::llm::reasoning_replay::prepare_provider_replay_history(
-                    &self.original_request.messages,
+                crate::llm::reasoning_replay::projected_history(
+                    std::borrow::Cow::Borrowed(&self.original_request.messages),
                     &route_snapshot,
                 )
-                .omitted_units
+                .1
             });
         AcceptedModelAttempt {
             sample_id: self
@@ -920,7 +931,7 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
             user_message: user_message.unwrap_or_else(|| fallback.clone()),
             trace_message: trace_message.unwrap_or(fallback),
             error,
-            accepted: self.accepted.clone(),
+            accepted: self.accepted.as_deref().cloned(),
             timing: self.timing(),
         }
     }
@@ -971,7 +982,7 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
             max_attempts,
             delay: Some(delay),
             recoverable: true,
-            accepted: self.accepted.clone(),
+            accepted: self.accepted.as_deref().cloned(),
         });
     }
 
@@ -983,7 +994,7 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
             max_attempts,
             delay: None,
             recoverable: true,
-            accepted: self.accepted.clone(),
+            accepted: self.accepted.as_deref().cloned(),
         });
     }
 
@@ -1417,7 +1428,7 @@ mod tests {
             attempt.next().await,
             ModelAttemptProgress::StreamOpened
         ));
-        assert!(attempt.accepts_stream_steering());
+        assert!(attempt.accepts_steering());
     }
 
     #[tokio::test]
@@ -1731,7 +1742,7 @@ mod tests {
         let ModelAttemptProgress::Provider(first) = attempt.next().await else {
             panic!("empty chunk is still an accepted provider event")
         };
-        let first_sample_id = first.accepted.sample_id;
+        let first_sample_id = first.accepted.sample_id.clone();
         expect_stream_opened(&mut attempt).await;
         let ModelAttemptProgress::Provider(second) = attempt.next().await else {
             panic!("reconnected output")
@@ -2768,7 +2779,7 @@ mod tests {
         let ModelAttemptProgress::Provider(output) = attempt.next().await else {
             panic!("provider output should be processed before cancellation")
         };
-        let sample_id = output.accepted.sample_id;
+        let sample_id = output.accepted.sample_id.clone();
         cancel_token.cancel();
         let ModelAttemptProgress::Cancelled(cancellation) = attempt.next().await else {
             panic!("pending read after accepted output should observe cancellation")
@@ -2805,7 +2816,7 @@ mod tests {
         let ModelAttemptProgress::Provider(first) = attempt.next().await else {
             panic!("first repeated chunk should be accepted normally")
         };
-        let sample_id = first.accepted.sample_id;
+        let sample_id = first.accepted.sample_id.clone();
         cancel_token.cancel();
         let progress = tokio::time::timeout(Duration::from_millis(100), attempt.next())
             .await

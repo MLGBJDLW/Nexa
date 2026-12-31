@@ -1,6 +1,6 @@
 import { WindowedRows } from '../WindowedRows';
 import { useState, useRef, useEffect, type ComponentPropsWithoutRef } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronRight } from 'lucide-react';
 import { ThinkingIcon } from './ThinkingIcon';
 import { useStreamingPresentation } from '../../lib/useStreamingPresentation';
@@ -8,7 +8,7 @@ import { observeScrollFollow } from '../../lib/scrollFollow';
 import { compactActivityLabel, thinkingSummary } from '../../lib/thinkingSummary';
 import ReactMarkdown from './MathMarkdown';
 import { useTranslation } from '../../i18n';
-import { getSoftCollapseMotion } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftCollapseMotion } from '../../lib/uiMotion';
 import { MermaidBlock, markdownRemarkPlugins, rehypePlugins } from './markdownComponents';
 
 /* ------------------------------------------------------------------ */

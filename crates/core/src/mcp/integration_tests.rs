@@ -1501,6 +1501,45 @@ async fn discovery_admission_is_bounded_across_connector_slots() {
 }
 
 #[tokio::test]
+async fn a_tool_turn_joins_discovery_started_by_a_greeting() {
+    let remote = peer("cold", "Cold", &["inspect"]).await;
+    let db = Database::open_memory().unwrap();
+    let saved = db
+        .save_mcp_server(&SaveMcpServerInput {
+            id: None,
+            name: remote.server.name.clone(),
+            transport: remote.server.transport.clone(),
+            command: None,
+            args: None,
+            url: remote.server.url.clone(),
+            env_json: None,
+            headers_json: None,
+            enabled: true,
+        })
+        .unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *remote.list_gate.write().unwrap() = Some(Arc::clone(&gate));
+    let manager = McpManager::new();
+    assert!(!manager.schedule_catalog_refresh(&db, Some(5)).unwrap());
+    tokio::time::timeout(Duration::from_secs(3), remote.listing_started.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    let sync = manager.sync_from_database(&db, Some(5));
+    tokio::pin!(sync);
+    assert!(futures::poll!(&mut sync).is_pending());
+    gate.add_permits(1);
+    assert!(sync.await.unwrap().is_empty());
+    assert!(manager.schedule_catalog_refresh(&db, Some(5)).unwrap());
+    assert_eq!(
+        manager.catalog_snapshot(&saved.id).unwrap().tools[0].name,
+        "inspect"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn database_disable_during_discovery_prevents_late_publication_and_calls() {
     let remote = peer("source", "Database", &["write"]).await;
     let db = Database::open_memory().unwrap();

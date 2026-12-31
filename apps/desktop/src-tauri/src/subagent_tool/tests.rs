@@ -105,7 +105,9 @@ async fn worker_assignments_bind_structured_roles_across_batch_and_single_dispat
         .push("parent-private-data".into());
     runtime.set_worker_routes("parent-id".into(), Some(pins.clone()));
     runtime.set_tool_registry(ToolRegistry::new());
-    let scoped = runtime.scoped_to_worker(runtime.cancel_token.child_token());
+    let scoped = runtime
+        .clone()
+        .scoped_to_worker(runtime.cancel_token.child_token());
     for (role, policy, expected, job) in [
         (Some("verifier"), "fast", "reviewer", "review"),
         (Some("critic"), "strong", "reviewer", "review"),
@@ -852,6 +854,11 @@ fn model_tool_schema_advertises_only_effective_delegated_permissions() {
     registry.register(Box::new(nexa_core::tools::run_shell_tool::RunShellTool));
     runtime.set_tool_registry(registry);
     let tool = SubagentTool::from_runtime(runtime.clone());
+    let snapshot = runtime.get_tool_registry().unwrap();
+    assert!(Arc::ptr_eq(
+        &snapshot,
+        &runtime.get_tool_registry().unwrap()
+    ));
     let unavailable = tool.parameters_schema();
     assert_eq!(unavailable["properties"]["allowed_tools"]["maxItems"], 0);
     assert_eq!(
@@ -861,7 +868,7 @@ fn model_tool_schema_advertises_only_effective_delegated_permissions() {
     let root = tempfile::tempdir().unwrap();
     runtime.parent_conversation_id = Some("test-parent".into());
     runtime.set_tool_registry(
-        runtime.get_tool_registry().unwrap().with_workspace(Some(
+        snapshot.as_ref().clone().with_workspace(Some(
             nexa_core::workspace::Workspace::validate(&[root
                 .path()
                 .to_string_lossy()
@@ -869,6 +876,11 @@ fn model_tool_schema_advertises_only_effective_delegated_permissions() {
             .unwrap(),
         )),
     );
+    assert!(snapshot.workspace().is_none());
+    assert!(!Arc::ptr_eq(
+        &snapshot,
+        &runtime.get_tool_registry().unwrap()
+    ));
     let tool = SubagentTool::from_runtime(runtime.clone());
     assert_eq!(
         tool.parameters_schema()["properties"]["allowed_tools"]["items"]["enum"],
@@ -2439,7 +2451,10 @@ async fn delegation_completion_waits_through_timeout_and_cancelling_without_losi
     assert_eq!(result.artifacts.unwrap()["timedOut"], true);
     runtime.lifecycle.finish("one", SubagentLifecycleStatus::Completed,
         Some(serde_json::json!({"result":"first finding","thinking":["private"],"toolEvents":["sensitive"]})), None).await.unwrap();
-    runtime.lifecycle.cancel("two").unwrap();
+    owner.interrupt_wait();
+    assert!(!one.cancel_token.is_cancelled());
+    assert!(two.cancel_token.is_cancelled());
+    assert!(!runtime.cancel_token.is_cancelled());
     {
         let mut join = owner.collect(true);
         assert!(futures::poll!(&mut join).is_pending());
@@ -3132,8 +3147,8 @@ fn test_preflight_rejects_tools_outside_parent_capabilities() {
     };
     let snapshot = DelegationContextSnapshot {
         id: "snapshot".into(),
-        selected_message_ids: Arc::from(Vec::<String>::new()),
-        messages: Arc::from(Vec::<Message>::new()),
+        selected_message_ids: Vec::new(),
+        messages: Vec::new(),
         token_estimate: 0,
         context_limit: Some(128_000),
         handoff_token_budget: 64_000,
@@ -3176,8 +3191,8 @@ fn unified_control_allowlist_expands_only_inherited_adapters_and_keeps_parent_pr
     .unwrap();
     let snapshot = DelegationContextSnapshot {
         id: "snapshot".into(),
-        selected_message_ids: Arc::from(Vec::<String>::new()),
-        messages: Arc::from(Vec::<Message>::new()),
+        selected_message_ids: Vec::new(),
+        messages: Vec::new(),
         token_estimate: 0,
         context_limit: Some(128_000),
         handoff_token_budget: 64_000,
@@ -3226,8 +3241,8 @@ fn test_preflight_rejects_interactive_surface_tools_even_when_parent_has_them() 
     };
     let snapshot = DelegationContextSnapshot {
         id: "snapshot".into(),
-        selected_message_ids: Arc::from(Vec::<String>::new()),
-        messages: Arc::from(Vec::<Message>::new()),
+        selected_message_ids: Vec::new(),
+        messages: Vec::new(),
         token_estimate: 0,
         context_limit: Some(128_000),
         handoff_token_budget: 64_000,
@@ -3284,8 +3299,8 @@ fn test_preflight_classifies_invalid_inherited_history() {
     });
     let snapshot = DelegationContextSnapshot {
         id: "snapshot".into(),
-        selected_message_ids: Arc::from(vec!["message-1".to_string()]),
-        messages: Arc::from(vec![invalid_assistant]),
+        selected_message_ids: vec!["message-1".to_string()],
+        messages: vec![invalid_assistant],
         token_estimate: 1,
         context_limit: Some(128_000),
         handoff_token_budget: 64_000,
@@ -3418,10 +3433,9 @@ fn worker_registry_blocks_recursion_even_when_requested_explicitly() {
     registry.register(Box::new(SubagentBatchTool::from_runtime(runtime.clone())));
     runtime.set_tool_registry(registry);
     let tools = build_subagent_executor_tools(
-        &runtime,
+        &runtime.get_tool_registry().unwrap(),
         &["spawn_subagent".into(), "spawn_subagent_batch".into()],
-    )
-    .unwrap();
+    );
     assert!(tools.tool_names().is_empty());
 }
 
@@ -4282,7 +4296,7 @@ fn test_context_snapshot_reuses_authorized_parent_history() {
     );
 
     assert_eq!(first.id, second.id);
-    assert_eq!(first.selected_message_ids.as_ref(), &["parent-message"]);
+    assert_eq!(first.selected_message_ids, ["parent-message"]);
     assert_eq!(
         first.messages[0].text_content(),
         "Parent context that the delegated worker needs"
@@ -4538,6 +4552,9 @@ fn parent_named_subagents_preserve_unicode_name_separately_from_role_and_identit
     let invalid: SpawnSubagentArgs =
         serde_json::from_value(serde_json::json!({"task":"Review","name":"bad\nname"})).unwrap();
     assert!(normalize_spawn_args(invalid).is_err());
+    let spoof: SpawnSubagentArgs =
+        serde_json::from_value(serde_json::json!({"task":"Review","name":"A\u{202e}B"})).unwrap();
+    assert!(normalize_spawn_args(spoof).is_err());
     let blank: SpawnSubagentArgs =
         serde_json::from_value(serde_json::json!({"task":"Review","name":"  "})).unwrap();
     assert!(normalize_spawn_args(blank).unwrap().name.is_none());
@@ -4567,6 +4584,18 @@ fn resuming_a_worker_inherits_its_name_unless_explicitly_renamed() {
     args.name = Some("星河".into());
     runtime.inherit_worker_name(&db, &mut args);
     assert_eq!(args.name.as_deref(), Some("星河"));
+    let mut unnamed: SpawnSubagentArgs = serde_json::from_value(
+        serde_json::json!({"task":"Private instructions","role_id":"critic"}),
+    )
+    .unwrap();
+    runtime.inherit_worker_name(&db, &mut unnamed);
+    assert_eq!(unnamed.name.as_deref(), Some("Critic"));
+    let mut legacy = runtime.restore_session_snapshot(&db, "session").unwrap();
+    legacy.name = Some("trick\nlegacy".into());
+    runtime.save_session_snapshot(legacy);
+    args.name = None;
+    runtime.inherit_worker_name(&db, &mut args);
+    assert!(args.name.is_none());
 }
 
 #[tokio::test]
@@ -4639,6 +4668,8 @@ async fn resumed_delegation_restores_owned_spend_once_and_inherits_durable_names
     let earlier = runtime.worker_handles.collect(false).await.unwrap();
     assert_eq!(earlier.len(), 1);
     assert_eq!(earlier[0]["result"], "Owned evidence");
+    assert_eq!(earlier[0]["name"], "星河");
+    assert_eq!(earlier[0]["workerId"], "first");
     assert!(runtime.worker_handles.outstanding());
     let initial = runtime.budget.snapshot().await;
     assert_eq!(initial.calls_started, 2);

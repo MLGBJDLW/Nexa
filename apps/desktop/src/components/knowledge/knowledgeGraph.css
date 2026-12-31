@@ -1,5 +1,5 @@
 /* Keep graph rules in the bundled stylesheet: packaged Tauri CSP rejects
-   runtime-injected <style> elements once startup styles have nonces/hashes. */
+   runtime-injected \3c style> elements once startup styles have nonces/hashes. */
 .kg-edge-line {
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -216,7 +216,7 @@
   .kg-scene-head .kg-tools { margin-left: 0; }
   .kg-paging { margin-left: 0; }
 }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-nexa-motion="reduce"]) {
   .kg-edge-transfer { display: none; }
   .kg-node-shell { animation: none; }
 }

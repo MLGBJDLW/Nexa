@@ -176,15 +176,31 @@ pub async fn run_event(
     context: &HookContext<'_>,
     event: HookEvent,
 ) -> Result<Vec<HookRun>, CoreError> {
-    run_event_with_preparation(context, event, &mut None::<std::future::Ready<_>>).await
+    run_event_with_preparation(context, event, &mut None::<std::future::Ready<_>>, None).await
+}
+
+/// A correction can defer a check before admission. The next dispatch or
+/// completion gate will still verify the revision, including on native turns.
+pub(crate) async fn after_tool_dispatch(
+    context: &HookContext<'_>,
+    steering_pending: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<HookRun>, CoreError> {
+    run_event_with_preparation(
+        context,
+        HookEvent::AfterFileChange,
+        &mut None::<std::future::Ready<_>>,
+        Some(steering_pending),
+    )
+    .await
 }
 
 async fn run_event_with_preparation(
     context: &HookContext<'_>,
     event: HookEvent,
     before_execution: &mut Option<impl std::future::Future<Output = Result<(), CoreError>>>,
+    steering_pending: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<Vec<HookRun>, CoreError> {
-    if context.plan_mode {
+    if context.plan_mode || steering_pending.is_some_and(|pending| pending()) {
         return Ok(vec![]);
     }
     let (Some(conversation_id), Some(turn_id)) = (context.conversation_id, context.turn_id) else {
@@ -221,6 +237,11 @@ async fn run_event_with_preparation(
     let workspace = context.workspace.or(context.tools.workspace());
     let mut runs = Vec::new();
     for hook in hooks {
+        // Inserting the running row is the no-replay boundary. A correction
+        // during one hook may defer the following checks, never that receipt.
+        if steering_pending.is_some_and(|pending| pending()) {
+            break;
+        }
         let revision = blake3::hash(&serde_json::to_vec(
             &json!({"hook":hook,"files":trigger_revision,"workspace":workspace}),
         )?)
@@ -371,9 +392,9 @@ pub(crate) async fn completion_feedback(
 ) -> Result<CompletionFeedback, CoreError> {
     let mut prepare = Some(before_execution);
     let mut runs =
-        run_event_with_preparation(context, HookEvent::AfterFileChange, &mut prepare).await?;
+        run_event_with_preparation(context, HookEvent::AfterFileChange, &mut prepare, None).await?;
     runs.extend(
-        run_event_with_preparation(context, HookEvent::BeforeComplete, &mut prepare).await?,
+        run_event_with_preparation(context, HookEvent::BeforeComplete, &mut prepare, None).await?,
     );
     if let (Some(conversation), Some(turn)) = (context.conversation_id, context.turn_id) {
         let changes = context
@@ -758,6 +779,48 @@ mod tests {
             .path()
             .join("should-not-exist.txt")
             .exists());
+    }
+
+    #[tokio::test]
+    async fn steering_defers_unstarted_hooks_and_keeps_an_admitted_receipt() {
+        let fixture = Fixture::new("echo check >> count.txt");
+        fixture.enable(HookEvent::AfterFileChange);
+        fixture.mutation("committed-edit");
+        let context = fixture.context();
+        let interrupted = fixture.cancel.child_token();
+        interrupted.cancel();
+        assert!(
+            after_tool_dispatch(&context, &|| interrupted.is_cancelled())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(fixture.db.project_hook_runs("project").unwrap().is_empty());
+
+        // The next dispatch admits the same revision. A correction after
+        // admission must not create a permanent cancelled check or replay it.
+        let next = fixture.cancel.child_token();
+        let runs = run_event_with_preparation(
+            &context,
+            HookEvent::AfterFileChange,
+            &mut Some(async {
+                next.cancel();
+                Ok(())
+            }),
+            Some(&|| next.is_cancelled()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, "passed");
+        assert!(completion_blocker(&context).await.unwrap().is_none());
+        assert_eq!(
+            std::fs::read_to_string(fixture.directory.path().join("count.txt"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

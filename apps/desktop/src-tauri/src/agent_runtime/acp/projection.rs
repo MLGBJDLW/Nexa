@@ -261,12 +261,8 @@ impl ToolReports {
         tx: &mpsc::Sender<AgentEvent>,
         cancelled: bool,
     ) -> Result<()> {
-        for run in self.calls.values_mut().filter(|run| {
-            matches!(
-                run.status,
-                ToolRunStatus::Preparing | ToolRunStatus::Running | ToolRunStatus::ApprovalPending
-            )
-        }) {
+        self.terminal_bindings.clear();
+        for (id, mut run) in self.calls.drain() {
             run.status = if cancelled {
                 ToolRunStatus::Cancelled
             } else {
@@ -274,7 +270,8 @@ impl ToolReports {
             };
             run.is_error = Some(true);
             run.progress_note = Some("External agent stopped before reporting completion".into());
-            tx.send(AgentEvent::ToolRunCompleted { run: run.clone() })
+            self.completed.insert(&id, "", &run)?;
+            tx.send(AgentEvent::ToolRunCompleted { run })
                 .await
                 .map_err(error)?;
         }

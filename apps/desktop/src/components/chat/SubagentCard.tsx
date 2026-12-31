@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { requestedWorkerName, workerReceipt, workerText } from '../../lib/workerLabels';
 import {
   Bot,
   ChevronDown,
@@ -130,14 +131,14 @@ export function SubagentCard({
     () => run.toolEvents.filter(event => event.phase === 'result' && event.isError),
     [run.toolEvents],
   );
+  const displayRole = workerText(run.name, run.roleName, run.role, run.roleId) || t('chat.helperDefaultLabel');
   const summaryText = run.result
     ? truncate(run.result, compact ? 120 : 180)
     : run.content
-      ? truncate(run.content, compact ? 120 : 180)
+      ? truncate(workerReceipt(run.content, displayRole), compact ? 120 : 180)
       : run.status === 'cancelled'
         ? t('chat.toolBriefCancelled')
         : t('chat.subagentInProgress');
-  const displayRole = run.name?.trim() || run.roleName?.trim() || run.role?.trim() || t('chat.helperDefaultLabel');
   const isRunning = run.status === 'running' && run.runtimeState === 'live';
   const cardState = isRunning ? 'running' : run.status === 'error' ? 'error' : 'done';
   const identity = subagentRouteIdentity(run);
@@ -543,7 +544,7 @@ export function SubagentCard({
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-border/55 bg-surface-0/45 px-2 py-0.5 text-[11px] font-medium text-text-secondary">
                         <Wrench className="h-3 w-3 shrink-0 text-text-tertiary" />
-                        <span className="truncate">{toolLabel(event.toolName)}</span>
+                        <span className="truncate">{[toolLabel(event.toolName), requestedWorkerName(event.toolName, event.arguments)].filter(Boolean).join(' · ')}</span>
                       </span>
                       <span className="rounded-full border border-border/55 bg-surface-0/45 px-1.5 py-0.5 text-[10px] uppercase tracking-[0.12em] text-text-tertiary">
                         {event.phase}

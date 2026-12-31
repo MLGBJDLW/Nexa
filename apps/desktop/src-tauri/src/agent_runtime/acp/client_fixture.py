@@ -2,6 +2,7 @@
 import json
 import pathlib
 import sys
+import time
 
 root = pathlib.Path(sys.argv[1])
 mode = sys.argv[2]
@@ -47,9 +48,44 @@ for line in sys.stdin:
         assert pathlib.Path(message["params"]["cwd"]) == root
         update({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "context", "description": "Inspect native context"}]})
         reply(message, {"sessionId": session, "models": {"currentModelId": "native", "availableModels": [{"modelId": "native", "name": "Native"}]}})
+    elif mode == "steer_terminal" and message.get("id") == "old-wait":
+        # Either the wait was interrupted or the child already exited.
+        assert "error" in message or "result" in message
+    elif mode == "steer_terminal" and method == "session/cancel":
+        reply(prompt, {"stopReason": "cancelled"})
     elif method == "session/prompt":
         prompt = message
         blocks = message["params"]["prompt"]
+        if mode == "steer_terminal":
+            if blocks[0]["text"] != "corrected":
+                # Let the replacement command trigger the old command's write.
+                # Merely cancelling wait_for_exit would leave it able to write.
+                script = """from pathlib import Path
+import time
+print('ready', flush=True)
+deadline = time.monotonic() + 30
+while not Path('replacement').exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+Path('obsolete').touch()
+"""
+                old = rpc("terminal/create", {"command": sys.executable, "args": ["-c", script]})
+                while "ready" not in (receipt := rpc("terminal/output", old))["output"]:
+                    assert "exitStatus" not in receipt, receipt
+                    time.sleep(0.02)
+                emit({"id": "old-wait", "method": "terminal/wait_for_exit", "params": {"sessionId": session, **old}})
+                update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}})
+                continue
+            fresh = rpc("terminal/create", {"command": sys.executable, "args": ["-c", "from pathlib import Path; Path('replacement').touch()"]})
+            assert rpc("terminal/wait_for_exit", fresh)["exitCode"] == 0
+            status = rpc("terminal/wait_for_exit", old)
+            receipt = rpc("terminal/output", old)
+            assert "ready" in receipt["output"] and receipt["exitStatus"] == status
+            assert (root / "replacement").exists() and not (root / "obsolete").exists()
+            rpc("terminal/release", old)
+            rpc("terminal/release", fresh)
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "corrected answer"}})
+            reply(prompt, {"stopReason": "end_turn", "usage": {"inputTokens": 2, "outputTokens": 3, "totalTokens": 5}})
+            continue
         if mode == "model_reroute":
             update({"sessionUpdate": "usage_update", "used": 1000, "size": 64000})
             update({"sessionUpdate": "current_model_update", "currentModelId": "native-fallback"})

@@ -2,7 +2,8 @@ import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remot
 import { ServiceAccountSharing } from '../../desktop/src/features/remote/ServiceAccountSharing';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { AudioLines, Bot, Check, ChevronRight, HardDrive, Languages, Loader2, Mic, Plug, Plus, RefreshCw, Search, ShieldCheck, X, Globe } from 'lucide-react';
+import { MotionPreferenceField } from '../../desktop/src/components/settings/MotionPreferenceField';
+import { Activity, AudioLines, Bot, Check, ChevronRight, HardDrive, Languages, Loader2, Mic, Plug, Plus, RefreshCw, Search, ShieldCheck, X, Globe } from 'lucide-react';
 import '../../desktop/src/features/remote/mobileTabs.css';
 import { useTranslation } from '../../desktop/src/i18n';
 import { findProviderPreset, PROVIDER_PRESETS, removedProviderModel, type ProviderPreset } from '../../desktop/src/lib/providerPresets';
@@ -59,7 +60,7 @@ const defaultExpandedGroups = { connections: true, storage: true };
 const groupIcons = {
   computer: ComputerUseGlyph,
   connections: Plug, sync: RefreshCw, permissions: ShieldCheck, duplex: AudioLines,
-  speech: Mic, web: Globe, agent: Bot, storage: HardDrive, language: Languages,
+  speech: Mic, web: Globe, agent: Bot, storage: HardDrive, motion: Activity, language: Languages,
 };
 const presets = PROVIDER_PRESETS.filter(preset => !preset.runtime && (preset.requiresApiKey || usesDiscoveredReasoning(preset.provider)) && !['bedrock','vertex','github_copilot_api'].includes(preset.provider));
 const phoneContextPolicy = {
@@ -255,6 +256,7 @@ export default function PhoneSettingsSheet({ open, initialGroup, onOpenControl, 
     web: [t('settings.webSearchTitle'), 'search fetch DeepSeek 搜索 联网'],
     agent: [t('settings.agentBehaviorGroup'), t('settings.codeMode'), t('settings.codeModeDesc')],
     storage: [t('settings.storageSection'), t('settings.tabDataPrivacy'), t('settings.storageManageChats'), 'storage cache space 存储 缓存 空间'],
+    motion: [t('settings.displayMotion'), t('settings.displayMotion.reduce'), t('settings.displayMotion.full')],
     language: [t('remote.language'), ...availableLocales.map(item => item.name)],
   };
   type GroupId = keyof typeof groups;
@@ -433,6 +435,7 @@ export default function PhoneSettingsSheet({ open, initialGroup, onOpenControl, 
         </label><p id="phone-code-mode-description" className="mobile-section-hint">{t('settings.codeModeDesc')}</p>
       </section>)}
       {group('storage', open && matches('storage') && isExpanded('storage') && <PhoneStorageSettings/>)}
+      {group('motion', open && isExpanded('motion') && <section className="mobile-settings-section"><MotionPreferenceField mobile/></section>)}
       {group('language', <label className="mobile-language">{t('remote.language')}<select aria-label={t('remote.language')} value={locale} onChange={event => setLocale(event.target.value as typeof locale)}>{availableLocales.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}</select></label>)}
       {host && <button className="mobile-forget" onClick={() => void action(async () => { await invoke('mobile_remote', { hostId: host.id, action: 'forget' }); onForgot(); onClose(); })}>{t('remote.forget')}</button>}
       <p className="mobile-version">Nexa Mobile {state.version}</p>

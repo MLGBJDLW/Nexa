@@ -7,6 +7,7 @@ import type { StreamState } from './streamStore';
 import type { StreamRoundEvent, ToolCallEvent, TraceEvent } from './streaming/protocol';
 import type { AgentChatRequestInput } from './agentChatRequest';
 import { agentTurnStateSuspendsStream } from './streaming/runEventLifecycle';
+import { advisorPending } from './streaming/taskTimeline';
 import { toast } from 'sonner';
 
 const EMPTY_ROUNDS: StreamRoundEvent[] = [];
@@ -87,10 +88,13 @@ function transcript(state: StreamState | undefined) {
 
 function session(state: StreamState | undefined) {
   const lastUsage: UsageTotal | null = state?.lastUsage ?? null;
+  const latest = state?.traceEvents[state.traceEvents.length - 1];
+  const review = latest?.kind === 'status' ? latest.advisorReview : undefined;
   return {
     owner: state,
     hasTraceOrRounds: Boolean(state?.traceEvents.length || state?.streamRounds.length),
     hasAnswer: Boolean(state?.streamText),
+    advisorPhase: review ? review.receipts.some(advisorPending) ? 'reviewing' : 'awaiting_model' : null,
     waitingForSubagents: state?.waitingForSubagents === true,
     toolCalls: state?.toolCalls ?? EMPTY_TOOLS,
     turnHandle: state?.turnHandle ?? null,

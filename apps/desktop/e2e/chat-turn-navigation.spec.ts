@@ -221,7 +221,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('navigates to every conversation turn from the right-side timeline', async ({ page }) => {
+test('navigates to every conversation turn from the right-side timeline', async ({ page }, testInfo) => {
   await page.goto('/chat/conv-turn-navigation');
 
   const log = page.getByRole('log');
@@ -251,13 +251,28 @@ test('navigates to every conversation turn from the right-side timeline', async 
   await expect(navigator.getByRole('button', { name: /^#1 ·/ }).getByTestId('chat-turn-preview')).toBeVisible();
   // The designed preview is the sole hover hint; title adds a second native box.
   await expect(navigator.getByRole('button', { name: /^#1 ·/ })).not.toHaveAttribute('title');
-  await page.screenshot({ path: '.artifacts/chat-turn-navigator-refined.png' });
+  await page.screenshot({ path: testInfo.outputPath('chat-turn-navigator-refined.png') });
 
   await navigator.getByRole('button', { name: /^#1 ·/ }).focus();
   await navigator.getByRole('button', { name: /^#1 ·/ }).press('End');
   await expect(navigator.getByRole('button', { name: /^#4 ·/ })).toHaveAttribute('aria-current', 'step');
   await expect(navigator.getByRole('button', { name: /^#4 ·/ }).getByTestId('chat-turn-minimap-marker')).toHaveAttribute('data-active', 'true');
   await expect.poll(async () => log.evaluate((element) => element.scrollTop)).toBeGreaterThan(500);
+
+  const first = await navigator.getByRole('button', { name: /^#1 ·/ }).boundingBox();
+  const last = await navigator.getByRole('button', { name: /^#4 ·/ }).boundingBox();
+  const x = last!.x + last!.width / 2;
+  await page.mouse.move(x, last!.y + last!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, first!.y + first!.height / 2, { steps: 6 });
+  await expect(navigator.getByTestId('chat-turn-preview')).toContainText('Question 1');
+  await expect(navigator).toHaveAttribute('data-active-index', '3');
+  await page.mouse.up();
+  await expect(navigator).toHaveAttribute('data-active-index', '0');
+  await expect.poll(() => log.evaluate(element => element.scrollTop)).toBeLessThan(120);
+  await expect(navigator.getByRole('button', { name: /^#1 ·/ })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(navigator).toHaveAttribute('data-active-index', '1');
 });
 
 test('virtualizes a 10000-message conversation below the DOM row budget', async ({ page }) => {
@@ -265,6 +280,7 @@ test('virtualizes a 10000-message conversation below the DOM row budget', async 
   await page.goto('/chat/conv-turn-navigation?turns=5000');
 
   const virtualList = page.locator('[data-chat-virtual-list="true"]');
+  await expect(page.getByTestId('chat-turn-navigator')).toHaveAttribute('data-active-index', '4999');
   await expect(virtualList).toBeVisible();
   await expect.poll(
     () => page.locator('[data-chat-virtual-row="true"]').count(),
@@ -305,6 +321,33 @@ test('sparse turn timeline keeps keyboard focus on newly rendered adjacent marke
   const following = navigator.locator(`[data-turn-navigation-index="${sparseIndex! + 2}"]`);
   await expect(following).toHaveAttribute('aria-current', 'step');
   await expect(following).toBeFocused();
+  const pinned = (await following.boundingBox())!;
+  const pinnedX = pinned.x + pinned.width / 2, pinnedY = pinned.y + pinned.height / 2;
+  await page.mouse.move(pinnedX, pinnedY);
+  await page.mouse.down();
+  await page.mouse.move(pinnedX - 5, pinnedY);
+  await page.mouse.up();
+  await expect(following).toHaveAttribute('aria-current', 'step');
+  const middle = await buttons.nth(Math.floor((await buttons.count()) / 2)).boundingBox();
+  const x = middle!.x + middle!.width / 2, y = middle!.y + middle!.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 70, y);
+  await expect(navigator).toHaveAttribute('data-mode', 'precision');
+  const pointed = navigator.locator('button:has([data-testid="chat-turn-preview"])');
+  const index = Number(await pointed.getAttribute('data-turn-navigation-index'));
+  await page.mouse.move(x - 70, y + 10);
+  await expect(pointed).toHaveAttribute('data-turn-navigation-index', String(index + 2));
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(navigator).toHaveAttribute('data-active-index', String(sparseIndex! + 2));
+  await page.setViewportSize({ width: 1040, height: 510 });
+  for (const edge of [buttons.first(), buttons.last()]) {
+    await expect.poll(() => edge.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === button;
+    })).toBe(true);
+  }
 });
 
 test('keeps the compact turn timeline out of narrow chat layouts', async ({ page }) => {

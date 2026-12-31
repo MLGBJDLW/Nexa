@@ -15,6 +15,8 @@ test('closed subagents settle the capsule and remain settled when restored from 
   await expect(rows.nth(0)).toHaveAttribute('data-status', 'running');
   await expect(board).not.toContainText('PRIVATE');
   await expect(rows.nth(0)).toContainText('Audit renderer');
+  await expect(rows.nth(0)).toContainText('Atlas');
+  await expect(rows.nth(1)).toContainText('Atlas · 2');
   expect((await rows.nth(0).innerText()).length).toBeLessThan(100);
   await page.getByRole('button', { name: 'Queue worker input', exact: true }).click();
   await expect(rows.nth(0)).toHaveAttribute('data-status', 'running');
@@ -30,6 +32,7 @@ test('closed subagents settle the capsule and remain settled when restored from 
   await expect(board.locator('.animate-spin, .animate-pulse')).toHaveCount(0);
   await page.getByRole('button', { name: 'Reopen saved turn', exact: true }).click();
   await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toContainText('Atlas · 2');
   await expect(rows.nth(0)).toHaveAttribute('data-status', 'completed');
   await expect(rows.nth(1)).toHaveAttribute('data-status', 'cancelled');
   await expect(board).not.toContainText('PRIVATE');

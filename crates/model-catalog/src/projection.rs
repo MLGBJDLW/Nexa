@@ -72,6 +72,32 @@ pub fn builtin_catalog() -> Result<&'static BuiltinModelCatalog, &'static String
     CATALOG.get_or_init(parse_builtin_catalog).as_ref()
 }
 
+// A single provider can contain hundreds of models. Project and release
+// one JSON tree at a time instead of holding the entire surface twice.
+fn visit_presets(
+    source: &str,
+    project: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), serde_json::Error> {
+    use serde::de::{Error, SeqAccess, Visitor};
+    use serde::Deserializer;
+    struct Presets<F>(F);
+    impl<'de, F: FnMut(Value) -> Result<(), String>> Visitor<'de> for Presets<F> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a provider preset array")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<(), A::Error> {
+            while let Some(preset) = rows.next_element()? {
+                (self.0)(preset).map_err(A::Error::custom)?;
+            }
+            Ok(())
+        }
+    }
+    let mut reader = serde_json::Deserializer::from_str(source);
+    reader.deserialize_seq(Presets(project))?;
+    reader.end()
+}
+
 fn parse_builtin_catalog() -> Result<BuiltinModelCatalog, String> {
     let sources = [
         (CatalogSurface::Text, TEXT_PRESETS),
@@ -85,9 +111,7 @@ fn parse_builtin_catalog() -> Result<BuiltinModelCatalog, String> {
     let mut models = Vec::new();
 
     for (surface, source) in sources {
-        let presets = serde_json::from_str::<Vec<Value>>(source)
-            .map_err(|error| format!("invalid {} catalog: {error}", surface.wire_name()))?;
-        for preset in presets {
+        visit_presets(source, |preset| {
             let preset_id = required_string(&preset, "id", surface)?;
             let adapter_provider = required_string(&preset, "provider", surface)?;
             let provider_id = canonical_provider_id(&preset_id, &adapter_provider);
@@ -167,9 +191,13 @@ fn parse_builtin_catalog() -> Result<BuiltinModelCatalog, String> {
                     model,
                 )?);
             }
-        }
+            Ok(())
+        })
+        .map_err(|error| format!("invalid {} catalog: {error}", surface.wire_name()))?;
     }
 
+    // These allocations live for the process lifetime.
+    models.shrink_to_fit();
     let mut providers = providers.into_values().collect::<Vec<_>>();
     for provider in &mut providers {
         provider
@@ -195,20 +223,27 @@ pub fn resolve_builtin_endpoint_id(
 ) -> Option<String> {
     let catalog = builtin_catalog().ok()?;
     let endpoint_prefix = format!("{}:", surface.trim().to_ascii_lowercase());
-    let endpoints = catalog
-        .endpoints
-        .iter()
-        .filter(|endpoint| endpoint.id.starts_with(&endpoint_prefix))
-        .collect::<Vec<_>>();
     let normalized_base_url = normalize_endpoint_url(base_url);
 
     if !normalized_base_url.is_empty() {
-        if let Some(endpoint) = endpoints.iter().find(|endpoint| {
-            normalize_endpoint_url(Some(&endpoint.base_url_template)) == normalized_base_url
-        }) {
-            return Some(endpoint.id.clone());
-        }
-        return None;
+        // Normalize only bundled URL templates once, never retain a user's URL.
+        // Preserve the sorted first-match order for shared provider hosts.
+        static URLS: OnceLock<Vec<String>> = OnceLock::new();
+        let urls = URLS.get_or_init(|| {
+            catalog
+                .endpoints
+                .iter()
+                .map(|endpoint| normalize_endpoint_url(Some(&endpoint.base_url_template)))
+                .collect()
+        });
+        return catalog
+            .endpoints
+            .iter()
+            .zip(urls)
+            .find(|(endpoint, url)| {
+                endpoint.id.starts_with(&endpoint_prefix) && **url == normalized_base_url
+            })
+            .map(|(endpoint, _)| endpoint.id.clone());
     }
 
     let provider_or_alias = provider_or_alias.trim().to_ascii_lowercase();
@@ -224,15 +259,14 @@ pub fn resolve_builtin_endpoint_id(
         })
         .map(|provider| provider.id.as_str())
         .collect::<Vec<_>>();
-    let matches = endpoints
-        .into_iter()
-        .filter(|endpoint| {
-            provider_ids
+    let mut matches = catalog.endpoints.iter().filter(|endpoint| {
+        endpoint.id.starts_with(&endpoint_prefix)
+            && provider_ids
                 .iter()
                 .any(|provider_id| endpoint.provider_id.eq_ignore_ascii_case(provider_id))
-        })
-        .collect::<Vec<_>>();
-    (matches.len() == 1).then(|| matches[0].id.clone())
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then(|| first.id.clone())
 }
 
 /// Resolves a built-in endpoint or derives an opaque identity for a custom
@@ -707,6 +741,17 @@ mod tests {
     fn builtin_data_is_shared_but_exported_catalogs_are_independent() {
         let first = builtin_catalog().unwrap();
         assert!(std::ptr::eq(first, builtin_catalog().unwrap()));
+        let mut seen = std::collections::HashSet::new();
+        for block in first
+            .models
+            .chunk_by(|a, b| a.endpoint_ids == b.endpoint_ids)
+        {
+            assert_eq!(block[0].endpoint_ids.len(), 1);
+            assert!(
+                seen.insert(&block[0].endpoint_ids[0]),
+                "endpoint rows must be contiguous"
+            );
+        }
         let mut exported = load_builtin_catalog().unwrap();
         exported.models.clear();
         assert!(!first.models.is_empty());

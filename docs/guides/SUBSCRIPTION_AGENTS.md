@@ -476,16 +476,23 @@ The full JSON-RPC frame, including any encoded images, must fit in 8 MiB.
 An oversized frame fails before transmission. An adapter or model can still
 impose its own limits.
 
-Completed sessions without host tools can be cached by conversation, profile and
-launch configuration. Nexa keeps at most four idle sessions and retires them
-after five minutes even when no new message arrives.
-A warm turn sends only new input and changed context. Transcript edits, route
-changes, changed cwd, cancellation, process death and uncertain outcomes require
-a fresh session; effectful prompts are never retried automatically. Startup and
+Completed sessions without host tools can reuse their conversation when the
+profile, transcript and launch configuration still match. A warm turn sends
+only new input and changed context. For a tool-enabled turn, Nexa revokes the
+old bridge and asks adapters that advertise [session closure](https://agentclientprotocol.com/protocol/v1/session-setup)
+to close the session. After confirmation it can reuse the initialized process.
+Every such turn has a new session, a fresh bridge and a new check of the
+selected options. An unsupported or stalled close falls back to a fresh process.
+Nexa keeps at most four idle connections for up to five minutes. A change of
+account, workspace, tool permissions, model or privacy policy invalidates reuse.
+An installed executable has 25 seconds to acknowledge initialization. Package
+runners such as npx and uvx retain a ten-minute window for first installation.
+These handshake deadlines do not limit generation or tool execution.
+Interrupted actions are never replayed automatically. Startup and
 waiting stages project into a single compact composer status row. Live renderer
 reload reads the existing outbox without resending a prompt. Nexa injects text into an active
-turn when the adapter advertises `_session/steering`. Baseline ACP completes active tool
-reports, cancels the outstanding prompt, then sends the correction in the same session.
+turn when the adapter advertises `_session/steering`. Baseline ACP cancels the outstanding
+prompt, reconciles open tool reports and sends the correction in the same session.
 Native slash commands retain their own prompt. A follow-up accepted as a
 command finishes is delivered separately before the turn closes.
 Stop sends `session/cancel` and tears down the process tree; transport loss and
@@ -553,7 +560,8 @@ the runtime does not silently switch to an in-memory journal.
   the caller's original setting, so enrollment and execution use the same
   system-keychain or explicitly selected file credential backend.
   Nexa registers the complete custom tool inventory and explicitly enables the
-  SDK's deferred discovery. Discovered definitions keep their Nexa callbacks,
+  SDK's deferred discovery. Assigned worker controls stay immediately available.
+  Discovered definitions keep their Nexa callbacks,
   and editing tools remain callable above the SDK's default deferral threshold.
   The separately labelled Copilot CLI ACP
   route retains native tools and permissions alongside its Nexa host MCP connection.
@@ -593,11 +601,12 @@ the runtime does not silently switch to an in-memory journal.
   tool traces and already-finalized API turns are preserved.
 - Subscription drivers validate the selected model and reasoning level before
   inference. There is no automatic switch to another model or API credential.
-- Copilot and Codex parents can delegate to configured API workers through Nexa.
-  Use `list_subagent_models` and select `agent_config_id` on each worker; a
-  subscription cannot be silently inherited as API credentials. Subscription
-  child runtimes, Mixture of Agents and scheduled isolated patch runs remain
-  unavailable. Unsupported routes fail before inference.
+- Copilot and Codex parents use Nexa's worker scheduler after authentication.
+  On eligible tasks the host dispatches assigned read-only roles before the
+  first prompt. Workers use the validated binding for that role. The parent
+  receives the launch acknowledgements and waits for results before completing.
+  Planning, explicit opt-outs and child sessions skip automatic delegation.
+  The host never converts a subscription login into an API key.
 - Manual `/compact` is unavailable for subscription conversations. Its API
   summarizer cannot consume an official subscription login; the action is hidden
   and direct requests fail before constructing an HTTP provider. The native

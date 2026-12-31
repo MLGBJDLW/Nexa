@@ -25,6 +25,10 @@ pub(crate) struct ToolPreviewJournal {
 }
 
 impl ToolPreviewJournal {
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(crate) fn queue(&mut self, event: AgentEvent, now: Instant) {
         let Some(call_id) = preview_call_id(&event) else {
             return;

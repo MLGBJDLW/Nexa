@@ -583,11 +583,33 @@ pub(crate) struct ActiveCheckpoint {
     source_digest: String,
 }
 
+#[derive(Clone, Copy)]
+enum ProjectionRead {
+    Full,
+    Handoff(usize),
+    Inference { before: Option<i64> },
+}
+
+/// Obtain exactly the rows needed by conversation_message_into_llm. The
+/// canonical checkpoint and its image digests are still verified first.
+/// Attachments for the new prompt are prepared separately by each host.
+pub fn load_inference_projection(
+    database: &Database,
+    conversation_id: &str,
+    before: Option<i64>,
+) -> Result<ContextProjection, CoreError> {
+    load_context_projection_inner(
+        database,
+        conversation_id,
+        ProjectionRead::Inference { before },
+    )
+}
+
 pub fn load_context_projection(
     database: &Database,
     conversation_id: &str,
 ) -> Result<ContextProjection, CoreError> {
-    load_context_projection_inner(database, conversation_id, None)
+    load_context_projection_inner(database, conversation_id, ProjectionRead::Full)
 }
 
 /// Bounded conversational evidence for a fresh worker. This shares checkpoint
@@ -598,36 +620,25 @@ pub fn load_context_handoff_projection(
     conversation_id: &str,
     max_bytes: usize,
 ) -> Result<ContextProjection, CoreError> {
-    load_context_projection_inner(database, conversation_id, Some(max_bytes))
-}
-
-fn uncompacted_projection_messages(
-    database: &Database,
-    conversation_id: &str,
-    max_bytes: Option<usize>,
-) -> Result<Vec<ConversationMessage>, CoreError> {
-    if max_bytes.is_none() {
-        return Ok(model_history_messages(
-            database.get_messages(conversation_id)?,
-        ));
-    }
-    Ok(model_history_messages(get_projection_messages(
+    load_context_projection_inner(
         database,
         conversation_id,
-        None,
-        max_bytes,
-    )?))
+        ProjectionRead::Handoff(max_bytes),
+    )
 }
 
 fn load_context_projection_inner(
     database: &Database,
     conversation_id: &str,
-    max_bytes: Option<usize>,
+    purpose: ProjectionRead,
 ) -> Result<ContextProjection, CoreError> {
     let checkpoint = validated_checkpoint(&database.conn(), conversation_id)?;
     let Some(checkpoint) = checkpoint else {
         return Ok(ContextProjection {
-            messages: uncompacted_projection_messages(database, conversation_id, max_bytes)?,
+            messages: model_history_messages(match purpose {
+                ProjectionRead::Full => database.get_messages(conversation_id)?,
+                _ => get_projection_messages(database, conversation_id, None, purpose)?,
+            }),
             checkpoint_id: None,
             projected: false,
         });
@@ -636,7 +647,7 @@ fn load_context_projection_inner(
         database,
         conversation_id,
         Some(&checkpoint),
-        max_bytes,
+        purpose,
     )?);
     // The planner deliberately excludes stable system instructions from
     // summaries. Keep them ahead of the locator, just like a live handoff.
@@ -786,12 +797,60 @@ fn active_checkpoint(
     .transpose()
 }
 
+// Skip large trace, media and UI payloads without allocating their JSON
+// trees. Keep presence (including null) for legacy replay boundaries.
+fn inference_artifacts(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
+    use crate::conversation::{
+        PROVIDER_REPLAY_BOUNDARY_ARTIFACT_KEY, PROVIDER_TURN_ENVELOPE_ARTIFACT_KEY,
+        REASONING_ENVELOPE_ARTIFACT_KEY,
+    };
+    use serde::de::{IgnoredAny, MapAccess, Visitor};
+    use serde::Deserializer;
+    struct Fields;
+    impl<'de> Visitor<'de> for Fields {
+        type Value = serde_json::Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a conversation artifact object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "kind"
+                    | LLM_CONTEXT_CONTENT_ARTIFACT_KEY
+                    | PROVIDER_REPLAY_BOUNDARY_ARTIFACT_KEY
+                    | PROVIDER_TURN_ENVELOPE_ARTIFACT_KEY
+                    | REASONING_ENVELOPE_ARTIFACT_KEY => {
+                        fields.insert(key, map.next_value()?);
+                    }
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(serde_json::Value::Object(fields))
+        }
+    }
+    if !raw.trim_start().starts_with('{') {
+        return serde_json::from_str(raw);
+    }
+    let mut reader = serde_json::Deserializer::from_str(raw);
+    let selected = reader.deserialize_map(Fields)?;
+    reader.end()?;
+    Ok(selected)
+}
+
 fn get_projection_messages(
     database: &Database,
     conversation_id: &str,
     checkpoint: Option<&ActiveCheckpoint>,
-    max_bytes: Option<usize>,
+    purpose: ProjectionRead,
 ) -> Result<Vec<ConversationMessage>, CoreError> {
+    let (max_bytes, read_images, before) = match purpose {
+        ProjectionRead::Full => (None, true, None),
+        ProjectionRead::Handoff(bytes) => (Some(bytes), false, None),
+        ProjectionRead::Inference { before } => (None, false, before),
+    };
     let fresh = checkpoint.filter(|c| {
         c.summary
             .starts_with(crate::context_history::FRESH_HISTORY_HEADER)
@@ -813,9 +872,11 @@ fn get_projection_messages(
              CASE WHEN ?5 IS NULL THEN artifacts_json
                   WHEN artifacts_json IS NOT NULL THEN json_object('kind',json_extract(artifacts_json,'$.kind'))
                   ELSE NULL END AS artifacts_json,
-             token_count, created_at, sort_order, thinking, (SELECT payload FROM chat_message_images WHERE message_id=messages.id) AS image_attachments_json
+             token_count, created_at, sort_order, thinking,
+             CASE WHEN ?7 THEN (SELECT payload FROM chat_message_images WHERE message_id=messages.id) END AS image_attachments_json
            FROM messages
            WHERE conversation_id = ?1 AND (sort_order >= ?2 OR (role = 'system' AND sort_order < ?6))
+             AND (?8 IS NULL OR sort_order < ?8)
              AND (?3 IS NULL OR sort_order > ?3 OR id IN (SELECT value FROM json_each(?4)))
              AND (?5 IS NULL OR (role <> 'tool' AND (tool_calls_json IS NULL OR tool_calls_json = '[]')))
          )
@@ -836,6 +897,8 @@ fn get_projection_messages(
             retained_ids,
             max_bytes.map(|bytes| bytes.min(i64::MAX as usize) as i64),
             prefix_end,
+            read_images,
+            before,
         ],
         |row| {
             Ok((
@@ -871,8 +934,19 @@ fn get_projection_messages(
             thinking,
             attachments_json,
         ) = row?;
-        let (content, artifacts) =
-            decode_history_row(&conversation_id, &id, content, artifacts_json.as_deref())?;
+        let (content, artifacts) = if matches!(purpose, ProjectionRead::Inference { .. })
+            && !conversation_id.starts_with("fast-control-")
+        {
+            (
+                content,
+                artifacts_json
+                    .as_deref()
+                    .map(inference_artifacts)
+                    .transpose()?,
+            )
+        } else {
+            decode_history_row(&conversation_id, &id, content, artifacts_json.as_deref())?
+        };
         let thinking = thinking
             .map(|v| crate::control_history::load(&conversation_id, &id, "thinking", v))
             .transpose()?;
@@ -1650,6 +1724,93 @@ mod tests {
         );
         commit_context_checkpoint(&database, &input, &CancellationToken::new()).unwrap();
         (database, conversation.id)
+    }
+
+    #[test]
+    fn inference_history_skips_display_payloads_and_matches_canonical_replay() {
+        use crate::conversation::{conversation_message_into_llm, conversation_message_to_llm};
+        let db = Database::open_memory().unwrap();
+        let chat = db
+            .create_conversation(&CreateConversationInput {
+                provider: "custom".into(),
+                model: "test".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let id = &chat.id;
+        for (n, role) in [Role::User, Role::Assistant, Role::Tool, Role::User]
+            .into_iter()
+            .enumerate()
+        {
+            db.add_message(&ConversationMessage {
+                id: format!("replay-{n}"),
+                conversation_id: id.clone(),
+                role,
+                content: format!("display {n}"),
+                tool_call_id: (n == 2).then(|| "inspect".into()),
+                tool_calls: if n == 1 {
+                    vec![ToolCallRequest {
+                        id: "inspect".into(),
+                        name: "read_file".into(),
+                        arguments: "{}".into(),
+                        thought_signature: None,
+                    }]
+                } else {
+                    vec![]
+                },
+                artifacts: Some(
+                    serde_json::json!({"kind":"traceTimeline","items":["x".repeat(128_000)],
+                    "llmContextContent":format!("model input {n}"),"providerReplayBoundary":null}),
+                ),
+                token_count: 1,
+                created_at: String::new(),
+                sort_order: n as i64,
+                thinking: (n == 1).then(|| "context".into()),
+                image_attachments: (n == 0).then(|| {
+                    vec![ImageAttachment {
+                        base64_data: "cGl4ZWxz".into(),
+                        media_type: "image/png".into(),
+                        original_name: "fixture.png".into(),
+                        attachment_id: None,
+                        attachment_hash: None,
+                        vision_analysis: None,
+                    }]
+                }),
+            })
+            .unwrap();
+        }
+        let canonical = load_context_projection(&db, id).unwrap();
+        let selected = load_inference_projection(&db, id, Some(3)).unwrap();
+        assert_eq!(selected.messages.len(), 3);
+        assert!(canonical.messages[0].image_attachments.is_some());
+        for (row, full) in selected.messages.into_iter().zip(&canonical.messages) {
+            assert!(row.image_attachments.is_none());
+            assert!(row.artifacts.as_ref().unwrap().get("items").is_none());
+            assert_eq!(
+                conversation_message_into_llm(row),
+                conversation_message_to_llm(full)
+            );
+        }
+        let (db, id) = checkpoint_with_retained_request();
+        let canonical = load_context_projection(&db, &id).unwrap();
+        let selected = load_inference_projection(&db, &id, None).unwrap();
+        assert!(selected.projected);
+        assert_eq!(canonical.checkpoint_id, selected.checkpoint_id);
+        assert_eq!(
+            selected
+                .messages
+                .into_iter()
+                .map(conversation_message_into_llm)
+                .collect::<Vec<_>>(),
+            canonical
+                .messages
+                .iter()
+                .map(conversation_message_to_llm)
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

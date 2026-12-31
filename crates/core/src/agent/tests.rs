@@ -7052,6 +7052,133 @@ fn test_wait_for_previous_forces_new_execution_batch() {
 }
 
 #[tokio::test]
+async fn steering_settles_parallel_and_unstarted_calls_before_applying_each_correction() {
+    let mut registry = ToolRegistry::new();
+    let effects = Arc::new(AtomicUsize::new(0));
+    registry.register(Box::new(DelayTool {
+        name: "fast_tool",
+        delay_ms: 0,
+    }));
+    registry.register(Box::new(BlockingTool {
+        name: "slow_tool",
+        release: Arc::new(Notify::new()), // Never released.
+    }));
+    registry.register(Box::new(RecordingTool {
+        executions: effects.clone(),
+    }));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let first_chunks = ["fast_tool", "slow_tool", "recording_tool"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| StreamChunk {
+            delta: String::new(),
+            tool_call_delta: Some(ToolCallDelta {
+                id: format!("call-{i}"),
+                name: Some(name.into()),
+                arguments_delta: if i == 2 {
+                    r#"{"value":"obsolete","wait_for_previous":true}"#
+                } else {
+                    r#"{"value":"initial"}"#
+                }
+                .to_string()
+                .into(),
+                index: Some(i as u32),
+                thought_signature: None,
+            }),
+            finish_reason: (i == 2).then_some(FinishReason::Stop),
+            usage: None,
+            thinking_delta: None,
+        })
+        .collect();
+    let (steer, input) = mpsc::unbounded_channel();
+    let executor = AgentExecutor::new(
+        Box::new(CapturingScriptedProvider {
+            stream_calls: Arc::new(AtomicUsize::new(0)),
+            requests: requests.clone(),
+            first_chunks,
+            final_answer: "corrected",
+        }),
+        registry,
+        AgentConfig {
+            model: Some("mock-model".into()),
+            tool_timeout_secs: Some(0),
+            ..Default::default()
+        },
+    )
+    .with_steering_receiver(input);
+    let db = Database::open_memory().unwrap();
+    let (tx, mut rx) = mpsc::channel(128);
+    let drain = async move {
+        let mut completed = Vec::new();
+        let mut applied = Vec::new();
+        while let Some(event) = rx.recv().await {
+            match event {
+                AgentEvent::ToolRunCompleted { run } => {
+                    if run.call_id == "call-0" {
+                        steer
+                            .send(AgentSteeringMessage::text("first correction"))
+                            .unwrap();
+                        steer
+                            .send(AgentSteeringMessage::text("second correction"))
+                            .unwrap();
+                    }
+                    completed.push((run.call_id, run.status));
+                }
+                AgentEvent::Steering { content } => {
+                    assert_eq!(completed.len(), 3);
+                    applied.push(content);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            completed,
+            [
+                ("call-0".into(), ToolRunStatus::Completed),
+                ("call-1".into(), ToolRunStatus::Cancelled),
+                ("call-2".into(), ToolRunStatus::Cancelled),
+            ]
+        );
+        assert_eq!(applied, ["first correction", "second correction"]);
+    };
+    let run = executor.run(
+        vec![],
+        vec![ContentPart::Text {
+            text: "Run the requested tools".into(),
+        }],
+        &db,
+        None,
+        None,
+        tx,
+        0,
+    );
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run, drain) })
+            .await
+            .expect("steering must release the blocked call without cancelling the turn");
+    assert_eq!(result.unwrap().text_content(), "corrected");
+    assert_eq!(effects.load(Ordering::SeqCst), 0);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let next = &requests[1];
+    let results: Vec<_> = next
+        .iter()
+        .filter(|(role, _)| *role == Role::Tool)
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert!(results[0].1.contains("fast_tool-ok"));
+    assert!(results[1..]
+        .iter()
+        .all(|(_, text)| text.contains("tool_steered")));
+    let first = next
+        .iter()
+        .position(|(_, text)| text.contains("first correction"))
+        .unwrap();
+    assert_eq!(next[first - 1].0, Role::Tool);
+    assert!(next[first + 1].1.contains("second correction"));
+}
+
+#[tokio::test]
 async fn test_cancellable_tool_run_completes_as_cancelled() {
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(DelayTool {

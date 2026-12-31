@@ -20,7 +20,8 @@ pub(crate) use store::{
     commit_context_checkpoint, prepare_automatic_summary, validated_checkpoint, CommitOutcome,
 };
 pub use store::{
-    load_context_handoff_projection, load_context_projection, CheckpointHistory, CompactionRecord,
+    load_context_handoff_projection, load_context_projection, load_inference_projection,
+    CheckpointHistory, CompactionRecord,
 };
 
 /// Automatic handoffs and manual maintenance publish the same durable context

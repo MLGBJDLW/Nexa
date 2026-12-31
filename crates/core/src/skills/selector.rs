@@ -426,9 +426,9 @@ fn score_skill(
         .max(similarity(&surface))
         * 3.0;
 
-    // Common English output instructions alone are not evidence for loading
-    // a bundled workflow. Preserve every original weight and the denominator
-    // if any other token matched, including a resource, alias or partial hit.
+    // Common editing verbs and output instructions occur in many unrelated
+    // workflow manuals. Require a topical hit before loading a built-in body.
+    // Preserve weights for topical matches, explicit choices and user skills.
     if skill.builtin
         && !requested
         && fuzzy == 0.0
@@ -455,11 +455,25 @@ fn score_skill(
                     | "is"
                     | "are"
                     | "please"
+                    | "change"
+                    | "changes"
+                    | "keep"
+                    | "leave"
+                    | "same"
+                    | "rest"
+                    | "item"
+                    | "items"
+                    | "names"
+                    | "order"
+                    | "answer"
+                    | "reply"
+                    | "just"
+                    | "give"
+                    | "me"
             ) && (desc_tokens.contains(token)
                 || name_tokens.contains(token)
                 || content_tokens.contains(token)
-                || resource_tokens.contains(token)
-                || surface.contains(token.as_str()))
+                || resource_tokens.contains(token))
         })
     {
         return 0.0;
@@ -580,14 +594,14 @@ pub(crate) fn select_active_skills(skills: &[Skill], query: &str, max_skills: us
     )
 }
 
-fn rank_active_skills(
-    skills: &[Skill],
+fn rank_active_skills<'a>(
+    skills: impl IntoIterator<Item = &'a Skill>,
     query: &mut TurnScores,
     max_skills: usize,
     pinned: &[String],
 ) -> Vec<Skill> {
     let mut scored: Vec<(f32, &Skill)> = skills
-        .iter()
+        .into_iter()
         .enumerate()
         .filter_map(|(index, skill)| {
             if !skill.enabled {
@@ -742,25 +756,26 @@ pub fn select_available_skills_from_pool_with_pinned(
     rank_available_skills(skills, &mut scores, pinned_skill_ids)
 }
 
-fn rank_available_skills(
-    skills: Vec<Skill>,
+fn rank_available_skills<S: std::borrow::Borrow<Skill>>(
+    skills: impl IntoIterator<Item = S>,
     query: &mut TurnScores,
     pinned_skill_ids: &[String],
-) -> Vec<Skill> {
+) -> Vec<S> {
     let mut ranked = skills
         .into_iter()
         .enumerate()
-        .filter_map(|(index, skill)| {
+        .filter_map(|(index, entry)| {
+            let skill = entry.borrow();
             if !skill.enabled {
                 return None;
             }
-            let pinned = is_skill_pinned(&skill, pinned_skill_ids);
-            let explicit = is_skill_explicitly_requested(&skill, &query.lower);
+            let pinned = is_skill_pinned(skill, pinned_skill_ids);
+            let explicit = is_skill_explicitly_requested(skill, &query.lower);
             if !skill.policy.allow_implicit_invocation && !pinned && !explicit {
                 return None;
             }
-            let score = query.score(index, &skill, pinned || explicit);
-            Some((pinned, explicit, score, skill))
+            let score = query.score(index, skill, pinned || explicit);
+            Some((pinned, explicit, score, entry))
         })
         .collect::<Vec<_>>();
 
@@ -768,29 +783,56 @@ fn rank_available_skills(
         b.0.cmp(&a.0)
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| fallback_skill_order(&a.3, &b.3))
+            .then_with(|| fallback_skill_order(a.3.borrow(), b.3.borrow()))
     });
 
+    // Pinned and explicit requests precede every implicit match. Move each
+    // selected entry exactly once, including when it owns a resource bundle.
     let mut selected = Vec::new();
-    for (pinned, explicit, _score, skill) in ranked.iter() {
-        if (*pinned || *explicit)
-            && !selected
-                .iter()
-                .any(|candidate: &Skill| candidate.id == skill.id)
-        {
-            selected.push(skill.clone());
+    let mut seen = BTreeSet::new();
+    for (pinned, explicit, score, entry) in ranked {
+        if !pinned && !explicit {
+            if selected.len() >= MAX_AVAILABLE_SKILL_METADATA {
+                break;
+            }
+            if score <= 0.0 {
+                continue;
+            }
         }
-    }
-    for (_pinned, _explicit, score, skill) in ranked {
-        if selected.len() >= MAX_AVAILABLE_SKILL_METADATA {
-            break;
+        if seen.insert(entry.borrow().id.clone()) {
+            selected.push(entry);
         }
-        if score <= 0.0 || selected.iter().any(|candidate| candidate.id == skill.id) {
-            continue;
-        }
-        selected.push(skill);
     }
     selected
+}
+
+/// Rank a worker's authorized subset of the shared turn index. Native
+/// workers need active bodies only, API workers also use the discovery list.
+/// Cloning a skill copies its attachments, so materialize only the winners.
+pub fn select_worker_skills(
+    skills: &[Skill],
+    query: &str,
+    allowed_ids: Option<&[String]>,
+    active_limit: Option<usize>,
+) -> Vec<Skill> {
+    if skills.is_empty() || allowed_ids.is_some_and(<[String]>::is_empty) || active_limit == Some(0)
+    {
+        return Vec::new();
+    }
+    let allowed = allowed_ids.map(|ids| ids.iter().map(String::as_str).collect::<BTreeSet<_>>());
+    let permitted = skills.iter().filter(|skill| {
+        allowed
+            .as_ref()
+            .is_none_or(|ids| ids.contains(skill.id.as_str()))
+    });
+    let mut scores = TurnScores::new(query, skills.len());
+    match active_limit {
+        Some(limit) => rank_active_skills(permitted, &mut scores, limit, &[]),
+        None => rank_available_skills(permitted, &mut scores, &[])
+            .into_iter()
+            .cloned()
+            .collect(),
+    }
 }
 
 pub fn select_available_skills_from_pool(skills: Vec<Skill>, query: &str) -> Vec<Skill> {
@@ -930,6 +972,9 @@ mod tests {
         );
         let words = "Return only the output";
         assert!(select_active_skills(std::slice::from_ref(&skill), words, 3).is_empty());
+        let followup = "Change the quantity of pears to 7 and leave the rest the same. Return only the item names in descending order.";
+        let builtins = super::super::registry::load_builtin_skills();
+        assert!(select_active_skills(&builtins, followup, 3).is_empty());
         assert!(select_available_skills_from_pool(vec![skill.clone()], words).is_empty());
         let score = |skill: &Skill, query: &str, protected| {
             let text = normalize_text(query);
@@ -986,12 +1031,27 @@ mod tests {
             "$pinned",
             "",
         ] {
+            let ids = |items: Vec<Skill>| items.into_iter().map(|item| item.id).collect::<Vec<_>>();
+            let allowed = ["builtin-pinned".to_owned(), "summary".to_owned()];
+            let subset = vec![skills[1].clone(), skills[3].clone()];
+            assert_eq!(
+                ids(select_worker_skills(
+                    &skills,
+                    words,
+                    Some(&allowed),
+                    Some(3)
+                )),
+                ids(select_skills_from_pool(subset.clone(), words, 3))
+            );
+            assert_eq!(
+                ids(select_worker_skills(&skills, words, Some(&allowed), None)),
+                ids(select_available_skills_from_pool(subset, words))
+            );
+            assert!(select_worker_skills(&skills, words, Some(&[]), None).is_empty());
             for pins in [vec![], vec!["pinned".to_owned()]] {
                 let mut shared = TurnScores::new(words, skills.len());
                 let active = select_active_skills_with_pinned(&skills, &mut shared, 3, &pins);
                 let available = rank_available_skills(skills.clone(), &mut shared, &pins);
-                let ids =
-                    |items: Vec<Skill>| items.into_iter().map(|item| item.id).collect::<Vec<_>>();
                 assert_eq!(
                     ids(active),
                     ids(select_skills_from_pool_with_pinned(

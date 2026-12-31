@@ -228,8 +228,8 @@ async fn emit_recovery_required(
 
 /// User input injected into an already-running agent turn.
 ///
-/// Steering messages are intentionally consumed only between LLM/tool rounds,
-/// never between assistant tool-call messages and their tool results.
+/// A correction can interrupt a running tool. It is inserted into history
+/// only after all of the assistant's calls have corresponding tool results.
 #[derive(Debug, Clone)]
 pub struct AgentSteeringMessage {
     pub content: String,
@@ -444,6 +444,9 @@ pub struct AgentConfig {
     /// Selected virtual-provider preset when collaboration mode is MoA.
     #[serde(default)]
     pub moa_preset: MoaPresetId,
+    /// Derived only from host-validated routes for this run.
+    #[serde(skip)]
+    pub assigned_workers: crate::intelligence::AssignedWorkers,
     /// Client-side orchestration profile, separate from provider reasoning effort.
     #[serde(default)]
     pub orchestration_profile: OrchestrationProfile,
@@ -774,6 +777,7 @@ impl Default for AgentConfig {
             power_mode: power_mode::AgentPowerMode::Standard,
             collaboration_mode: AgentCollaborationMode::Direct,
             moa_preset: MoaPresetId::FastReview,
+            assigned_workers: Default::default(),
             orchestration_profile: OrchestrationProfile::Balanced,
             custom_orchestration: None,
         }
@@ -1065,7 +1069,7 @@ pub struct AgentExecutor {
     skills_override: Option<Vec<Skill>>,
     auto_loaded_skills_override: Option<Vec<Skill>>,
     cancel_token: CancellationToken,
-    steering_rx: Option<Arc<TokioMutex<mpsc::UnboundedReceiver<AgentSteeringMessage>>>>,
+    steering_rx: Option<Arc<steering::SteeringInbox>>,
     pending_context_fork: StdMutex<Option<crate::context_maintenance::ContextForkRequest>>,
     confirmation_callback: Option<ConfirmationCallback>,
     approval_callback: Option<ApprovalCallback>,
@@ -1223,7 +1227,7 @@ impl AgentExecutor {
         mut self,
         rx: mpsc::UnboundedReceiver<AgentSteeringMessage>,
     ) -> Self {
-        self.steering_rx = Some(Arc::new(TokioMutex::new(rx)));
+        self.steering_rx = Some(Arc::new(steering::SteeringInbox::new(rx)));
         self
     }
 

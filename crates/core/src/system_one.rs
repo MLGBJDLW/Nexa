@@ -435,6 +435,34 @@ fn prepare_request(
     request.validate()?;
     let model = request.model.as_deref().unwrap_or(&config.model).trim();
     let catalog_model = catalog_model(&config.provider, model)?;
+    if config.provider == "tencent-tokenhub-cn" && request.questions.len() > 64 {
+        return Err(CoreError::InvalidInput(
+            "TokenHub accepts up to 64 questions per decision request.".into(),
+        ));
+    }
+    if config.provider == "baseten" {
+        // https://docs.baseten.co/reference/inference-api/system-one
+        let mut options = 0;
+        for question in request.questions.values() {
+            options += match question {
+                Question::Choice { criteria, .. } => criteria.len(),
+                Question::Score { criteria, .. } => criteria.len(),
+                Question::Noul { criteria, .. } => {
+                    if criteria.as_ref().is_some_and(|items| items.len() == 1) {
+                        return Err(CoreError::InvalidInput(
+                            "Baseten yes/no criteria need both true and false descriptions.".into(),
+                        ));
+                    }
+                    2
+                }
+            };
+            if options > 512 {
+                return Err(CoreError::InvalidInput(
+                    "Baseten accepts up to 512 options across all decision questions.".into(),
+                ));
+            }
+        }
+    }
     // The hosted request schema has stricter limits than the model card.
     // https://api.jina.ai/openapi.json (DecisionRequest, ChoiceQuestion)
     if config.provider == "jina"
@@ -954,6 +982,12 @@ mod tests {
             "https://openrouter.ai/api/v1/decisions"
         );
         assert!(catalog_model("openrouter", "nace-ai/drex-max").is_err());
+        config.provider = "baseten".into();
+        assert_eq!(
+            endpoint(&config).unwrap().as_str(),
+            "https://inference.baseten.co/v1/systemone"
+        );
+        assert!(catalog_model("baseten", "baseten/bison-1").is_err());
         assert!(catalog_model("jina", "jina-embeddings-v5.1-omni-small").is_err());
         config.provider = "jina".into();
         assert_eq!(
@@ -975,6 +1009,32 @@ mod tests {
                 .iter()
                 .any(|m| m.id == model));
         }
+    }
+
+    #[test]
+    fn system_one_checks_provider_question_and_option_limits_before_dispatch() {
+        let db = crate::db::Database::open_memory().unwrap();
+        let policy = crate::privacy::ChatPrivacyPolicy::load(&db.conn()).unwrap();
+        let config = SystemOneConfig {
+            provider: "baseten".into(),
+            model: "decision-models/baseten-joey-2b-latest".into(),
+            ..fixture_config()
+        };
+        let mut request = mixed_request();
+        let binary = request.questions["fact"].clone();
+        let tokenhub = SystemOneConfig {
+            provider: "tencent-tokenhub-cn".into(),
+            model: "hy-decision-v0.1-flash".into(),
+            ..fixture_config()
+        };
+        request.questions = (0..64).map(|i| (i.to_string(), binary.clone())).collect();
+        assert!(prepare_request(&tokenhub, &request, &policy).is_ok());
+        request.questions.insert("extra".into(), binary.clone());
+        assert!(prepare_request(&tokenhub, &request, &policy).is_err());
+        request.questions = (0..256).map(|i| (i.to_string(), binary.clone())).collect();
+        assert!(prepare_request(&config, &request, &policy).is_ok());
+        request.questions.insert("extra".into(), binary);
+        assert!(prepare_request(&config, &request, &policy).is_err());
     }
 
     #[test]
@@ -1059,6 +1119,16 @@ mod tests {
         for (provider, model, path) in [
             ("typesafe", "jev-1.13.0", "/v1/systemone"),
             ("jina", "jina-decision-v1", "/v1/decisions"),
+            (
+                "tencent-tokenhub-cn",
+                "hy-decision-v0.1-flash",
+                "/v1/systemone",
+            ),
+            (
+                "baseten",
+                "decision-models/baseten-bison-latest",
+                "/v1/systemone",
+            ),
         ] {
             let config = SystemOneConfig {
                 provider: provider.into(),

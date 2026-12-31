@@ -268,6 +268,18 @@ pub(super) async fn advise(
     Ok((answer.unwrap_or_default(), usage))
 }
 
+fn defer_mode(name: &str, assigned: bool) -> DeferMode {
+    match name {
+        "request_user_input" => DeferMode::Never,
+        "spawn_subagent" | "wait_subagent" | "send_subagent_input" | "cancel_subagent"
+            if assigned =>
+        {
+            DeferMode::Never
+        }
+        _ => DeferMode::Auto,
+    }
+}
+
 pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, CoreError> {
     let cancellation = request.cancellation.clone();
     let model_id = request
@@ -303,6 +315,8 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
         tools: turn.transcript.nexa_tools().clone(),
         fatal: fatal_tx,
     });
+    let assigned = turn.config.assigned_workers.any()
+        || nexa_core::intelligence::worker_preference(&turn.prompt) == Some(true);
     let tools = turn
         .transcript
         .nexa_tools()
@@ -313,12 +327,13 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
         // tool that cannot activate definitions inside the upstream runtime.
         .filter(|definition| definition.name != "tool_search")
         .map(|definition| {
+            let defer = defer_mode(&definition.name, assigned);
             Tool::new(definition.name)
                 .with_description(definition.description)
                 .with_parameters(definition.parameters)
                 // Register every callback without charging every schema to each
                 // request. Discovery is explicitly enabled below in Empty mode.
-                .with_defer(DeferMode::Auto)
+                .with_defer(defer)
                 // Deferred discovery can otherwise resolve names such as
                 // read_file to the CLI's built-in handler after loading our
                 // schema. Keep every advertised Nexa action on its callback.
@@ -336,7 +351,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
         available_tools = available_tools
             .add_builtin("tool_search_tool")
             .map_err(protocol_error)?;
-        system_prompt.push_str("\nFor this Copilot runtime, use tool_search_tool to discover and load enabled Nexa tools. It is the tool_search capability mentioned in these instructions. All discovered actions still execute through Nexa's tool dispatcher.");
+        system_prompt.push_str("\nCall visible Nexa tools directly. Only use tool_search_tool to load a missing definition. It is the tool_search capability mentioned in these instructions. All discovered actions still execute through Nexa's tool dispatcher.");
     }
     let mut config = SessionConfig::default()
         .with_client_name("Nexa")
@@ -389,16 +404,6 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
         ).await }) => { result.map_err(|_| CoreError::TransientLlm("Copilot reasoning configuration timed out".into()))?.map_err(sdk_error)?; },
     }
     let mut events = EventStream::start(session.subscribe())?;
-    let initial = MessageOptions::new(&turn.prompt).with_attachments(
-        turn.images
-            .iter()
-            .map(|(mime_type, data)| Attachment::Blob {
-                data: data.clone(),
-                mime_type: mime_type.clone(),
-                display_name: None,
-            })
-            .collect(),
-    );
     let mut projection = Projection::for_turn(&turn);
     let mut seen = EventLedger::default();
     let mut response = super::copilot_response::Response::default();
@@ -409,12 +414,25 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
         && !crate::commands::subscription_accounts::copilot_reasoning_efforts(&model).is_empty();
     turn.steering_readiness.mark_ready();
     let run = async {
-        let mut next = initial;
+        turn.prepare_first_prompt(&mut steering, native_vision, |_| false).await?;
+        let mut next = MessageOptions::new(&turn.prompt).with_attachments(
+            turn.images
+                .iter()
+                .map(|(mime_type, data)| Attachment::Blob {
+                    data: data.clone(),
+                    mime_type: mime_type.clone(),
+                    display_name: None,
+                })
+                .collect(),
+        );
         loop {
             // The SDK's reliable waiter observes idle/error before the bounded
             // subscriber queue. Ephemeral idle cannot be recovered by replaying
             // persisted messages after lag. The host cancellation token owns
             // deadlines; do not accidentally adopt the SDK's 60-second default.
+            if steering.is_empty() {
+                turn.resume_tool_scope();
+            }
             let operation = session.send_and_wait(next.with_wait_timeout(Duration::from_secs(u32::MAX as u64)));
             tokio::pin!(operation);
             let mut completed = None;
@@ -474,6 +492,9 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                                 if !immediate_receipts.is_empty() { idle_receipt_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(25)); }
                             } else if event.event_type == "user.message" && immediate_receipts.front().is_some_and(|(id, text)| event.id == *id || event.data["content"].as_str() == Some(text)) {
                                 immediate_receipts.pop_front();
+                                if immediate_receipts.is_empty() && steering.is_empty() {
+                                    turn.resume_tool_scope();
+                                }
                                 idle_receipt_deadline = None;
                                 idle_observed = false;
                                 native_active = true;
@@ -539,6 +560,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     turn.transcript.nexa_tools().cancel_tools();
     let _cancel_on_exit = turn.cancellation.clone().drop_guard();
     if run.is_err() {
+        turn.transcript.nexa_tools().interrupt_delegated_wait();
         turn.cancellation.cancel();
     }
     if let Err(cause) = &run {
@@ -919,6 +941,21 @@ async fn discard_reasoning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assigned_worker_and_question_tools_are_visible_before_copilot_discovery() {
+        for name in [
+            "spawn_subagent",
+            "wait_subagent",
+            "send_subagent_input",
+            "cancel_subagent",
+        ] {
+            assert_eq!(defer_mode(name, true), DeferMode::Never);
+            assert_eq!(defer_mode(name, false), DeferMode::Auto);
+        }
+        assert_eq!(defer_mode("request_user_input", false), DeferMode::Never);
+        assert_eq!(defer_mode("read_files", true), DeferMode::Auto);
+    }
 
     #[tokio::test]
     async fn copilot_static_context_warning_reports_the_cause_before_empty_query_error() {

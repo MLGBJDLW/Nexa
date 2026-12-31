@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import { AlertTriangle, Blocks, Check, ChevronDown, ChevronUp, Download, Eye, FileJson, FolderOpen, Loader2, Pencil, Plug, Plus, RefreshCw, Search, Trash2, UserRound, X, Zap } from 'lucide-react';
 import { useTranslation } from '../../i18n';
-import { getSoftCollapseMotion } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftCollapseMotion } from '../../lib/uiMotion';
 import type { PersonaProfile, SavePersonaInput } from '../../lib/api';
 import type { AppConfig } from '../../types/conversation';
 import type { SearchAccount } from '../../lib/webSearchConnections';

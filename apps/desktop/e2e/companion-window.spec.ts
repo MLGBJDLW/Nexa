@@ -144,6 +144,8 @@ test.beforeEach(async ({ page }) => {
           (window as unknown as { __companionReady?: boolean }).__companionReady = true;
           lifecycleMarks.push({ kind: 'renderer-ready', at: performance.now() });
           return null;
+        case 'get_companion_window_diagnostics_cmd':
+          return { visible: localStorage.getItem('nexa-test-companion-visible') === 'true' };
         case 'update_companion_settings_cmd': {
           petSettings = { ...petSettings, ...(args.patch as object) };
           const event = 'companion://settings-changed';
@@ -381,14 +383,13 @@ test('decoded pack refresh is atomic and pointer behaviors are reachable', async
 });
 
 test('equivalent projection refreshes never reset the v2 sprite animation clock', async ({ page }) => {
+  // Reloading an already visible native window does not replay the show event.
+  await page.addInitScript(() => localStorage.setItem('nexa-test-companion-visible', 'true'));
   await page.goto('/companion');
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __companionReady?: boolean }
   ).__companionReady)).toBe(true);
-  await page.evaluate(() => {
-    (window as unknown as { __emitTauri?: (event: string, payload: unknown) => void })
-      .__emitTauri?.('companion://visibility', true);
-  });
+  await expect(page.locator('.companion-window-root')).toHaveAttribute('data-visible', 'true');
   const sprite = page.locator('.companion-sprite');
   await expect(sprite).toBeVisible();
 

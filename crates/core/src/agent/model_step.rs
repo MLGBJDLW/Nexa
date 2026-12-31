@@ -161,6 +161,7 @@ pub(super) struct ModelStepOutput {
 /// permission, cancellation and evidence path. There is no provider sample to
 /// bill for it. Only the host capability can route the resulting public call.
 pub(super) enum ControllerStep {
+    AssignedWorkers(Vec<ToolCallRequest>),
     Read(crate::nexa_mode::hybrid::Read),
     Observe { local_phone: bool },
     Gesture(serde_json::Value),
@@ -173,6 +174,7 @@ pub(super) fn fast_controller_step(
     context_breakdown: context::ContextUsageBreakdown,
 ) -> ModelStepOutcome {
     let (full_content, tool_calls, finish) = match step {
+        ControllerStep::AssignedWorkers(calls) => (String::new(), calls, FinishReason::ToolCalls),
         ControllerStep::Read(read) => (
             String::new(),
             vec![ToolCallRequest { id:format!("bar-read-{}",Uuid::new_v4()),name:read.name.to_owned(),
@@ -570,6 +572,7 @@ impl AgentExecutor {
         // A user steering message is still part of this turn. Only a new
         // turn should reset the provider's persistent deadline.
         current_request.bind_persistent_turn(turn_id);
+        let mut current_request = std::sync::Arc::new(current_request);
         let occupancy_route = self.provider.route_snapshot(&current_request);
         let mut request_context =
             self.request_context_usage(&current_request, context_window, None);
@@ -626,7 +629,7 @@ impl AgentExecutor {
         .with_cancel_token(self.cancel_token.clone());
         macro_rules! bind_accepted_attempt {
             ($next:expr, $first_for_sample:expr) => {{
-                let next = $next;
+                let next: &model_attempt::AcceptedModelAttempt = &$next;
                 let sample_changed = accepted_attempt
                     .as_ref()
                     .is_some_and(|current| current.sample_id.as_str() != next.sample_id.as_str());
@@ -702,7 +705,9 @@ impl AgentExecutor {
                         "warning",
                     );
                 }
-                accepted_attempt = Some(next);
+                if newly_bound {
+                    accepted_attempt = Some(next.clone());
+                }
             }};
         }
 
@@ -736,7 +741,7 @@ impl AgentExecutor {
         let mut first_decoded = false;
         let attempt_timing = 'model_attempt: loop {
             let next = async {
-                if model_attempt.accepts_stream_steering()
+                if model_attempt.accepts_steering()
                     && self.steering_rx.is_some()
                     && !steering_closed
                 {
@@ -800,9 +805,10 @@ impl AgentExecutor {
                             current_request.provider_type,
                             &current_request.model,
                         );
-                        current_request.reasoning_enabled = controls.reasoning_enabled;
-                        current_request.reasoning_effort = controls.reasoning_effort;
-                        current_request.thinking_budget = controls.thinking_budget;
+                        let request = std::sync::Arc::make_mut(&mut current_request);
+                        request.reasoning_enabled = controls.reasoning_enabled;
+                        request.reasoning_effort = controls.reasoning_effort;
+                        request.thinking_budget = controls.thinking_budget;
                         reasoning_was_requested = request_reasoning_was_requested(&current_request);
                         reset_iteration_capture_for_new_sample(
                             accumulated_content,
@@ -877,7 +883,9 @@ impl AgentExecutor {
                     },
                 ) => {
                     let api_style = accepted.route_snapshot.api_style;
-                    bind_accepted_attempt!(accepted, first_for_sample);
+                    if first_for_sample || accepted_attempt.is_none() {
+                        bind_accepted_attempt!(accepted, first_for_sample);
+                    }
                     let context_changed = chunk.usage.is_some()
                         || chunk.thinking_delta.as_ref().is_some_and(|s| !s.is_empty())
                         || stream_chunk_has_semantic_output(&chunk);
@@ -1028,7 +1036,9 @@ impl AgentExecutor {
                         first_for_sample,
                     },
                 ) => {
-                    bind_accepted_attempt!(accepted, first_for_sample);
+                    if first_for_sample || accepted_attempt.is_none() {
+                        bind_accepted_attempt!(accepted, first_for_sample);
+                    }
 
                     *context_recovery_attempts = 0;
                     let status = tool.status;
@@ -1062,7 +1072,9 @@ impl AgentExecutor {
                         first_for_sample,
                     },
                 ) => {
-                    bind_accepted_attempt!(accepted, first_for_sample);
+                    if first_for_sample || accepted_attempt.is_none() {
+                        bind_accepted_attempt!(accepted, first_for_sample);
+                    }
                     *context_recovery_attempts = 0;
                     if provider_replay
                         .as_ref()
@@ -1295,11 +1307,12 @@ impl AgentExecutor {
                             }
                             accepted_attempt = None;
                             refresh_request_context = true;
-                            current_request.messages =
+                            let request = std::sync::Arc::make_mut(&mut current_request);
+                            request.messages =
                                 prompt_ir::messages_for_model_step(messages, force_answer_only);
                             observed_controls::ControlOffer::reconcile(
                                 control_offer,
-                                &mut current_request,
+                                request,
                                 tool_defs,
                             );
                             model_attempt = model_attempt::ModelAttempt::new(
@@ -1443,8 +1456,9 @@ impl AgentExecutor {
             }
         };
 
+        drop(model_attempt);
         if let Some(steering) = stream_interrupted_by_steering {
-            let steering_messages = self.collect_steering_messages(Some(steering)).await;
+            let steering_messages = self.collect_steering_messages(Some(steering));
             let has_effective_steering = steering_messages
                 .iter()
                 .any(Self::steering_message_has_effective_content);
@@ -1618,7 +1632,7 @@ impl AgentExecutor {
                     .await;
 
             let required_route = current_accepted_route.clone();
-            let mut safe_request = current_request.clone();
+            let mut safe_request = current_request.as_ref().clone();
             let safe_controls =
                 model_recovery::recovery_controls(safe_request.provider_type, &safe_request.model);
             safe_request.reasoning_enabled = safe_controls.reasoning_enabled;
@@ -1636,6 +1650,18 @@ impl AgentExecutor {
                 let safe_progress = tokio::select! {
                     biased;
                     _ = self.cancel_token.cancelled() => safe_attempt.next().await,
+                    _ = self.wait_for_user_steering() => {
+                        // None of the rejected sample's previews were admitted.
+                        accumulated_content.truncate(accumulated_len_before_iteration);
+                        let _ = tx.send(AgentEvent::StreamReset {
+                            reason: "steering_restart".into(),
+                            discard_sample: true,
+                        }).await;
+                        return Ok(ModelStepOutcome::Restart {
+                            prompt_was_compacted: false,
+                            steering_texts: Vec::new(),
+                        });
+                    }
                     progress = safe_attempt.next() => progress,
                 };
                 match safe_progress {
@@ -1993,8 +2019,9 @@ impl AgentExecutor {
                 context_window,
                 Some(&accepted_route_snapshot),
             );
-            current_request.messages = safe_request.messages;
-            current_request.tools = safe_request.tools;
+            let request = std::sync::Arc::make_mut(&mut current_request);
+            request.messages = safe_request.messages;
+            request.tools = safe_request.tools;
             if completion_has_semantic_output(&response) {
                 *context_recovery_attempts = 0;
             }

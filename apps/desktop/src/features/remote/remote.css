@@ -46,6 +46,17 @@ html[data-remote='true'] .remote-composer-input {
   background: rgb(from var(--color-surface-0) r g b / 1);
 }
 html[data-remote='true'] .remote-composer { margin-bottom: max(0px, env(safe-area-inset-bottom)); }
+.remote-followups {
+  display: flex; gap: 7px; min-width: 0; max-width: 100%; padding-bottom: 10px;
+  overflow-x: auto; overscroll-behavior-x: contain;
+}
+.remote-followups button {
+  display: inline-flex; align-items: center; gap: 8px; flex: none; max-width: 90%;
+  min-height: 44px; padding: 7px 10px; border: 1px solid var(--color-border); border-radius: 12px;
+  font-size: 12px; white-space: normal; overflow-wrap: anywhere; text-align: start;
+}
+.remote-followups button svg { flex: none; }
+.remote-followups button:active { background: var(--color-surface-1); }
 html[data-remote='true'] button,
 html[data-remote='true'] input,
 html[data-remote='true'] select,
@@ -107,7 +118,7 @@ html[data-remote='true'] textarea {
   color: var(--color-danger); border-radius: 14px; overflow-wrap: anywhere;
 }
 .remote-attachment-error span { max-height: 5.5em; overflow: auto; padding-block: 6px; }
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-nexa-motion="full"]) {
   .remote-draft-file { animation: remote-file-enter 180ms cubic-bezier(.16,1,.3,1); }
 }
 @keyframes remote-file-enter { from { opacity: 0; transform: translateY(5px) scale(.98); } }

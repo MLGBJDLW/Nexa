@@ -563,7 +563,7 @@ pub(super) fn add_message_context_tokens(
     message: &Message,
 ) {
     match message.role {
-        Role::System => add_system_prompt_tokens(segments, model, &message.text_content()),
+        Role::System => add_system_prompt_tokens(segments, model, &message.text_view()),
         Role::Tool => add_tokens(
             segments,
             "toolResults",
@@ -603,7 +603,7 @@ pub(super) fn add_message_context_tokens(
 }
 
 fn estimate_message_body_tokens_for_model(model: &str, message: &Message) -> u32 {
-    let mut tokens = estimate_tokens_for_model(model, &message.text_content());
+    let mut tokens = estimate_tokens_for_model(model, &message.text_view());
     tokens = tokens.saturating_add(
         message
             .parts

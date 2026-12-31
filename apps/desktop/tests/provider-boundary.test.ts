@@ -104,6 +104,17 @@ assert(systemOneConfigured(jina, true), 'Jina accepts its decision model');
 assert(!systemOneConfigured({ ...jina, model: 'jina-embeddings-v5.1-omni-small' }, true), 'Jina embeddings cannot answer decisions');
 assert(!systemOneConfigured({ ...jina, provider: 'openrouter', baseUrl: null, model: 'nace-ai/drex-max' }, true), 'retired routes remain unavailable with valid credentials');
 
+const baseten = changeSystemOneProvider(jina, 'baseten');
+assertEqual(baseten.model, '', 'Baseten requires an explicit decision model choice');
+assert(systemOneConfigured({ ...baseten, model: 'decision-models/baseten-bison-latest' }, true), 'accept the direct Baseten model');
+assert(!systemOneConfigured({ ...baseten, model: 'baseten/bison-1' }, true), 'OpenRouter IDs cannot be used on Baseten');
+const cnTokenHub = { provider: 'open_ai', baseUrl: 'https://tokenhub.tencentmaas.com/v1' };
+const cnEmbedding = { id: 'tencent-tokenhub-cn', baseUrl: cnTokenHub.baseUrl };
+assertEqual(credentialFeatureEndpoint(cnTokenHub, 'embedding', cnEmbedding), cnEmbedding.baseUrl, 'TokenHub embeddings reuse the matching account');
+for (const baseUrl of ['https://tokenhub-intl.tencentcloudmaas.com/v1', 'https://tokenhub-intl.tencentmaas.com/v1', 'https://tokenhub.tencentmaas.com/plan/v3']) {
+  assertEqual(credentialFeatureEndpoint({ ...cnTokenHub, baseUrl }, 'embedding', cnEmbedding), null, 'TokenHub plans and accounts stay separate');
+}
+
 const sgWorkspace = 'https://ws-a.ap-southeast-1.maas.aliyuncs.com';
 const saved = { provider: 'alibaba_model_studio', baseUrl: sgWorkspace + '/compatible-mode/v1', apiKey: 'fixture', name: 'workspace' };
 const tts = credentialFeatureEndpoint(saved, 'tts', { id: 'qwen-audio-generation' });

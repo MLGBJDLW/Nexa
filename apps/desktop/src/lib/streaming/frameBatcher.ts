@@ -47,13 +47,17 @@ export class ConversationFrameBatcher {
     if (this.scheduled !== batch) batch.cancel();
   }
 
-  /** Urgent state must be visible immediately and must not be replayed next frame. */
-  flushNow(conversationId: string): void {
+  cancel(conversationId: string): void {
     this.pending.delete(conversationId);
     if (this.pending.size === 0) {
       this.scheduled?.cancel();
       this.scheduled = null;
     }
+  }
+
+  /** Urgent state must be visible immediately and must not be replayed next frame. */
+  flushNow(conversationId: string): void {
+    this.cancel(conversationId);
     this.flush(conversationId);
   }
 }

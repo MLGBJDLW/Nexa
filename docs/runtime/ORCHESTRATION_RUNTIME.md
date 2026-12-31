@@ -217,11 +217,34 @@ The three stable slots and ordered custom slots share an eight-advisor limit.
 Each custom slot has a name, a brief and an endpoint-bound model selection.
 Only the selected advisor receives its filtered brief. The actor receives
 bounded JSON suggestions keyed by slot. Runtime metadata omits briefs.
-An advisor round writes a separate advisorReview timeline fact with slot
-IDs, outcomes and reported tokens. The fleet reopens the latest receipt for
-the selected run. Worker completion, verification and advisor outcomes are
-different facts. A timed-out advisor started work. A skipped advisor never
-entered the provider. A cancelled round may have no terminal receipt.
+Chat and Fleet show one read-only group per review. Each row identifies
+the model, role, outcome and reported token count. Expand a completed row
+to read up to 2,048 characters of redacted advice. The same receipt is
+available on paired phones. Private reasoning, credentials and provider
+diagnostics stay out of this projection. The parent still needs actual
+worker results and verification.
+
+## Steering during a turn
+
+A new user instruction wakes the active request, tool dispatch, approval or
+worker wait. The current batch has its own cancellation token. The controller
+closes outstanding calls and preserves evidence of possible side effects
+before applying queued messages in order. A correction cannot retract input
+that already reached another application. Unconfirmed actions require a
+fresh observation before any repeat.
+
+An ACP terminal created by Nexa belongs to the request that authorized it.
+Steering cancels that request's host process tree, including commands with
+no active exit waiter. The same session can still inspect the output and
+exit status until it releases the terminal. The corrected prompt gets a
+fresh cancellation scope. Tools run by a separate service remain subject
+to that service's cancellation and acknowledgement support.
+
+The implementation draws on the queue boundaries in [Pi](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)
+and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent-loop/src/agent.ts),
+the input watch in [Codex](https://github.com/openai/codex/blob/main/codex-rs/core/src/session/turn.rs),
+the interruption reasons in [Hermes](https://github.com/NousResearch/hermes-agent/blob/main/agent/interrupt_control.py)
+and the authorization handling in [Zed](https://github.com/zed-industries/zed/blob/main/crates/agent/src/thread.rs).
 
 ## MoA execution boundary
 
@@ -231,7 +254,7 @@ On an eligible cadence it:
 1. Builds a deterministic, privacy-filtered advisor view of the turn.
 2. Calls configured advisor providers concurrently with no tools.
 3. Keeps successful advice when another advisor fails.
-4. Appends private labelled advice to the acting aggregator's context.
+4. Appends labelled advice when it fits the remaining input budget.
 5. Lets only the aggregator use tools, stream user-visible output, and own turn
    termination.
 6. Aggregates normalized usage while retaining per-slot model and reasoning
@@ -254,8 +277,9 @@ use the submitted turn settings, independently of edits for the next turn.
 
 An explicit role assignment replaces the default advisor lineup for any
 review preset. The host validates the connection, endpoint and model before
-launch. A custom lineup requires at least one assignment. When a review runs
-with pinned roles, at least one selected advisor must return a complete reply.
+launch. A custom lineup requires at least one assignment. If no configured
+advisor responds successfully, the actor continues on its own. Another
+tool call with the same review input does not restart a failed review.
 
 | Preset | When Nexa asks for advice |
 | --- | --- |
@@ -265,10 +289,15 @@ with pinned roles, at least one selected advisor must return a complete reply.
 | Cross-model Code Review | On the first step and every second distinct step thereafter. An exact transport retry does not advance the cadence. |
 | Custom | Consults the selected roles once per user request. |
 
-The other built-in presets share a 45-second deadline across all queued and
-running advisors in one round. Once a usable answer arrives, the round waits
-up to eight more seconds within the same deadline. These defaults belong to
-Nexa. The [LangGraph timeout policy](https://docs.langchain.com/oss/python/langgraph/fault-tolerance)
+Deep Research and Code Review skip simple, independent questions. On tool
+tasks they start after the first useful result or on a final answer-only
+step. Discovery alone does not trigger a review. The original privacy
+filters still apply. The shared deadline is 20 seconds for these presets
+and 45 seconds for Milestone and Custom. It includes queued requests.
+The first useful reply appears immediately. The remaining advisors get up
+to two more seconds for Fast Review, twelve for Deep Research and eight
+for other presets, always within the shared deadline.
+The [LangGraph timeout policy](https://docs.langchain.com/oss/python/langgraph/fault-tolerance)
 illustrates how a fixed deadline can bound work independently of progress
 signals. The host applies the
 resolved parallelism, explicit call and per-step output limits, and soft token
@@ -328,12 +357,13 @@ For ordinary knowledge questions, one selected source scope requires one real
 evidence receipt instead of a fixed two-source floor. Wider selected scopes and
 explicit strict profiles keep their higher evidence requirements.
 
-For non-trivial Nexus turns, the runtime automatically dispatches the first two
-ready reconnaissance nodes through `spawn_subagent_batch`. This is a controller
-action, not prompt advice. The wave is read-only, each worker has a stable node
-id, and worker results update sibling nodes independently. The controller keeps
-dispatching any retryable failed node until it succeeds or exhausts its node
-retry policy, without discarding successful branches.
+On fresh interactive turns with tracked worker completion, independent
+read-only investigation can run alongside the main model. A matching saved
+assignment or an explicit request for workers can trigger this for short
+tasks too. The host uses the displayed instruction to select roles and
+intersects the read tools with the worker allowlist. The final answer waits
+for receipts. Existing checkpointed waves and batch-only hosts continue
+through `spawn_subagent_batch`, including its per-node retries and checks.
 
 These synthetic read-only nodes are explicitly advisory. Exhaustion or an
 interrupted attempt remains a failed diagnostic and permits the parent to take
@@ -377,9 +407,12 @@ adopted or automatically replayed. Isolated write verification retains its own
 source scope.
 
 `spawn_subagent` and each batch worker accept an optional plain-text `name`.
-Names may contain Unicode and may repeat. Stable agent/session IDs still own
-controls, accounting and history; a resumed session inherits its saved display
-name unless the caller supplies a new one.
+The parent chooses a short job title in the user's language. Host-initiated
+research and review receive job titles before dispatch. The board disambiguates
+repeated names with a number and uses a brief task or role for unnamed workers.
+A resumed session inherits its saved name unless the parent supplies a new one.
+Stable IDs own controls, accounting and history. The Fleet summary projects
+only active worker names and counts without transferring their assignments.
 
 Delegated roles describe the work and never silently select an auxiliary model.
 An omitted route inherits the parent's account, provider and model, including
@@ -1056,7 +1089,14 @@ Lifecycle settlement reports persistence failures as failures with no successful
 result; they cannot silently publish completion. Successfully persisted terminal
 results are immutable, while failed persistence remains retryable. Notifications
 are scoped per worker, and buffered output uses a timer only while there is a
-delta to flush. Long model requests do not wake idle collectors every 100 ms.
+delta to flush. The first visible text bypasses both batching timers. Later
+text collects for up to one 16 ms frame before entering the ordered journal.
+On a responsive host the journal groups writes over 32 ms. It can increase
+that window to 100 ms when commits slow down. These windows describe
+scheduling delays, not a guarantee about network, disk or rendering time.
+The host joins native text only across contiguous UTF-8 byte offsets with
+the same block and channel. Resets, revised snapshots and tool boundaries
+flush the preceding text first.
 
 The UI projects queued, running and cancelling phases separately. It deduplicates
 overlapping event replay by activity and sequence; late callbacks cannot revive

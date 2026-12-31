@@ -165,7 +165,7 @@ class StreamStoreImpl {
       clearToolPreparingTimers(state);
       delete this._streams[conversationId];
       this._recency.delete(conversationId);
-      this.notify(conversationId);
+      this.notifyImmediately(conversationId);
     }
   }
 
@@ -177,6 +177,7 @@ class StreamStoreImpl {
       turnHandle: s.turnHandle,
       isStreaming: s.isStreaming,
       waitingForSubagents: s.waitingForSubagents === true,
+      latestAdvisorReview: s.latestAdvisorReview,
       streamText: s.streamText,
       streamRounds: s.streamRounds,
       traceEvents: s.traceEvents,
@@ -245,7 +246,7 @@ class StreamStoreImpl {
       this.resetTimeout(conversationId);
     }
     this.evictCompletedStreams(conversationId);
-    this.notify(conversationId);
+    this.notifyImmediately(conversationId);
   }
 
   /** Rebuild the visible stream preview directly from canonical durable Run Events. */
@@ -315,7 +316,7 @@ class StreamStoreImpl {
     this.touch(conversationId);
     this.evictCompletedStreams(conversationId);
     this.resetTimeout(conversationId);
-    this.notify(conversationId);
+    this.notifyImmediately(conversationId);
   }
 
   /** Bind the authoritative runtime identity returned by the launch handshake. */
@@ -354,7 +355,7 @@ class StreamStoreImpl {
         this.recoverMissingRunEvents(conversationId, state, handle.runId);
       }
     }
-    this.notify(conversationId);
+    this.notifyImmediately(conversationId);
     this.scheduleFrontendFirstPaint(conversationId, state);
   }
 
@@ -432,7 +433,7 @@ class StreamStoreImpl {
     clearToolPreparingTimers(existing);
     delete this._streams[conversationId];
     this._recency.delete(conversationId);
-    this.notify(conversationId);
+    this.notifyImmediately(conversationId);
   }
 
   /** Clear preview/display data but keep metadata. */
@@ -452,7 +453,7 @@ class StreamStoreImpl {
     s._activeRoundId = null;
     s._activeRoundAcceptingStarts = false;
     resetActiveStreamBlocks(s);
-    this.notify(conversationId);
+    this.notifyImmediately(conversationId);
   }
 
   /** Mark stream as stopped by user. */
@@ -472,7 +473,7 @@ class StreamStoreImpl {
     this.finishTurnTiming(s);
     this.touch(conversationId);
     this.evictCompletedStreams(conversationId);
-    this.notify(conversationId);
+    this.notifyImmediately(conversationId);
   }
 
   /** Handle a send() failure (api.agentChat threw). */
@@ -492,7 +493,7 @@ class StreamStoreImpl {
     this.finishTurnTiming(s);
     this.touch(conversationId);
     this.evictCompletedStreams(conversationId);
-    this.notify(conversationId);
+    this.notifyImmediately(conversationId);
   }
 
   private resetTimeout(conversationId: string, preserveRecoveryAttempt = false): void {
@@ -1030,7 +1031,7 @@ class StreamStoreImpl {
     if (state.isStreaming) this.resetTimeout(conversationId);
 
     const hadOutput = state._frontendPaintScheduled || state._frontendPaintReported || stateHasVisibleGeneratedContent(state);
-    const hadAnswer = /\S/.test(state.streamText);
+    const hadAnswer = state._activeAnswerVisible && state.streamText.length > 0;
     if (runEvent.kind === 'streamReset' && this._answerPaint.has(state)) {
       // Invalidate callbacks for discarded samples even before React unmounts.
       this.armAnswerPaint(conversationId, state);
@@ -1077,7 +1078,7 @@ class StreamStoreImpl {
       // Deliver the first visible sample and the answer after thinking
       // immediately. Subsequent tokens remain coalesced once per frame.
       || (!hadOutput && stateHasVisibleGeneratedContent(state))
-      || (!hadAnswer && /\S/.test(state.streamText))
+      || (!hadAnswer && state._activeAnswerVisible && state.streamText.length > 0)
       || runEvent.kind === 'approvalRequested'
       || runEvent.kind === 'approvalResolved'
     ) {

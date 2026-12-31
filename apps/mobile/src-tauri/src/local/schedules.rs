@@ -54,7 +54,7 @@ impl LocalRuntime {
         let now = chrono::Utc::now().to_rfc3339();
         for due in self.db.list_due_phone_schedules(&now).map_err(err)? {
             if let Some(chat) = due.automation.conversation_id.as_deref() {
-                if self.active.lock().await.contains_key(chat) {
+                if self.active_for_control(chat).await.contains_key(chat) {
                     continue;
                 }
             }
@@ -110,7 +110,7 @@ impl LocalRuntime {
             self.db
                 .validate_workflow_conversation(&due.automation, chat)
                 .map_err(err)?;
-            if self.active.lock().await.contains_key(chat)
+            if self.active_for_control(chat).await.contains_key(chat)
                 || self.db.workflow_conversation_is_busy(chat).map_err(err)?
             {
                 return Err(

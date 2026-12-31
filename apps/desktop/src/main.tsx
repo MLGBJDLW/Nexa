@@ -1,4 +1,5 @@
 import { runLocalStorageMigrations } from "./lib/localStorageMigrations";
+import "./lib/motionPreference";
 import "@fontsource-variable/inter";
 import "./index.css";
 import { invoke, isTauri } from '@tauri-apps/api/core';

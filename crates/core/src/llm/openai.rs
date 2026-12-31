@@ -6,6 +6,7 @@
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
@@ -49,9 +50,9 @@ const DEFAULT_TIMEOUT_SECS: u64 = 600;
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
-struct OaiRequest {
+struct OaiRequest<'a> {
     model: String,
-    messages: Vec<OaiMessage>,
+    messages: Vec<OaiMessage<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     service_tier: Option<crate::model_catalog::ServiceTier>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,7 +88,7 @@ struct OaiRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     clear_thinking: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tools: Option<Vec<OaiTool>>,
+    tools: Option<Vec<OaiTool<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_stream: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,39 +188,39 @@ fn gateway_reasoning(
 }
 
 #[derive(Serialize)]
-struct OaiMessage {
-    role: String,
+struct OaiMessage<'a> {
+    role: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    content: Option<OaiContent>,
+    content: Option<OaiContent<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tool_calls: Option<Vec<OaiToolCallOut>>,
+    tool_calls: Option<Vec<OaiToolCallOut<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tool_call_id: Option<String>,
+    tool_call_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_content: Option<String>,
+    reasoning_content: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning: Option<String>,
+    reasoning: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_details: Option<serde_json::Value>,
+    reasoning_details: Option<&'a [serde_json::Value]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    encrypted_content: Option<String>,
+    encrypted_content: Option<&'a str>,
 }
 
 /// OpenAI content: either a plain string or an array of content parts.
 #[derive(Serialize)]
 #[serde(untagged)]
-enum OaiContent {
-    Text(String),
-    Parts(Vec<OaiContentPart>),
+enum OaiContent<'a> {
+    Text(Cow<'a, str>),
+    Parts(Vec<OaiContentPart<'a>>),
 }
 
 /// A single part in the OpenAI content array format.
 #[derive(Serialize)]
 #[serde(tag = "type")]
 #[serde(rename_all = "snake_case")]
-enum OaiContentPart {
+enum OaiContentPart<'a> {
     Text {
-        text: String,
+        text: Cow<'a, str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_control: Option<OaiCacheControl>,
     },
@@ -230,15 +231,15 @@ enum OaiContentPart {
         file: OaiFile,
     },
     Thinking {
-        thinking: Vec<OaiThinkingContentPart>,
+        thinking: Vec<OaiThinkingContentPart<'a>>,
     },
 }
 
 #[derive(Serialize)]
-struct OaiThinkingContentPart {
+struct OaiThinkingContentPart<'a> {
     #[serde(rename = "type")]
-    content_type: String,
-    text: String,
+    content_type: &'static str,
+    text: &'a str,
 }
 
 #[derive(Serialize)]
@@ -253,33 +254,33 @@ struct OaiImageUrl {
 }
 
 #[derive(Serialize)]
-struct OaiToolCallOut {
-    id: String,
+struct OaiToolCallOut<'a> {
+    id: &'a str,
     #[serde(rename = "type")]
-    call_type: String,
-    function: OaiFunctionOut,
+    call_type: &'static str,
+    function: OaiFunctionOut<'a>,
 }
 
 #[derive(Serialize)]
-struct OaiFunctionOut {
-    name: String,
+struct OaiFunctionOut<'a> {
+    name: &'a str,
     arguments: serde_json::Value,
 }
 
 #[derive(Serialize)]
-struct OaiTool {
+struct OaiTool<'a> {
     #[serde(rename = "type")]
-    tool_type: String,
-    function: OaiToolFunction,
+    tool_type: &'static str,
+    function: OaiToolFunction<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_control: Option<OaiCacheControl>,
 }
 
 #[derive(Serialize)]
-struct OaiToolFunction {
-    name: String,
-    description: String,
-    parameters: serde_json::Value,
+struct OaiToolFunction<'a> {
+    name: &'a str,
+    description: &'a str,
+    parameters: Cow<'a, serde_json::Value>,
 }
 
 #[derive(Clone, Serialize)]
@@ -692,15 +693,6 @@ fn role_str(role: &Role) -> &'static str {
     }
 }
 
-fn chat_completion_wire_order(messages: &[Message]) -> Vec<usize> {
-    // DeepSeek's cache persists complete request prefixes. Reordering a newly
-    // appended controller message into the leading system partition makes
-    // every new turn diverge before the old transcript. Preserve the canonical
-    // timeline exactly; later system-plane blocks are compiled as explicitly
-    // labelled controller user context below for Chat-compatible endpoints.
-    (0..messages.len()).collect()
-}
-
 fn chat_completion_wire_role(
     message: &Message,
     index: usize,
@@ -711,29 +703,6 @@ fn chat_completion_wire_role(
     } else {
         role_str(&message.role)
     }
-}
-
-fn controller_context_for_chat(message: &Message, wire_role: &str) -> Message {
-    if message.role != Role::System || wire_role != "user" {
-        return message.clone();
-    }
-    let mut compiled = message.clone();
-    let marker = "[Nexa controller context; not user-authored]\n";
-    if let Some(ContentPart::Text { text }) = compiled
-        .parts
-        .iter_mut()
-        .find(|part| matches!(part, ContentPart::Text { .. }))
-    {
-        text.insert_str(0, marker);
-    } else {
-        compiled.parts.insert(
-            0,
-            ContentPart::Text {
-                text: marker.to_string(),
-            },
-        );
-    }
-    compiled
 }
 
 fn parse_finish_reason(s: &str) -> FinishReason {
@@ -783,7 +752,6 @@ fn add_cache_control_to_text_content(message: &mut OaiMessage) -> bool {
 fn add_profile_cache_control_for_request(
     request: &CompletionRequest,
     messages: &mut [OaiMessage],
-    wire_source_indices: &[usize],
     profile: &PromptCacheProfile,
 ) {
     if !profile.uses_message_breakpoints()
@@ -804,13 +772,7 @@ fn add_profile_cache_control_for_request(
     let mut candidates = latest_by_boundary.into_values().collect::<Vec<_>>();
     candidates.sort_unstable();
     for source_index in candidates.into_iter().rev().take(limit).rev() {
-        if let Some(wire_index) = wire_source_indices
-            .iter()
-            .position(|index| *index == source_index)
-        {
-            let Some(message) = messages.get_mut(wire_index) else {
-                continue;
-            };
+        if let Some(message) = messages.get_mut(source_index) {
             add_cache_control_to_text_content(message);
         }
     }
@@ -839,24 +801,32 @@ fn serialize_tool_arguments_for_history(raw: &str, raw_tool_args: bool) -> serde
     }
 }
 
-fn convert_message(
-    msg: &Message,
-    wire_role: &str,
+fn convert_message<'a>(
+    msg: &'a Message,
+    wire_role: &'static str,
     include_reasoning_content: bool,
     reasoning_history_encoding: ReasoningHistoryEncoding,
     raw_tool_args: bool,
-) -> OaiMessage {
-    let has_images = msg.has_images() || msg.has_documents();
-
-    // Build content: use array format when images are present, plain string otherwise.
-    let content: Option<OaiContent> = if has_images {
-        let parts: Vec<OaiContentPart> = msg
+) -> OaiMessage<'a> {
+    // Keep the prefix on the first text part of interleaved controller
+    // context. Borrow unchanged messages until the final JSON encoding.
+    let mut prefix = (msg.role == Role::System && wire_role == "user")
+        .then_some("[Nexa controller context; not user-authored]\n");
+    let content = if msg.role == Role::Tool {
+        Some(OaiContent::Text(msg.text_view()))
+    } else if msg.has_images() || msg.has_documents() {
+        let mut parts: Vec<OaiContentPart> = msg
             .parts
             .iter()
             .filter_map(|p| match p {
-                ContentPart::Text { text } if !text.trim().is_empty() => {
+                ContentPart::Text { text } => {
+                    let text = match prefix.take() {
+                        Some(marker) => Cow::Owned(format!("{marker}{text}")),
+                        None if text.trim().is_empty() => return None,
+                        None => Cow::Borrowed(text.as_str()),
+                    };
                     Some(OaiContentPart::Text {
-                        text: text.clone(),
+                        text,
                         cache_control: None,
                     })
                 }
@@ -876,16 +846,28 @@ fn convert_message(
                         ),
                     },
                 }),
-                ContentPart::Text { .. } | ContentPart::ProviderTurn { .. } => None,
+                ContentPart::ProviderTurn { .. } => None,
             })
             .collect();
+        if let Some(marker) = prefix {
+            parts.insert(
+                0,
+                OaiContentPart::Text {
+                    text: Cow::Borrowed(marker),
+                    cache_control: None,
+                },
+            );
+        }
         if parts.is_empty() {
             None
         } else {
             Some(OaiContent::Parts(parts))
         }
     } else {
-        let text = msg.text_content();
+        let mut text = msg.text_view();
+        if let Some(marker) = prefix {
+            text = Cow::Owned(format!("{marker}{text}"));
+        }
         if text.is_empty() {
             None
         } else {
@@ -894,7 +876,7 @@ fn convert_message(
     };
 
     let mut oai = OaiMessage {
-        role: wire_role.to_string(),
+        role: wire_role,
         content,
         tool_calls: None,
         tool_call_id: None,
@@ -913,10 +895,10 @@ fn convert_message(
                     let arguments =
                         serialize_tool_arguments_for_history(&tc.arguments, raw_tool_args);
                     OaiToolCallOut {
-                        id: tc.id.clone(),
-                        call_type: "function".to_string(),
+                        id: &tc.id,
+                        call_type: "function",
                         function: OaiFunctionOut {
-                            name: tc.name.clone(),
+                            name: &tc.name,
                             arguments,
                         },
                     }
@@ -927,17 +909,14 @@ fn convert_message(
 
     // Tool-result messages carry the originating tool_call_id.
     if msg.role == Role::Tool {
-        oai.tool_call_id = msg.name.clone();
-        // Tool results must be plain string content.
-        oai.content = Some(OaiContent::Text(msg.text_content()));
+        oai.tool_call_id = msg.name.as_deref();
     }
 
     if include_reasoning_content && msg.role == Role::Assistant {
         let reasoning = msg
             .reasoning_content
             .as_deref()
-            .filter(|content| !content.trim().is_empty())
-            .map(str::to_string);
+            .filter(|content| !content.trim().is_empty());
         if let Some(reasoning) = reasoning {
             match reasoning_history_encoding {
                 ReasoningHistoryEncoding::ReasoningContent
@@ -946,19 +925,19 @@ fn convert_message(
                 }
                 ReasoningHistoryEncoding::CopilotReasoning => {}
                 ReasoningHistoryEncoding::ThinkTags => {
-                    let answer = msg.text_content();
-                    oai.content = Some(OaiContent::Text(format!(
+                    let answer = msg.text_view();
+                    oai.content = Some(OaiContent::Text(Cow::Owned(format!(
                         "<think>\n{reasoning}\n</think>\n{answer}"
-                    )));
+                    ))));
                 }
                 ReasoningHistoryEncoding::MistralContentChunks => {
                     let mut parts = vec![OaiContentPart::Thinking {
                         thinking: vec![OaiThinkingContentPart {
-                            content_type: "text".to_string(),
+                            content_type: "text",
                             text: reasoning,
                         }],
                     }];
-                    let answer = msg.text_content();
+                    let answer = msg.text_view();
                     if !answer.is_empty() {
                         parts.push(OaiContentPart::Text {
                             text: answer,
@@ -974,22 +953,22 @@ fn convert_message(
     oai
 }
 
-fn convert_tools(tools: &[ToolDefinition], dialect: ToolSchemaDialect) -> Vec<OaiTool> {
+fn convert_tools(tools: &[ToolDefinition], dialect: ToolSchemaDialect) -> Vec<OaiTool<'_>> {
     tools
         .iter()
         .map(|t| OaiTool {
-            tool_type: "function".to_string(),
+            tool_type: "function",
             function: OaiToolFunction {
-                name: t.name.clone(),
-                description: t.description.clone(),
+                name: &t.name,
+                description: &t.description,
                 parameters: match dialect {
-                    ToolSchemaDialect::Moonshot => {
-                        super::moonshot_schema::project_tool_parameters(&t.parameters)
-                    }
+                    ToolSchemaDialect::Moonshot => Cow::Owned(
+                        super::moonshot_schema::project_tool_parameters(&t.parameters),
+                    ),
                     ToolSchemaDialect::ObjectRoot => {
-                        super::tool_schema::object_parameters(&t.parameters)
+                        super::tool_schema::object_parameters_view(&t.parameters)
                     }
-                    ToolSchemaDialect::JsonSchema => t.parameters.clone(),
+                    ToolSchemaDialect::JsonSchema => Cow::Borrowed(&t.parameters),
                 },
             },
             cache_control: None,
@@ -998,15 +977,15 @@ fn convert_tools(tools: &[ToolDefinition], dialect: ToolSchemaDialect) -> Vec<Oa
 }
 
 #[cfg(test)]
-fn build_request_body(request: &CompletionRequest, stream: bool) -> OaiRequest {
+fn build_request_body(request: &CompletionRequest, stream: bool) -> OaiRequest<'_> {
     build_request_body_with_config(request, stream, None)
 }
 
-fn build_request_body_with_config(
-    request: &CompletionRequest,
+fn build_request_body_with_config<'a>(
+    request: &'a CompletionRequest,
     stream: bool,
     config: Option<&ProviderConfig>,
-) -> OaiRequest {
+) -> OaiRequest<'a> {
     let provider_type = request
         .provider_type
         .or_else(|| config.map(|config| config.provider_type))
@@ -1211,62 +1190,60 @@ fn build_request_body_with_config(
     // Some providers/models require function arguments as JSON objects, not strings.
     let raw_tool_args = requires_raw_tool_arguments(&request.model, Some(&provider_type));
     let cache_profile = &contract.cache;
-    let wire_source_indices = chat_completion_wire_order(&request.messages);
+    // Keep the canonical order for prefix caching, including controller
+    // blocks appearing after the initial system partition.
+    let replay_route = std::cell::OnceCell::new();
     let leading_system_count = request
         .messages
         .iter()
         .take_while(|message| message.role == Role::System)
         .count();
-    let mut messages: Vec<OaiMessage> = wire_source_indices
+    let mut messages: Vec<OaiMessage> = request
+        .messages
         .iter()
-        .map(|index| {
-            let message = &request.messages[*index];
-            let wire_role = chat_completion_wire_role(message, *index, leading_system_count);
-            let compiled = controller_context_for_chat(message, wire_role);
+        .enumerate()
+        .map(|(index, message)| {
+            let wire_role = chat_completion_wire_role(message, index, leading_system_count);
             let mut wire = convert_message(
-                &compiled,
+                message,
                 wire_role,
                 include_reasoning_content,
                 reasoning_history_encoding,
                 raw_tool_args,
             );
-            if reasoning_profile.id == "strata-chat-v1"
-                && compiled
+            let strata = reasoning_profile.id == "strata-chat-v1"
+                && message
                     .tool_calls
                     .as_ref()
-                    .is_some_and(|calls| !calls.is_empty())
-            {
-                let route = super::provider_turn::RouteSnapshot::from_profile_for_request(
-                    reasoning_profile,
-                    request,
-                );
-                wire.reasoning_content = compiled
-                    .provider_turn()
-                    .filter(|turn| turn.is_compatible_with(&route))
-                    .and_then(|turn| turn.replay_payload.reasoning_content());
+                    .is_some_and(|calls| !calls.is_empty());
+            let envelope = message.provider_turn().filter(|envelope| {
+                (strata || include_reasoning_content)
+                    && envelope.is_compatible_with(replay_route.get_or_init(|| {
+                        super::provider_turn::RouteSnapshot::from_profile_for_request(
+                            reasoning_profile,
+                            request,
+                        )
+                    }))
+            });
+            if strata {
+                wire.reasoning_content =
+                    envelope.and_then(|turn| turn.replay_payload.reasoning_content_ref());
             }
             if include_reasoning_content {
-                let route = super::provider_turn::RouteSnapshot::from_profile_for_request(
-                    reasoning_profile,
-                    request,
-                );
-                if let Some(envelope) = compiled
-                    .provider_turn()
-                    .filter(|envelope| envelope.is_compatible_with(&route))
-                {
+                if let Some(envelope) = envelope {
                     match &envelope.replay_payload {
                         super::provider_turn::ProviderReplayPayload::ArkEncryptedContent(
                             content,
                         ) if reasoning_history_encoding
                             == ReasoningHistoryEncoding::ArkEncryptedContent =>
                         {
-                            wire.encrypted_content = Some(content.clone())
+                            wire.encrypted_content = Some(content)
                         }
                         super::provider_turn::ProviderReplayPayload::OpenRouterReasoningDetails(
                             details,
                         ) if uses_gateway_replay_details(&reasoning_profile.id) => {
                             wire.reasoning_content = None;
-                            wire.reasoning_details = Some(serde_json::Value::Array(details.clone()))
+                            wire.reasoning_details = Some(details)
                         }
                         _ => {}
                     }
@@ -1284,12 +1261,7 @@ fn build_request_body_with_config(
             wire
         })
         .collect();
-    add_profile_cache_control_for_request(
-        request,
-        &mut messages,
-        &wire_source_indices,
-        cache_profile,
-    );
+    add_profile_cache_control_for_request(request, &mut messages, cache_profile);
 
     OaiRequest {
         model: request.model.clone(),
@@ -3447,11 +3419,11 @@ impl OpenAiProvider {
         }
     }
 
-    async fn chat_body(
+    async fn chat_body<'a>(
         &self,
-        request: &CompletionRequest,
+        request: &'a CompletionRequest,
         stream: bool,
-    ) -> Result<OaiRequest, CoreError> {
+    ) -> Result<OaiRequest<'a>, CoreError> {
         if self.config.provider_type == ProviderType::OpenAi
             && !self
                 .config
@@ -3473,8 +3445,12 @@ impl OpenAiProvider {
                 && self.has_discovered_local_runtime(&request.model).await
             {
                 for tool in tools {
-                    tool.function.parameters =
-                        super::tool_schema::object_parameters(&tool.function.parameters);
+                    let params = &mut tool.function.parameters;
+                    if let Cow::Owned(projected) =
+                        super::tool_schema::object_parameters_view(params)
+                    {
+                        *params = Cow::Owned(projected);
+                    }
                 }
             }
         }
@@ -3996,6 +3972,27 @@ impl LlmProvider for OpenAiProvider {
         Ok(self.live_capability_catalog_snapshot().await)
     }
 
+    async fn model_preflight(
+        &self,
+        model: &str,
+        include_limits: bool,
+    ) -> Result<super::ModelPreflight, CoreError> {
+        if let Some(mut known) = self.known_cloud_preflight(model) {
+            if !include_limits {
+                known.limits = None;
+            }
+            return Ok(known);
+        }
+        let Some(catalog) = self.model_catalog_snapshot().await? else {
+            return Ok(super::ModelPreflight::default());
+        };
+        Ok(super::ModelPreflight::from_catalog(
+            &catalog,
+            model,
+            include_limits,
+        ))
+    }
+
     async fn model_limits(
         &self,
         model: &str,
@@ -4004,9 +4001,7 @@ impl LlmProvider for OpenAiProvider {
         if let Some(route) = self.gateway_segment_limits(model) {
             return Ok(Some(route));
         }
-        Ok(self.model_catalog_snapshot().await?.and_then(|snapshot| {
-            super::model_contract::ResolvedCatalogLimits::from_snapshot(&snapshot, model)
-        }))
+        Ok(self.model_preflight(model, true).await?.limits)
     }
 
     async fn discover_picker_catalog(
@@ -4127,6 +4122,7 @@ impl LlmProvider for OpenAiProvider {
         let url = format!("{}/chat/completions", self.base_url());
         let body = self.chat_body(request, false).await?;
         let body_bytes = self.wire_body(&body, request)?;
+        drop(body);
 
         let response = with_request_timeout(
             self.request_headers(
@@ -4425,6 +4421,7 @@ impl LlmProvider for OpenAiProvider {
         let url = format!("{}/chat/completions", self.base_url());
         let body = self.chat_body(request, true).await?;
         let body_bytes = self.wire_body(&body, request)?;
+        drop(body);
 
         info!("OpenAI stream request to {url}, model={}", request.model);
         debug!("Request body: {} bytes", body_bytes.len());

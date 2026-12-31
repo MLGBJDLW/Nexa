@@ -75,63 +75,48 @@ impl RemoteState {
             server.publish(Some(owner), "voice:event", event.clone());
         }
     }
-    pub fn publish<T: Serialize + ?Sized>(
+    pub(crate) fn publish_connections_changed(&self) {
+        if let Ok(server) = self.server() {
+            server.publish(None, "connections:changed", json!({}));
+        }
+    }
+    pub(crate) fn publish_run_event(
         &self,
-        event: &str,
-        payload: &T,
-        visible: impl FnOnce(&str) -> bool,
+        conversation: &str,
+        event: &nexa_core::agent_run::AgentRunEvent,
+        visible: impl FnOnce() -> bool,
     ) {
-        if event == "agent-configs-changed" {
-            if let Ok(server) = self.server() {
-                server.publish(None, "connections:changed", json!({}));
-            }
-            return;
-        }
-        if event != "agent://run-event" {
-            return;
-        }
-        let server = self
+        let Some(server) = self
             .runtime
             .lock()
             .ok()
-            .and_then(|state| state.as_ref().map(|runtime| runtime.server.clone()));
-        if let Some(server) = server {
-            if !server.has_subscribers() {
-                return;
+            .and_then(|state| state.as_ref().map(|runtime| runtime.server.clone()))
+            .filter(|server| server.has_subscribers())
+        else {
+            return;
+        };
+        // Parentage is fixed at conversation creation. The active stream
+        // is normally the most recently admitted scope.
+        let known = self
+            .run_scopes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|(c, r, _)| c == conversation && r == &event.run_id)
+            .map(|(_, _, allowed)| *allowed);
+        if known.unwrap_or_else(|| {
+            let allowed = visible();
+            let mut scopes = self.run_scopes.lock().unwrap_or_else(|e| e.into_inner());
+            if scopes.len() >= 128 {
+                scopes.pop_front();
             }
-            if let Ok(mut value) = serde_json::to_value(payload) {
-                let (Some(conversation), Some(run)) = (
-                    value["conversationId"].as_str(),
-                    value["runEvent"]["runId"].as_str(),
-                ) else {
-                    return;
-                };
-                // Parentage is fixed at conversation creation. Look it up once per
-                // streaming run instead of issuing a SQLite query for each token.
-                let known = self
-                    .run_scopes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .find(|(c, r, _)| c == conversation && r == run)
-                    .map(|(_, _, allowed)| *allowed);
-                let allowed = known.unwrap_or_else(|| {
-                    let allowed = visible(conversation);
-                    let mut scopes = self.run_scopes.lock().unwrap_or_else(|e| e.into_inner());
-                    if scopes.len() >= 128 {
-                        scopes.pop_front();
-                    }
-                    scopes.push_back((conversation.into(), run.into(), allowed));
-                    allowed
-                });
-                if !allowed {
-                    return;
-                }
-                if let Some(run_event) = value.get_mut("runEvent") {
-                    *run_event = project_run_event(run_event.take());
-                }
-                server.publish(None, event, value);
-            }
+            scopes.push_back((conversation.into(), event.run_id.clone(), allowed));
+            allowed
+        }) {
+            let mut envelope = json!({"conversationId": conversation, "runEvent": null});
+            envelope["runEvent"] = project_live_run_event(event);
+            server.publish(None, "agent://run-event", envelope);
         }
     }
     pub fn publish_live<T: Serialize + ?Sized>(&self, owner: &str, event: &T) {
@@ -592,11 +577,54 @@ fn value<T: Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 fn project_run_event(mut event: Value) -> Value {
-    let original = event
-        .get_mut("payload")
-        .map(Value::take)
-        .unwrap_or(Value::Null);
-    let fields = match event["kind"].as_str().unwrap_or_default() {
+    event["payload"] = paired_run_payload(
+        event["kind"].as_str().unwrap_or_default(),
+        event["visibility"] == "user",
+        &event["payload"],
+    );
+    event
+}
+
+// Never serialize desktop-only artifacts, screenshots, plans or provider
+// receipts just to discard them. Replay and live events use one allowlist.
+fn project_live_run_event(event: &nexa_core::agent_run::AgentRunEvent) -> Value {
+    let mut wire = json!({
+        "version": event.version, "runId": event.run_id, "turnId": event.turn_id,
+        "eventSeq": event.event_seq, "kind": event.kind, "phase": event.phase,
+        "visibility": event.visibility, "persistence": event.persistence,
+        "displayKind": event.display_kind, "importance": event.importance, "label": event.label,
+        "payload": null,
+    });
+    if let Some(status) = &event.status {
+        wire["status"] = Value::String(status.clone());
+    }
+    if let Some(timestamp) = &event.created_at {
+        wire["createdAt"] = Value::String(timestamp.clone());
+    }
+    wire["payload"] = paired_run_payload(
+        event.kind.as_str(),
+        event.visibility.as_str() == "user",
+        &event.payload,
+    );
+    wire
+}
+
+fn paired_run_field(value: &Value, limit: usize) -> Value {
+    let Some(text) = value.as_str() else {
+        return value.clone();
+    };
+    if text.len() <= limit {
+        return Value::String(text.to_owned());
+    }
+    let end = text
+        .char_indices()
+        .nth(limit)
+        .map_or(text.len(), |(index, _)| index);
+    Value::String(text[..end].to_owned())
+}
+
+fn paired_run_payload(kind: &str, user_visible: bool, original: &Value) -> Value {
+    let fields = match kind {
         "outputDelta" => &["blockId", "channel", "offset", "delta"][..],
         "outputSnapshot" => &["blockId", "channel", "text"][..],
         "streamReset" => &["reason", "discardSample"][..],
@@ -607,19 +635,24 @@ fn project_run_event(mut event: Value) -> Value {
     let mut payload = serde_json::Map::new();
     for key in fields {
         if let Some(value) = original.get(key) {
-            let value = if let Some(text) = value.as_str() {
-                Value::String(text.chars().take(128_000).collect())
-            } else {
-                value.clone()
-            };
-            payload.insert((*key).into(), value);
+            payload.insert((*key).into(), paired_run_field(value, 128_000));
         }
     }
-    if event["visibility"] == "user"
-        && event["kind"]
-            .as_str()
-            .is_some_and(|kind| kind.starts_with("tool"))
+    if user_visible
+        && kind == "status"
+        && matches!(
+            original["code"].as_str(),
+            Some("moa_review_started" | "moa_review_settled" | "moa_review_finished")
+        )
     {
+        if let Some(review) =
+            nexa_core::mixture_of_agents::AdvisorReview::for_display(&original["advisorReview"])
+        {
+            payload.insert("code".into(), original["code"].clone());
+            payload.insert("advisorReview".into(), serde_json::json!(review));
+        }
+    }
+    if user_visible && kind.starts_with("tool") {
         let mut run = serde_json::Map::new();
         for key in [
             "callId",
@@ -632,20 +665,12 @@ fn project_run_event(mut event: Value) -> Value {
             "isError",
         ] {
             if let Some(value) = original["run"].get(key) {
-                run.insert(
-                    key.into(),
-                    if let Some(text) = value.as_str() {
-                        Value::String(text.chars().take(16_000).collect())
-                    } else {
-                        value.clone()
-                    },
-                );
+                run.insert(key.into(), paired_run_field(value, 16_000));
             }
         }
         payload.insert("run".into(), Value::Object(run));
     }
-    event["payload"] = Value::Object(payload);
-    event
+    Value::Object(payload)
 }
 pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
     vec![
@@ -701,6 +726,54 @@ fn verify_control_target(
         return Err("Input disabled on this computer.".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn paired_live_run_events_match_replay_without_desktop_only_data() {
+    use nexa_core::agent::StreamBlockChannel;
+    use nexa_core::agent_run::{AgentRunEvent, AgentRunEventKind, AgentRunEventVisibility};
+    let mut event = AgentRunEvent::output_delta(
+        "run",
+        Some("turn"),
+        3,
+        "a",
+        StreamBlockChannel::Answer,
+        0,
+        "🙂",
+    );
+    event.payload["request"] = json!({"secret":"desktop-only"});
+    event.payload["run"] = json!({"callId":"id","toolName":"read_file","status":"running",
+        "content":"好".repeat(16_001),"artifacts":{"image":"desktop-only"}});
+    for visibility in [
+        AgentRunEventVisibility::User,
+        AgentRunEventVisibility::Internal,
+    ] {
+        event.visibility = visibility;
+        for kind in AgentRunEventKind::ALL {
+            event.kind = kind;
+            let paired = project_live_run_event(&event);
+            assert_eq!(
+                paired,
+                project_run_event(serde_json::to_value(&event).unwrap())
+            );
+            assert!(!paired.to_string().contains("desktop-only"));
+            if visibility == AgentRunEventVisibility::User
+                && kind == AgentRunEventKind::ToolCompleted
+            {
+                assert_eq!(
+                    paired["payload"]["run"]["content"]
+                        .as_str()
+                        .unwrap()
+                        .chars()
+                        .count(),
+                    16_000
+                );
+            }
+        }
+        event.status = None;
+        event.created_at = Some("2026-01-01".into());
+    }
 }
 
 #[cfg(test)]

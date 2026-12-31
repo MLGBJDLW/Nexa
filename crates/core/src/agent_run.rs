@@ -607,6 +607,12 @@ impl AgentRunEvent {
                 content.clone(),
                 tone.clone().or_else(|| Some("running".to_string())),
             ),
+            AgentEvent::AdvisorReview { content, .. } => (
+                AgentRunEventKind::Status,
+                AgentRunPhase::Responding,
+                content.clone(),
+                Some("running".to_owned()),
+            ),
             AgentEvent::ControllerStatus {
                 code,
                 content,
@@ -727,6 +733,9 @@ impl AgentRunEvent {
         };
 
         let (mut visibility, mut display_kind, mut importance) = event_presentation(kind);
+        if matches!(event, AgentEvent::AdvisorReview { .. }) {
+            visibility = AgentRunEventVisibility::User;
+        }
         if matches!(event, AgentEvent::ControllerStatus { .. }) {
             visibility = AgentRunEventVisibility::Developer;
             importance = AgentRunEventImportance::Low;
@@ -1225,7 +1234,7 @@ fn agent_event_payload(event: &AgentEvent) -> serde_json::Value {
         )),
         AgentEvent::ToolRunStarted { run }
         | AgentEvent::ToolRunUpdated { run }
-        | AgentEvent::ToolRunCompleted { run } => Some(run.clone()),
+        | AgentEvent::ToolRunCompleted { run } => return serde_json::json!({ "run": run }),
         _ => None,
     };
 

@@ -971,6 +971,86 @@
     "documentationUrl": "https://docs.bigmodel.cn/api-reference/模型-api/文本嵌入"
   },
   {
+    "id": "tencent-tokenhub-cn",
+    "name": "Tencent TokenHub (China)",
+    "provider": "tencent",
+    "baseUrl": "https://tokenhub.tencentmaas.com/v1",
+    "description": "Kinfra text embeddings for mainland accounts. Each text can contain up to 2,000 characters.",
+    "apiStyle": "openai_embeddings",
+    "maxBatchSize": 128,
+    "requiresApiKey": true,
+    "models": [
+      {
+        "id": "kinfra-text-embedding-0.6b",
+        "name": "Kinfra Text Embedding 0.6B",
+        "dimensions": 1024,
+        "supportsDimensionOverride": false,
+        "recommended": true,
+        "source": "official",
+        "productReadiness": "known",
+        "contextTokens": 32768,
+        "maxInputCharacters": 2000,
+        "regions": ["cn-mainland"],
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/133515",
+        "lastVerifiedAt": "2026-12-31"
+      },
+      {
+        "id": "kinfra-text-embedding-4b",
+        "name": "Kinfra Text Embedding 4B",
+        "dimensions": 2560,
+        "supportsDimensionOverride": false,
+        "recommended": false,
+        "source": "official",
+        "productReadiness": "known",
+        "contextTokens": 32768,
+        "maxInputCharacters": 2000,
+        "regions": ["cn-mainland"],
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/133515",
+        "lastVerifiedAt": "2026-12-31"
+      }
+    ]
+  },
+  {
+    "id": "tencent-tokenhub-intl",
+    "name": "Tencent TokenHub (International)",
+    "provider": "tencent",
+    "baseUrl": "https://tokenhub-intl.tencentcloudmaas.com/v1",
+    "description": "Kinfra text embeddings for international accounts. Each text can contain up to 2,000 characters.",
+    "apiStyle": "openai_embeddings",
+    "maxBatchSize": 128,
+    "requiresApiKey": true,
+    "models": [
+      {
+        "id": "kinfra-text-embedding-0.6b",
+        "name": "Kinfra Text Embedding 0.6B",
+        "dimensions": 1024,
+        "supportsDimensionOverride": false,
+        "recommended": true,
+        "source": "official",
+        "productReadiness": "known",
+        "contextTokens": 32768,
+        "maxInputCharacters": 2000,
+        "regions": ["international"],
+        "documentationRef": "https://www.tencentcloud.com/document/product/1300/81297",
+        "lastVerifiedAt": "2026-12-31"
+      },
+      {
+        "id": "kinfra-text-embedding-4b",
+        "name": "Kinfra Text Embedding 4B",
+        "dimensions": 2560,
+        "supportsDimensionOverride": false,
+        "recommended": false,
+        "source": "official",
+        "productReadiness": "known",
+        "contextTokens": 32768,
+        "maxInputCharacters": 2000,
+        "regions": ["international"],
+        "documentationRef": "https://www.tencentcloud.com/document/product/1300/81297",
+        "lastVerifiedAt": "2026-12-31"
+      }
+    ]
+  },
+  {
     "id": "baidu-qianfan",
     "name": "Baidu Qianfan",
     "provider": "baidu-qianfan",
@@ -2068,9 +2148,10 @@
         "documentationRef": "https://openrouter.ai/nvidia/nemotron-3.5-embed-8b:free",
         "supportsDimensionOverride": false,
         "source": "official",
-        "status": "active",
+        "status": "removed",
+        "deprecationDate": "2026-12-30",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-10-24",
+        "lastVerifiedAt": "2026-12-31",
         "availableToCredential": null,
         "recommended": false,
         "inputModalities": [

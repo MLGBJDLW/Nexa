@@ -194,12 +194,16 @@ pub(super) fn select_cache_stable_tool_surface(
 ) -> Result<CacheStableToolSurface, CoreError> {
     let (max_definitions, max_tool_tokens) =
         cache_stable_tool_surface_limits(model, context_window, max_response_tokens);
-    let full = registry.definitions();
-    if tool_surface_fits_cache_stable_limits(model, &full, max_definitions, max_tool_tokens) {
-        return Ok(CacheStableToolSurface {
-            mode: CacheStableToolSurfaceMode::FullPinned,
-            definitions: full,
-        });
+    // Count projected names before constructing every JSON schema.
+    // run_shell may absorb activity_observe, so allow one extra name.
+    if registry.model_tool_names().len() <= max_definitions.saturating_add(1) {
+        let full = registry.definitions();
+        if tool_surface_fits_cache_stable_limits(model, &full, max_definitions, max_tool_tokens) {
+            return Ok(CacheStableToolSurface {
+                mode: CacheStableToolSurfaceMode::FullPinned,
+                definitions: full,
+            });
+        }
     }
 
     let resident_names = CACHE_STABLE_RESIDENT_TOOL_NAMES
@@ -279,6 +283,9 @@ pub(super) fn restore_cache_stable_tool_surface(
     let (max_definitions, max_tool_tokens) =
         cache_stable_tool_surface_limits(model, context_window, max_response_tokens);
     if previous_names.is_empty()
+        // A brief chat's discovery-only prefix must never displace the
+        // resident tools of a subsequent coding or control task.
+        || (previous_names.len() == 1 && previous_names[0] == RESIDENT_DISCOVERY_TOOL_NAME)
         || previous_names.len() > max_definitions
         || previous_names.iter().any(|name| !registry.contains(name))
         // Older chats pinned the notebook in place of the progress tool.

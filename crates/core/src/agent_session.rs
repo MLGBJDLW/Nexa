@@ -451,7 +451,7 @@ async fn collect_run_events(
     let mut pending: Option<(crate::agent::StreamBlockChannel, String)> = None;
     let mut seen_answer = false;
     let mut seen_thinking = false;
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    let mut tick = tokio::time::interval(crate::stream_projection::STREAM_FRAME);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let flush = async |projector: &mut crate::stream_projection::StreamBlockProjector,
                        pending: &mut Option<(crate::agent::StreamBlockChannel, String)>|
@@ -467,7 +467,7 @@ async fn collect_run_events(
     loop {
         let event = tokio::select! {
             event = rx.recv() => event,
-            _ = tick.tick() => { flush(&mut projector, &mut pending).await?; continue; }
+            _ = tick.tick(), if pending.is_some() => { flush(&mut projector, &mut pending).await?; continue; }
         };
         let Some(event) = event else {
             break;
@@ -499,7 +499,7 @@ async fn collect_run_events(
             if !*seen || pending.as_ref().is_some_and(|(_, text)| text.len() >= 8192) {
                 flush(&mut projector, &mut pending).await?;
             }
-            *seen = true;
+            *seen |= !text.trim().is_empty();
             continue;
         }
         flush(&mut projector, &mut pending).await?;
@@ -511,6 +511,8 @@ async fn collect_run_events(
             continue;
         }
         if crate::stream_projection::agent_event_rotates_stream_blocks(&event) {
+            seen_answer = false;
+            seen_thinking = false;
             projector.rotate();
         }
         let run_event = AgentRunEvent::from_agent_event(&event).with_context(

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
 import type { AppearanceRegistry } from '../../lib/api';
 import { applyTheme, getInitialTheme, isThemeId } from '../../lib/theme';
+import { useMotionAdjustedTheme } from '../../lib/displayPreferences';
 import { applyCustomTheme, clearCustomThemeVariables, normalizeThemeResourcePlugin, themeResourcePluginToCustomTheme } from '../../lib/themeProfile';
 import type { RemoteChatClient } from './remoteClient';
 
@@ -47,12 +48,13 @@ export function useRemoteAppearance(client: RemoteChatClient | null, followLangu
   const registry = client ? currentPreferences?.appearance : localAppearance?.revision ? localAppearance : undefined;
   const id = !client || choice.theme === 'desktop' ? registry?.activeThemeId : choice.theme;
   const plugin = registry?.plugins.find(plugin => plugin.id === id);
-  const activeTheme = useMemo(() => {
+  const configuredTheme = useMemo(() => {
     if (plugin) {
       try { return themeResourcePluginToCustomTheme(normalizeThemeResourcePlugin(plugin)); }
       catch { return undefined; }
     }
   }, [plugin]);
+  const activeTheme = useMotionAdjustedTheme(configuredTheme);
   useEffect(() => {
     setError(Boolean(plugin && !activeTheme));
     if (activeTheme) {

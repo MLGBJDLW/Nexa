@@ -24,6 +24,16 @@ pub(crate) struct AuthMethod {
     env: BTreeMap<String, String>,
 }
 
+pub(super) fn retain_reconnect_ids(methods: &mut Vec<AuthMethod>) {
+    methods.retain(|method| method.kind == "agent");
+    for method in methods {
+        method.args = Vec::new();
+        method.env.clear();
+        method.description = None;
+        method.name.clear();
+    }
+}
+
 pub(super) fn methods(initialized: &Value) -> Result<Vec<AuthMethod>> {
     let Some(values) = initialized.get("authMethods").and_then(Value::as_array) else {
         return Ok(vec![]);

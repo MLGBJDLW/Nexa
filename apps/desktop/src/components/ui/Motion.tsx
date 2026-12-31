@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { useReducedMotion } from 'framer-motion';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useThemeDurationScale } from '../../lib/ThemeProvider';
+import { MOTION_DURATION, useReducedMotionPreference } from '../../lib/uiMotion';
 
 type CollapsibleMotionMode = 'compact' | 'heavy';
 
@@ -25,8 +26,17 @@ export function CollapsibleMotion({
   contentClassName = '',
   testId,
 }: CollapsibleMotionProps) {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useReducedMotionPreference();
+  const scale = useThemeDurationScale();
   const [present, setPresent] = useState(open);
+  const compactContent = useRef<ReactNode>(null);
+
+  // The composer clears its active command on close. Retain the committed
+  // capsule for its exit only, without retaining heavyweight diff trees.
+  useLayoutEffect(() => {
+    if (mode === 'compact' && open) compactContent.current = children;
+    else if (!present || mode !== 'compact') compactContent.current = null;
+  }, [children, mode, open, present]);
 
   useEffect(() => {
     if (open) {
@@ -34,16 +44,18 @@ export function CollapsibleMotion({
       return undefined;
     }
 
-    if (shouldReduceMotion) {
+    if (!present) return;
+    if (shouldReduceMotion || !scale) {
       setPresent(false);
       return undefined;
     }
 
-    const timeout = window.setTimeout(() => setPresent(false), mode === 'heavy' ? 220 : 160);
+    const duration = mode === 'heavy' ? MOTION_DURATION.deliberate : MOTION_DURATION.normal;
+    const timeout = window.setTimeout(() => setPresent(false), duration * scale);
     return () => window.clearTimeout(timeout);
-  }, [mode, open, shouldReduceMotion]);
+  }, [mode, open, present, scale, shouldReduceMotion]);
 
-  if (!present && !open) return null;
+  if (!open && (!present || shouldReduceMotion || !scale)) return null;
 
   return (
     <div
@@ -51,9 +63,12 @@ export function CollapsibleMotion({
       data-open={open ? 'true' : 'false'}
       data-motion={mode}
       aria-hidden={!open}
+      inert={!open}
       className={`nexa-collapsible-motion nexa-collapsible-motion--${mode} ${className}`}
     >
-      <div className={`nexa-collapsible-motion__content ${contentClassName}`}>{children}</div>
+      <div className={`nexa-collapsible-motion__content ${contentClassName}`}>
+        {!open && mode === 'compact' ? compactContent.current : children}
+      </div>
     </div>
   );
 }

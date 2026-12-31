@@ -1,3 +1,5 @@
+import { getReducedMotionPreference, subscribeReducedMotion } from '../../lib/motionPreference';
+
 // The shell and React replace one another during startup. All instances use
 // the document clock and the same deterministic particle positions.
 const TAU = Math.PI * 2;
@@ -102,7 +104,6 @@ class NexaLoadingMark extends HTMLElement {
     ctx.fillStyle = ink;
     ctx.strokeStyle = light;
     const x = new Float32Array(LINKS), y = new Float32Array(LINKS);
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     let frame = 0, previous = -Infinity;
     const draw = (now: number) => {
       if (now - previous >= 32) {
@@ -113,7 +114,7 @@ class NexaLoadingMark extends HTMLElement {
     };
     const sync = () => {
       cancelAnimationFrame(frame);
-      if (document.hidden || reduced.matches) {
+      if (document.hidden || getReducedMotionPreference()) {
         canvas.remove();
         return;
       }
@@ -121,12 +122,12 @@ class NexaLoadingMark extends HTMLElement {
       previous = -Infinity;
       draw(performance.now());
     };
-    reduced.addEventListener('change', sync);
+    const unsubscribe = subscribeReducedMotion(sync);
     document.addEventListener('visibilitychange', sync);
     sync();
     this.cleanup = () => {
       cancelAnimationFrame(frame);
-      reduced.removeEventListener('change', sync);
+      unsubscribe();
       document.removeEventListener('visibilitychange', sync);
       canvas.remove();
     };

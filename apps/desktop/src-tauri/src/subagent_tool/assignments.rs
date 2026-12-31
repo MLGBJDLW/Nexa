@@ -110,7 +110,7 @@ pub(crate) fn catalog(db: &Database) -> Result<Vec<WorkerProfile>, CoreError> {
 }
 
 fn invalid() -> CoreError {
-    CoreError::InvalidInput("Worker connection or model changed. Re-select the worker under Orchestration → Model roles.".into())
+    CoreError::InvalidInput("Worker connection or model changed. Re-select the worker under Orchestrate → Subagent roles.".into())
 }
 
 pub(super) fn validate_target(

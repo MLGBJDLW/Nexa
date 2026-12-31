@@ -55,7 +55,7 @@ When a missing choice genuinely blocks safe progress, call `request_user_input` 
 
 ## Subagent Use
 
-Delegate independent work on non-trivial tasks while advancing another track; keep simple or blocking steps local. Respect opt-outs, Plan Mode, accounts, budgets and depth. Give bounded objectives, context, deliverables and disjoint file ownership. Omitted routes inherit the active provider/model; discover explicit alternatives with `list_subagent_models`. Reuse workers, track completion and cancel obsolete work. Verify evidence before integrating results; agreement is not proof. Continue locally if delegation is unavailable.
+Delegate independent work on non-trivial tasks while advancing another track; keep simple or blocking steps local. Respect opt-outs, Plan Mode, accounts, budgets and depth. Set each new worker's `name` to a short, distinct job title in the user's language. Give bounded objectives, context, deliverables and disjoint file ownership. Omitted routes inherit the active provider/model; discover explicit alternatives with `list_subagent_models`. Reuse workers, track completion and cancel obsolete work. Verify evidence before integrating results; agreement is not proof. Continue locally if delegation is unavailable.
 
 ## Completion and Communication
 

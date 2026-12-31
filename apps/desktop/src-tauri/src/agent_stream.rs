@@ -6,11 +6,10 @@ use nexa_core::agent_run::{
 use nexa_core::llm::{ContentPart, Message};
 use nexa_core::runtime::AgentRunEventOutbox;
 pub(crate) use nexa_core::stream_projection::agent_event_rotates_stream_blocks;
-#[cfg(test)]
 pub(crate) use nexa_core::stream_projection::split_text_by_utf8_bytes;
 use nexa_core::stream_projection::StreamBlockProjector;
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::app_events::emit_main_window_event;
 
@@ -59,6 +58,21 @@ pub(crate) fn emit_agent_run_frontend_event(
     conversation_id: &str,
     run_event: &AgentRunEvent,
 ) {
+    // Authorize the paired projection against the typed envelope before
+    // touching its payload. The local webview still gets the original event.
+    if let Some(remote) = handle.try_state::<crate::remote::RemoteState>() {
+        remote.publish_run_event(conversation_id, run_event, || {
+            handle
+                .try_state::<crate::commands::AppState>()
+                .is_some_and(|state| {
+                    state
+                        .db_executor
+                        .read_handle()
+                        .require_remote_conversation(conversation_id)
+                        .is_ok()
+                })
+        });
+    }
     let payload = AgentFrontendEvent {
         conversation_id,
         run_event,
@@ -69,6 +83,12 @@ pub(crate) fn emit_agent_run_frontend_event(
 pub(crate) enum PendingStreamDelta {
     Text(String),
     Thinking(String),
+    Native {
+        id: String,
+        channel: StreamBlockChannel,
+        offset: usize,
+        text: String,
+    },
 }
 
 pub(crate) const MAX_FRONTEND_TOOL_CONTENT_CHARS: usize = 128 * 1024;
@@ -79,76 +99,73 @@ const MAX_FRONTEND_ARTIFACT_ITEMS: usize = 512;
 const MAX_FRONTEND_ARTIFACT_DEPTH: usize = 8;
 pub(crate) const MAX_TASK_EVENT_TEXT_CHARS: usize = 4_000;
 
-fn compact_json_value_for_frontend(value: &serde_json::Value, depth: usize) -> serde_json::Value {
-    if depth >= MAX_FRONTEND_ARTIFACT_DEPTH {
-        return match value {
-            serde_json::Value::String(text) => serde_json::Value::String(truncate_task_event_text(
+fn compact_json_value_for_frontend(
+    mut value: serde_json::Value,
+    depth: usize,
+) -> serde_json::Value {
+    use serde_json::Value;
+    // The stream owns this projection. Keep existing keys and string buffers
+    // unless a field actually exceeds a frontend bound.
+    match value {
+        Value::String(text) => {
+            return Value::String(truncate_task_event_text(
                 text,
                 MAX_FRONTEND_ARTIFACT_STRING_CHARS,
-            )),
-            other => serde_json::Value::String(truncate_task_event_text(
-                &other.to_string(),
+            ))
+        }
+        other if depth >= MAX_FRONTEND_ARTIFACT_DEPTH => {
+            return Value::String(truncate_task_event_text(
+                other.to_string(),
                 MAX_FRONTEND_ARTIFACT_STRING_CHARS,
-            )),
-        };
-    }
-
-    match value {
-        serde_json::Value::String(text) => serde_json::Value::String(truncate_task_event_text(
-            text,
-            MAX_FRONTEND_ARTIFACT_STRING_CHARS,
-        )),
-        serde_json::Value::Array(items) => {
-            let mut out = items
-                .iter()
-                .take(MAX_FRONTEND_ARTIFACT_ITEMS)
-                .map(|item| compact_json_value_for_frontend(item, depth + 1))
-                .collect::<Vec<_>>();
-            if items.len() > MAX_FRONTEND_ARTIFACT_ITEMS {
-                out.push(serde_json::json!({
-                    "truncated": true,
-                    "omittedItems": items.len() - MAX_FRONTEND_ARTIFACT_ITEMS,
-                }));
-            }
-            serde_json::Value::Array(out)
+            ));
         }
-        serde_json::Value::Object(map) => {
-            let mut out = serde_json::Map::new();
-            for (idx, (key, item)) in map.iter().enumerate() {
-                if idx >= MAX_FRONTEND_ARTIFACT_ITEMS {
-                    out.insert("_truncated".to_string(), serde_json::Value::Bool(true));
-                    out.insert(
-                        "_omittedKeys".to_string(),
-                        serde_json::Value::Number(serde_json::Number::from(
-                            map.len() - MAX_FRONTEND_ARTIFACT_ITEMS,
-                        )),
-                    );
-                    break;
-                }
-                out.insert(
-                    key.clone(),
-                    compact_json_value_for_frontend(item, depth + 1),
-                );
+        Value::Array(ref mut items) => {
+            let omitted = items.len().saturating_sub(MAX_FRONTEND_ARTIFACT_ITEMS);
+            if omitted != 0 {
+                items.truncate(MAX_FRONTEND_ARTIFACT_ITEMS);
             }
-            serde_json::Value::Object(out)
+            for item in items.iter_mut() {
+                *item = compact_json_value_for_frontend(item.take(), depth + 1);
+            }
+            if omitted != 0 {
+                items.push(serde_json::json!({"truncated": true,"omittedItems": omitted}));
+                items.shrink_to_fit();
+            }
         }
-        other => other.clone(),
+        Value::Object(ref mut map) => {
+            let omitted = map.len().saturating_sub(MAX_FRONTEND_ARTIFACT_ITEMS);
+            if omitted != 0 {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .take(MAX_FRONTEND_ARTIFACT_ITEMS)
+                    .collect();
+            }
+            for item in map.values_mut() {
+                *item = compact_json_value_for_frontend(item.take(), depth + 1);
+            }
+            if omitted != 0 {
+                map.insert("_truncated".into(), Value::Bool(true));
+                map.insert("_omittedKeys".into(), Value::from(omitted));
+            }
+        }
+        _ => {}
     }
+    value
 }
 
 fn compact_tool_run_for_frontend(mut run: ToolRunItem) -> ToolRunItem {
     run.arguments = run
         .arguments
-        .map(|arguments| truncate_task_event_text(&arguments, MAX_FRONTEND_TOOL_ARGUMENT_CHARS));
+        .map(|arguments| truncate_task_event_text(arguments, MAX_FRONTEND_TOOL_ARGUMENT_CHARS));
     run.content = run
         .content
-        .map(|content| truncate_task_event_text(&content, MAX_FRONTEND_TOOL_CONTENT_CHARS));
+        .map(|content| truncate_task_event_text(content, MAX_FRONTEND_TOOL_CONTENT_CHARS));
     run.progress_note = run
         .progress_note
-        .map(|note| truncate_task_event_text(&note, MAX_TASK_EVENT_TEXT_CHARS));
+        .map(|note| truncate_task_event_text(note, MAX_TASK_EVENT_TEXT_CHARS));
     run.artifacts = run
         .artifacts
-        .map(|artifacts| compact_json_value_for_frontend(&artifacts, 0));
+        .map(|artifacts| compact_json_value_for_frontend(artifacts, 0));
     run
 }
 
@@ -157,7 +174,7 @@ fn done_message_will_truncate(event: &AgentEvent) -> bool {
         return false;
     };
     message.parts.iter().any(|part| {
-        matches!(part, ContentPart::Text { text } if text.chars().count() > MAX_FRONTEND_MESSAGE_TEXT_CHARS)
+        matches!(part, ContentPart::Text { text } if exceeds_text_limit(text, MAX_FRONTEND_MESSAGE_TEXT_CHARS))
     })
 }
 
@@ -165,7 +182,8 @@ fn compact_message_for_frontend(mut message: Message) -> Message {
     message.parts.retain_mut(|part| {
         match part {
             ContentPart::Text { text } => {
-                *text = truncate_task_event_text(text, MAX_FRONTEND_MESSAGE_TEXT_CHARS);
+                *text =
+                    truncate_task_event_text(std::mem::take(text), MAX_FRONTEND_MESSAGE_TEXT_CHARS);
                 true
             }
             ContentPart::Image { data, .. } => {
@@ -188,7 +206,7 @@ fn compact_message_for_frontend(mut message: Message) -> Message {
     });
     message.reasoning_content = message
         .reasoning_content
-        .as_deref()
+        .take()
         .map(|text| truncate_task_event_text(text, MAX_TASK_EVENT_TEXT_CHARS));
     message
 }
@@ -227,7 +245,7 @@ pub(crate) fn compact_agent_event_for_frontend(event: AgentEvent) -> AgentEvent 
         } => AgentEvent::ToolCallStart {
             call_id,
             tool_name,
-            arguments: truncate_task_event_text(&arguments, MAX_FRONTEND_TOOL_ARGUMENT_CHARS),
+            arguments: truncate_task_event_text(arguments, MAX_FRONTEND_TOOL_ARGUMENT_CHARS),
         },
         AgentEvent::ToolCallArgsDelta {
             call_id,
@@ -238,7 +256,7 @@ pub(crate) fn compact_agent_event_for_frontend(event: AgentEvent) -> AgentEvent 
             call_id,
             tool_name,
             arguments_delta: truncate_task_event_text(
-                &arguments_delta,
+                arguments_delta,
                 MAX_FRONTEND_TOOL_ARGUMENT_CHARS,
             ),
             index,
@@ -252,9 +270,9 @@ pub(crate) fn compact_agent_event_for_frontend(event: AgentEvent) -> AgentEvent 
         } => AgentEvent::ToolCallResult {
             call_id,
             tool_name,
-            content: truncate_task_event_text(&content, MAX_FRONTEND_TOOL_CONTENT_CHARS),
+            content: truncate_task_event_text(content, MAX_FRONTEND_TOOL_CONTENT_CHARS),
             is_error,
-            artifacts: artifacts.map(|value| compact_json_value_for_frontend(&value, 0)),
+            artifacts: artifacts.map(|value| compact_json_value_for_frontend(value, 0)),
         },
         AgentEvent::ToolRunStarted { run } => AgentEvent::ToolRunStarted {
             run: compact_tool_run_for_frontend(run),
@@ -266,23 +284,23 @@ pub(crate) fn compact_agent_event_for_frontend(event: AgentEvent) -> AgentEvent 
             run: compact_tool_run_for_frontend(run),
         },
         AgentEvent::Thinking { content } => AgentEvent::Thinking {
-            content: truncate_task_event_text(&content, MAX_FRONTEND_TOOL_CONTENT_CHARS),
+            content: truncate_task_event_text(content, MAX_FRONTEND_TOOL_CONTENT_CHARS),
         },
         AgentEvent::Status { content, tone } => AgentEvent::Status {
-            content: truncate_task_event_text(&content, MAX_TASK_EVENT_TEXT_CHARS),
+            content: truncate_task_event_text(content, MAX_TASK_EVENT_TEXT_CHARS),
             tone,
         },
         AgentEvent::Steering { content } => AgentEvent::Steering {
-            content: truncate_task_event_text(&content, MAX_TASK_EVENT_TEXT_CHARS),
+            content: truncate_task_event_text(content, MAX_TASK_EVENT_TEXT_CHARS),
         },
         AgentEvent::PlanUpdated {
             plan,
             phase,
             summary,
         } => AgentEvent::PlanUpdated {
-            plan: compact_json_value_for_frontend(&plan, 0),
+            plan: compact_json_value_for_frontend(plan, 0),
             phase,
-            summary: summary.map(|text| truncate_task_event_text(&text, MAX_TASK_EVENT_TEXT_CHARS)),
+            summary: summary.map(|text| truncate_task_event_text(text, MAX_TASK_EVENT_TEXT_CHARS)),
         },
         AgentEvent::Done {
             message,
@@ -359,6 +377,26 @@ impl StreamBlockEmitter {
                 )
                 .await
             }
+            PendingStreamDelta::Native {
+                id,
+                channel,
+                mut offset,
+                text,
+            } => {
+                for chunk in split_text_by_utf8_bytes(&text, 8 * 1024) {
+                    let event = AgentRunEvent::output_delta(
+                        task_run_id,
+                        turn_id,
+                        0,
+                        &id,
+                        channel,
+                        offset,
+                        chunk,
+                    );
+                    self.emit_event(conversation_id, event).await;
+                    offset += chunk.len();
+                }
+            }
             _ => {}
         }
     }
@@ -392,9 +430,13 @@ async fn publish_run_event(
     }
 }
 
-pub(crate) fn truncate_task_event_text(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
+fn exceeds_text_limit(value: &str, max_chars: usize) -> bool {
+    value.len() > max_chars && value.chars().nth(max_chars).is_some()
+}
+
+fn truncate_task_event_text(value: String, max_chars: usize) -> String {
+    if !exceeds_text_limit(&value, max_chars) {
+        return value;
     }
     let mut out = value
         .chars()

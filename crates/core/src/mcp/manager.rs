@@ -978,12 +978,33 @@ impl McpManager {
             .map(|snapshot| snapshot.tools)
     }
 
-    async fn sync_servers_inner(
+    /// Install or revoke connector authority immediately, but do not make a
+    /// standalone chat wait for process startup and remote catalog pagination.
+    /// The same single-flight refresh path handles updates and cold slots.
+    pub fn schedule_catalog_refresh(
+        &self,
+        db: &Database,
+        timeout_secs: Option<u64>,
+    ) -> Result<bool, CoreError> {
+        let servers = db.get_enabled_mcp_servers()?;
+        let mut ready = true;
+        for slot in self.configure_slots(&servers, timeout_secs, Some(db)) {
+            let fresh =
+                McpConnectorSlot::is_fresh(&slot.state.lock().unwrap_or_else(|e| e.into_inner()));
+            if !fresh {
+                ready = false;
+                slot.queue_refresh();
+            }
+        }
+        Ok(ready)
+    }
+
+    fn configure_slots(
         &self,
         servers: &[McpServer],
         timeout_secs: Option<u64>,
         database: Option<&Database>,
-    ) -> HashMap<String, String> {
+    ) -> Vec<Arc<McpConnectorSlot>> {
         let desired = servers
             .iter()
             .filter(|server| server.enabled)
@@ -994,14 +1015,32 @@ impl McpManager {
                 slot.revoke();
             }
         }
-        let slots = desired
+        desired
             .values()
             .map(|server| self.configured_slot(server, timeout_secs, database))
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    async fn sync_servers_inner(
+        &self,
+        servers: &[McpServer],
+        timeout_secs: Option<u64>,
+        database: Option<&Database>,
+    ) -> HashMap<String, String> {
+        let slots = self.configure_slots(servers, timeout_secs, database);
         stream::iter(slots)
             .map(|slot| async move {
                 let id = slot.id.clone();
-                slot.refresh(false, false)
+                // Join a cold start scheduled by the preceding greeting.
+                // Never wait for the operation lock of a usable connector.
+                let cold = slot.refresh_scheduled.load(Ordering::Acquire)
+                    && slot
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .catalog
+                        .is_none();
+                slot.refresh(false, cold)
                     .await
                     .err()
                     .map(|error| (id, error.to_string()))

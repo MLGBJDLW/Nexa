@@ -65,6 +65,9 @@ pub struct EmbeddingModelPreset {
     /// Conservative serving capacity when it differs from advertised metadata.
     #[serde(default)]
     pub effective_input_tokens: Option<usize>,
+    /// The serving API can impose a per-text character limit independently of tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_characters: Option<usize>,
 }
 
 const EMBEDDING_PROVIDER_PRESETS_JSON: &str =

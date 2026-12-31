@@ -1048,7 +1048,7 @@ impl ToolDispatchBlock {
 pub(super) struct ToolDispatchRuntime<'a> {
     pub(super) native_vision: Option<bool>,
     pub(super) live_voice: bool,
-    pub(super) steering: Option<&'a TokioMutex<mpsc::UnboundedReceiver<AgentSteeringMessage>>>,
+    pub(super) steering_pending: &'a (dyn Fn() -> bool + Sync),
     #[cfg(all(windows, feature = "desktop-control"))]
     pub(super) external_prompt: Option<&'a str>,
     pub(super) tools: &'a ToolRegistry,
@@ -1056,19 +1056,15 @@ pub(super) struct ToolDispatchRuntime<'a> {
     pub(super) context_window_resolution:
         Option<crate::conversation::memory::ResolvedContextWindow>,
     pub(super) cancel_token: &'a CancellationToken,
+    /// An admitted project hook can mutate files. Only the owning turn or
+    /// session can cancel it, not a correction to the foreground tool batch.
+    pub(super) hook_cancel_token: &'a CancellationToken,
     pub(super) confirmation_callback: &'a Option<ConfirmationCallback>,
     pub(super) approval_callback: &'a Option<ApprovalCallback>,
     pub(super) tool_visual_interpreter: &'a Option<ToolVisualInterpreter>,
     pub(super) activity_runtime: &'a crate::activity::ActivityRuntime,
     pub(super) tool_scope: Option<&'a (String, Option<String>)>,
     pub(super) anonymous_window_scope: &'a str,
-}
-
-fn steering_pending(
-    steering: Option<&TokioMutex<mpsc::UnboundedReceiver<AgentSteeringMessage>>>,
-) -> bool {
-    // Never drain a correction here. The turn loop owns its order and audit.
-    steering.is_some_and(|rx| rx.try_lock().map_or(true, |rx| !rx.is_empty()))
 }
 
 impl AgentExecutor {
@@ -1080,31 +1076,42 @@ impl AgentExecutor {
         tool_run_started_ids: &mut HashSet<String>,
         #[cfg(all(windows, feature = "desktop-control"))] desktop_request: Option<&str>,
     ) -> Result<ToolDispatchOutcome, CoreError> {
-        ToolDispatchRuntime {
+        // Keep ownership of the dispatch when a correction arrives. Dropping
+        // it here would orphan approval prompts, workers and provider call IDs.
+        let batch_cancel = self.cancel_token.child_token();
+        let runtime = ToolDispatchRuntime {
             native_vision: self.config.native_vision,
             live_voice: false,
-            steering: self.steering_rx.as_deref(),
+            steering_pending: &|| self.user_steering_pending(),
             #[cfg(all(windows, feature = "desktop-control"))]
             external_prompt: desktop_request,
             tools: &self.tools,
             config: &self.config,
             context_window_resolution: self.context_window_resolution(),
-            cancel_token: &self.cancel_token,
+            cancel_token: &batch_cancel,
+            hook_cancel_token: &self.cancel_token,
             confirmation_callback: &self.confirmation_callback,
             approval_callback: &self.approval_callback,
             tool_visual_interpreter: &self.tool_visual_interpreter,
             activity_runtime: &self.activity_runtime,
             tool_scope: self.tool_scope.as_ref(),
             anonymous_window_scope: &self.anonymous_window_scope,
-        }
-        .dispatch_tool_calls(
+        };
+        let mut dispatch = Box::pin(runtime.dispatch_tool_calls(
             ctx,
             verified_tool_calls,
             tool_dispatch_block,
             tool_run_started_ids,
             DispatchOrigin::Model { child_budget: None },
-        )
-        .await
+        ));
+        tokio::select! {
+            biased;
+            _ = self.wait_for_user_steering() => {
+                batch_cancel.cancel();
+                dispatch.await
+            }
+            outcome = &mut dispatch => outcome,
+        }
     }
 }
 
@@ -1152,7 +1159,15 @@ impl ToolDispatchRuntime<'_> {
             }
             accounting.used = accounting.used.saturating_add(count);
             let runtime = ToolDispatchRuntime { cancel_token: &cancel, ..*self };
-            let outcome = Box::pin(runtime.dispatch_tool_calls(ctx, &batch, None, started, DispatchOrigin::CodeMode)).await?;
+            let mut dispatch = Box::pin(runtime.dispatch_tool_calls(ctx, &batch, None, started, DispatchOrigin::CodeMode));
+            let outcome = tokio::select! {
+                biased;
+                _ = self.cancel_token.cancelled() => {
+                    cancel.cancel();
+                    dispatch.await
+                }
+                result = &mut dispatch => result,
+            }?;
             if let Some(reason) = outcome.terminal_loop_guard_reason {
                 accounting.stop_reason = Some(reason.clone());
                 return Err(CoreError::InvalidInput(reason));
@@ -1354,7 +1369,7 @@ impl ToolDispatchRuntime<'_> {
             AdmissionBlocked(CoreError),
             Result(crate::tools::ToolResult, ToolRunStatus),
             ExecutionError(CoreError),
-            Cancelled,
+            Cancelled { possible_effect: bool },
             Timeout,
         }
 
@@ -1390,7 +1405,13 @@ impl ToolDispatchRuntime<'_> {
 
         let mut dispatch_action_reconciliation = pending_action_reconciliation;
         let mut desktop_target_bindings = std::collections::HashMap::new();
-        for tool_batch in tool_batches {
+        for (batch_index, tool_batch) in tool_batches.into_iter().enumerate() {
+            if batch_index != 0 {
+                // Give the previous batch's receivers and a pending correction
+                // a turn before admitting a conflicting or dependent action.
+                // This is a scheduler yield, with no per-tool timer.
+                tokio::task::yield_now().await;
+            }
             // Resource-conflicting interactive actions are placed in later
             // batches. If an earlier batch crossed an uncertain commit boundary,
             // those later actions must see the fence before they can start.
@@ -1455,6 +1476,13 @@ impl ToolDispatchRuntime<'_> {
                         let mut invocation = scheduling.invocation;
                         let parsed_args = &invocation.arguments;
                         let tool_timeout = scheduling.timeout;
+                        let cancelled_before_start = |call| FinishedToolExecution {
+                            index, call, timeout: tool_timeout, elapsed: Duration::ZERO,
+                            outcome: ToolExecutionOutcome::Cancelled { possible_effect: false },
+                        };
+                        if self.cancel_token.is_cancelled() || (self.steering_pending)() {
+                            return cancelled_before_start(tc);
+                        }
                         let verified_sequence = parsed_args["action"] == crate::tools::verified_sequence::ACTION
                             && matches!(execution_call.name.as_str(), "phone_control" | "nexa_desktop");
                         if verified_sequence && (tool_calls.len() != 1 || self.live_voice || workspace_isolation
@@ -1614,7 +1642,7 @@ impl ToolDispatchRuntime<'_> {
                                 } else {None};
                                 let approved=super::desktop_review::review(self.approval_callback.as_ref(),&approval_tx,
                                     self.cancel_token,parsed_args,"before",reason).await;
-                                if !approved || steering_pending(self.steering) {
+                                if !approved || (self.steering_pending)() {
                                     #[cfg(all(windows,feature="desktop-control"))]
                                     if let (Some(chat),Some(turn))=(execution_conversation_id,execution_turn_id){
                                         crate::tools::computer_use_tool::stop_desktop_session(chat,turn);
@@ -1877,7 +1905,7 @@ impl ToolDispatchRuntime<'_> {
                                             .await;
                                     }
                                     if self.cancel_token.is_cancelled() {
-                                        return FinishedToolExecution { index, call: tc, timeout: tool_timeout, outcome: ToolExecutionOutcome::Cancelled, elapsed: Duration::ZERO };
+                                        return cancelled_before_start(tc);
                                     }
                                     if !decision.is_allowed() {
                                         let denied = crate::tools::ToolResult {
@@ -2013,7 +2041,12 @@ impl ToolDispatchRuntime<'_> {
                                             };
                                         }
                                     };
-                                    if !cb(message).await {
+                                    let confirmed = tokio::select! {
+                                        biased;
+                                        _ = self.cancel_token.cancelled() => return cancelled_before_start(tc),
+                                        confirmed = cb(message) => confirmed,
+                                    };
+                                    if !confirmed {
                                         let declined = crate::tools::ToolResult {
                                             call_id: tc.id.clone(),
                                             content: "Operation cancelled by user.".to_string(),
@@ -2078,24 +2111,10 @@ impl ToolDispatchRuntime<'_> {
                             }
                         };
 
-                        // The user may have corrected a desktop command while
-                        // its approval dialog was open. Yield before injection.
-                        if (execution_call.name == "nexa_desktop" || verified_sequence)
-                            && self.config.request_kind.is_fast_computer_use()
-                            && action_reconciliation_blocks(&execution_call.name, parsed_args)
-                            && steering_pending(self.steering)
-                        {
-                            let stopped = crate::tools::ToolResult {
-                                call_id: tc.id.clone(),
-                                content: "New user input arrived. No input was sent. Read the correction and observe again.".into(),
-                                is_error: true,
-                                artifacts: Some(serde_json::json!({"code":"desktop_steered","sideEffect":"not_started"})),
-                            };
-                            return FinishedToolExecution {
-                                index, call: tc, timeout: tool_timeout,
-                                outcome: ToolExecutionOutcome::Result(stopped, ToolRunStatus::Cancelled),
-                                elapsed: Duration::ZERO,
-                            };
+                        // A correction can arrive during approval or another
+                        // synchronous call in the same dispatch poll.
+                        if self.cancel_token.is_cancelled() || (self.steering_pending)() {
+                            return cancelled_before_start(tc);
                         }
                         // Approval may outlive the parent's model sample. A
                         // newly settled worker must fence this actual action.
@@ -2117,15 +2136,6 @@ impl ToolDispatchRuntime<'_> {
                         }
                         let tool_start = std::time::Instant::now();
                         let execute_tool = async {
-                            // An in-flight compound gesture may be waiting for
-                            // focus or a new frame when an IPC correction is
-                            // queued. Cancel only that gesture, not the turn
-                            // which must read the correction and reconcile.
-                            let gesture = (self.steering.is_some()
-                                && (execution_call.name=="nexa_desktop" || verified_sequence)
-                                && self.config.request_kind.is_fast_computer_use())
-                                .then(||self.cancel_token.child_token());
-                            let dispatch_token=gesture.as_ref().unwrap_or(self.cancel_token);
                             let activity_dispatch_id = uuid::Uuid::new_v4().to_string();
                             let scoped_activity_runtime = self.activity_runtime
                                 .for_tool_dispatch(activity_dispatch_id.clone());
@@ -2146,7 +2156,7 @@ impl ToolDispatchRuntime<'_> {
                                     turn_id: execution_turn_id,
                                     execution_id: Some(&execution_id),
                                     tool_registry: Some(workspace_tools.as_ref().unwrap_or(discovery_tools)),
-                                    cancel_token: Some(dispatch_token),
+                                    cancel_token: Some(self.cancel_token),
                                     activity_runtime: Some(&scoped_activity_runtime),
                                     event_tx: Some(&progress_tx),
                                 },
@@ -2206,22 +2216,13 @@ impl ToolDispatchRuntime<'_> {
                                     ),
                                 })
                             };
-                            let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
+                            let period = Duration::from_secs(5);
+                            let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
                             heartbeat
                                 .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                            heartbeat.tick().await;
-                            let correction = async {
-                                while !steering_pending(self.steering) {
-                                    tokio::time::sleep(Duration::from_millis(20)).await;
-                                }
-                            };
-                            tokio::pin!(correction);
                             loop {
                                 tokio::select! {
                                     biased;
-                                    _ = &mut correction, if gesture.is_some() && !dispatch_token.is_cancelled() => {
-                                        dispatch_token.cancel();
-                                    }
                                     r = &mut exec_fut => {
                                         // A fast tool, or a delayed executor poll, can make both
                                         // completion and queued progress ready together. Preserve
@@ -2306,13 +2307,21 @@ impl ToolDispatchRuntime<'_> {
                                 }
                             }
                         };
+                        // Non-interruptible writes still own their commit receipt.
+                        // All handlers, including compound gestures, receive the
+                        // cancelled batch token so they can stop between effects.
                         let outcome = if matches!(
                             capabilities.interrupt_behavior,
                             ToolInterruptBehavior::Cancel
                         ) {
                             tokio::select! {
                                 biased;
-                                _ = self.cancel_token.cancelled() => ToolExecutionOutcome::Cancelled,
+                                _ = self.cancel_token.cancelled() => ToolExecutionOutcome::Cancelled {
+                                    possible_effect: !capabilities.read_only
+                                        || invocation.access_profile.can_write
+                                        || invocation.access_profile.can_execute
+                                        || action_reconciliation_blocks(&execution_call.name, parsed_args),
+                                },
                                 outcome = execute_to_outcome => outcome,
                             }
                         } else {
@@ -2504,35 +2513,47 @@ impl ToolDispatchRuntime<'_> {
                             ToolRunStatus::Failed,
                         )
                     }
-                    ToolExecutionOutcome::Cancelled => {
-                        let phone_action = phone_action_effect_may_be_uncertain(
-                            &execution_call.name,
-                            &execution_call.arguments,
-                        );
-                        let message = format!("tool '{}' was cancelled by user request.", tc.name);
-                        let recovery = serde_json::json!({
-                            "tool": &tc.name,
-                            "recovery": "stop using this tool for the interrupted request unless the user asks to resume"
-                        });
-                        let structured = if phone_action {
+                    ToolExecutionOutcome::Cancelled { possible_effect } => {
+                        let steered = (self.steering_pending)();
+                        let code = match execution_call.name.as_str() {
+                            "browser_session"
+                                if possible_effect
+                                    && browser_action_effect_may_be_uncertain(
+                                        &execution_call.name,
+                                        &execution_call.arguments,
+                                    ) =>
+                            {
+                                "browser_action_uncertain"
+                            }
+                            _ if steered => "tool_steered",
+                            _ => "tool_cancelled",
+                        };
+                        let reason = if steered {
+                            "new user input"
+                        } else {
+                            "a stop request"
+                        };
+                        let structured =
                             crate::tools::structured_tool_error_result_with_side_effect(
                                 &tc.id,
-                                "tool_cancelled",
-                                message,
-                                recovery,
+                                code,
+                                format!("Tool '{}' interrupted by {reason}.", tc.name),
+                                serde_json::json!({
+                                    "tool": &tc.name,
+                                    "recovery": if possible_effect {
+                                        "Check the current state and any worker receipts before continuing. Do not replay the action."
+                                    } else {
+                                        "Follow the latest user request before deciding whether this tool is still needed."
+                                    }
+                                }),
                                 false,
-                                crate::tools::ToolSideEffect::MayHaveOccurred,
+                                if possible_effect {
+                                    crate::tools::ToolSideEffect::MayHaveOccurred
+                                } else {
+                                    crate::tools::ToolSideEffect::NotStarted
+                                },
                                 None,
-                            )
-                        } else {
-                            crate::tools::structured_tool_error_result(
-                                &tc.id,
-                                "tool_cancelled",
-                                message,
-                                recovery,
-                                false,
-                            )
-                        };
+                            );
                         let err_content = structured.content.clone();
                         (
                             err_content.clone(),
@@ -2663,6 +2684,7 @@ impl ToolDispatchRuntime<'_> {
 
                 let ui_visual_evidence =
                     ephemeral_tool_visual_evidence(&execution_call.name, &tool_attachments);
+                let cancelled = run_status == ToolRunStatus::Cancelled;
                 let _ = tx
                     .send(AgentEvent::ToolRunCompleted {
                         run: build_tool_run_item(
@@ -2754,7 +2776,13 @@ impl ToolDispatchRuntime<'_> {
                     &tc.name,
                     &tc.arguments,
                     &tc.id,
-                    if tool_is_error { "error" } else { "done" },
+                    if cancelled {
+                        "cancelled"
+                    } else if tool_is_error {
+                        "error"
+                    } else {
+                        "done"
+                    },
                     Some(content.clone()),
                     Some(tool_is_error),
                     tool_artifacts.clone(),
@@ -2768,12 +2796,17 @@ impl ToolDispatchRuntime<'_> {
                 };
                 loop_recorder.record(finished.clone());
                 append_persisted_trace_loop_event(persisted_trace_items, finished);
-                if let Some(intervention) = loop_guard.observe_tool_result(
-                    &tc,
-                    tool_is_error,
-                    &content,
-                    tool_artifacts.as_ref(),
-                ) {
+                if let Some(intervention) = (!cancelled)
+                    .then(|| {
+                        loop_guard.observe_tool_result(
+                            &tc,
+                            tool_is_error,
+                            &content,
+                            tool_artifacts.as_ref(),
+                        )
+                    })
+                    .flatten()
+                {
                     let event = TurnLoopEvent::LoopGuardIntervention {
                         reason: intervention.reason.clone(),
                         action: intervention.action.as_str().to_string(),
@@ -2799,7 +2832,12 @@ impl ToolDispatchRuntime<'_> {
                         post_tool_loop_guard_prompt.get_or_insert(intervention.prompt);
                     }
                 }
-                if advance_task_plan_for_tool_result(task_plan, &execution_call.name, tool_is_error)
+                if !cancelled
+                    && advance_task_plan_for_tool_result(
+                        task_plan,
+                        &execution_call.name,
+                        tool_is_error,
+                    )
                 {
                     emit_task_plan_update(
                         tx,
@@ -3080,13 +3118,16 @@ impl ToolDispatchRuntime<'_> {
             let visual = if use_text {
                 None
             } else {
-                resolve_tool_visual_context_message(
-                    primary_supports_vision,
-                    self.tool_visual_interpreter.as_ref(),
-                    &completed.execution_name,
-                    tool_attachments,
-                )
-                .await
+                tokio::select! {
+                    biased;
+                    _ = self.cancel_token.cancelled() => None,
+                    visual = resolve_tool_visual_context_message(
+                        primary_supports_vision,
+                        self.tool_visual_interpreter.as_ref(),
+                        &completed.execution_name,
+                        tool_attachments,
+                    ) => visual,
+                }
             };
             if let Some(visual_message) = visual {
                 for part in &visual_message.parts {
@@ -3165,7 +3206,7 @@ impl ToolDispatchRuntime<'_> {
         if let Some(guard) = delegated_recovery {
             guard.check()?;
         }
-        let hook_runs = crate::project_hooks::run_event(
+        let hook_runs = crate::project_hooks::after_tool_dispatch(
             &crate::project_hooks::HookContext {
                 db,
                 tools: discovery_tools,
@@ -3173,12 +3214,12 @@ impl ToolDispatchRuntime<'_> {
                 source_scope,
                 conversation_id,
                 turn_id,
-                cancel: self.cancel_token,
+                cancel: self.hook_cancel_token,
                 plan_mode: self.config.execution_mode.is_plan(),
                 isolated: workspace_isolation,
                 approval_mode: self.config.tool_approval_mode,
             },
-            crate::project_hooks::HookEvent::AfterFileChange,
+            self.steering_pending,
         )
         .await?;
         if !hook_runs.is_empty() {
@@ -3259,15 +3300,20 @@ mod visual_attachment_tests {
         }
     }
 
-    #[test]
-    fn fast_computer_use_approval_does_not_consume_a_correction() {
+    #[tokio::test]
+    async fn fast_computer_use_approval_does_not_consume_a_correction() {
         let (tx, rx) = mpsc::unbounded_channel();
-        let rx = TokioMutex::new(rx);
-        assert!(!steering_pending(Some(&rx)));
+        let rx = steering::SteeringInbox::new(rx);
+        tx.send(AgentSteeringMessage::recovery(
+            AgentRecoveryControl::LowerReasoningAndRetry,
+        ))
+        .unwrap();
+        assert!(!rx.user_pending());
         tx.send(AgentSteeringMessage::text("先别关")).unwrap();
-        assert!(steering_pending(Some(&rx)));
-        assert_eq!(rx.try_lock().unwrap().try_recv().unwrap().content, "先别关");
-        assert!(!steering_pending(Some(&rx)));
+        assert!(rx.user_pending());
+        assert!(rx.recv().await.unwrap().recovery_control.is_some());
+        assert_eq!(rx.recv().await.unwrap().content, "先别关");
+        assert!(!rx.user_pending());
     }
 
     #[test]

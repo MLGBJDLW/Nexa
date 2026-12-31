@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use nexa_core::activity::{
     ActivityEventKind, ActivityRuntime, ActivitySpec, ActivityState, ActivitySurface,
 };
+use nexa_core::agent::CancellationToken;
 use nexa_core::error::CoreError;
 use nexa_core::tools::{Tool, ToolCategory, ToolRenderKind, ToolResult};
 use serde::Deserialize;
@@ -91,6 +92,7 @@ impl TerminalAgentTool {
         arguments: &str,
         conversation_id: Option<&str>,
         activity_runtime: Option<&ActivityRuntime>,
+        cancellation: Option<&CancellationToken>,
     ) -> Result<ToolResult, CoreError> {
         let args: TerminalAgentArgs = serde_json::from_str(arguments).map_err(|error| {
             CoreError::InvalidInput(format!("invalid terminal_session arguments: {error}"))
@@ -260,6 +262,7 @@ impl TerminalAgentTool {
                     &snapshot,
                     &args,
                     runtime,
+                    cancellation,
                 )
                 .await
             }
@@ -317,6 +320,7 @@ impl TerminalAgentTool {
         snapshot: &crate::commands::TerminalSessionSnapshot,
         args: &TerminalAgentArgs,
         runtime: &ActivityRuntime,
+        cancellation: Option<&CancellationToken>,
     ) -> Result<ToolResult, CoreError> {
         let command = args
             .command
@@ -407,17 +411,22 @@ impl TerminalAgentTool {
         .map_err(|_| CoreError::Internal("Terminal dispatcher stopped".into()))?
         .map_err(CoreError::InvalidInput)?;
 
-        let observation = runtime
-            .observe(
-                &activity_id,
-                record.last_event_seq.saturating_add(1),
-                Duration::from_millis(
-                    args.wait_up_to_ms
-                        .unwrap_or(DEFAULT_WAIT_UP_TO_MS)
-                        .min(MAX_WAIT_UP_TO_MS),
-                ),
-            )
-            .await?;
+        // A PTY write has already been accepted. Release just the wait,
+        // preserving its activity ID so the next step can inspect the command.
+        let after = record.last_event_seq.saturating_add(1);
+        let wait = Duration::from_millis(
+            args.wait_up_to_ms
+                .unwrap_or(DEFAULT_WAIT_UP_TO_MS)
+                .min(MAX_WAIT_UP_TO_MS),
+        );
+        let observation = match cancellation {
+            Some(cancel) => tokio::select! {
+                biased;
+                _ = cancel.cancelled() => runtime.observe(&activity_id, after, Duration::ZERO).await?,
+                result = runtime.observe(&activity_id, after, wait) => result?,
+            },
+            None => runtime.observe(&activity_id, after, wait).await?,
+        };
         Ok(activity_observation_result(
             call_id,
             &command_id,
@@ -897,10 +906,17 @@ impl Tool for TerminalAgentTool {
             source_scope: _source_scope,
             conversation_id,
             activity_runtime,
+            cancel_token,
             ..
         } = context;
-        self.execute_for_conversation(call_id, arguments, conversation_id, activity_runtime)
-            .await
+        self.execute_for_conversation(
+            call_id,
+            arguments,
+            conversation_id,
+            activity_runtime,
+            cancel_token,
+        )
+        .await
     }
 }
 

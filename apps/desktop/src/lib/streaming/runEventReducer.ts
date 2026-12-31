@@ -24,15 +24,13 @@ import {
   clearToolPreparingTimers,
   type InternalStreamState,
 } from './state';
-import {
-  applyStreamResetProjection,
-  clearTransientControllerStatus,
-} from './terminalProjection';
+import { applyStreamResetProjection } from './terminalProjection';
 import {
   applyToolRunEvent,
   type ToolPreparingPayload,
 } from './toolProjection';
 import { clearStreamWatchdog } from './watchdog';
+import { advisorReviewFromEvent } from './taskTimeline';
 import {
   classifyAgentRunEventLifecycle,
   suspendAgentRunProjection,
@@ -210,7 +208,6 @@ export function applyAgentRunEvent(
       };
       if (channel === 'thinking') projectReasoning(state, apply);
       else {
-        clearTransientControllerStatus(state, 'model_planning_slow');
         apply();
         if (state.streamText) state.waitingForSubagents = false;
       }
@@ -239,6 +236,23 @@ export function applyAgentRunEvent(
 
     case 'status': {
       const code = stringValue(payload.code);
+      const advisorReview = advisorReviewFromEvent(runEvent);
+      if (advisorReview) {
+        // A review can span several model replies. Replace only its own
+        // snapshot, in place, without inventing a tool call or worker ID.
+        const id = `review:${runEvent.runId}:${advisorReview.reviewId}`;
+        state.latestAdvisorReview = { ...advisorReview, runId: runEvent.runId };
+        const next = state.traceEvents.slice();
+        const index = next.findIndex(event => event.id === id);
+        next[index < 0 ? next.length : index] = {
+          id, kind: 'status', text: runEvent.label, visibility: 'user', code, advisorReview: state.latestAdvisorReview,
+        };
+        state.traceEvents = next;
+        state.waitingForSubagents = false;
+        return;
+      }
+      // Filter retired telemetry at admission. Filtering the entire trace on
+      // each token would also rebuild every unrelated tool reference.
       if (code === 'model_planning_slow') return;
       if (code === 'waiting_for_subagents') {
         // The parent is still cancellable. Retain completed work in the
@@ -283,7 +297,6 @@ export function applyAgentRunEvent(
     }
 
     case 'toolPreparing': {
-      clearTransientControllerStatus(state, 'model_planning_slow');
       const run = toolRun(payload) ?? legacyToolRun(runEvent, payload);
       if (run) {
         clearToolPreparingTimer(state, run.callId.trim());
@@ -305,7 +318,6 @@ export function applyAgentRunEvent(
     case 'toolStarted':
     case 'toolProgress':
     case 'toolCompleted': {
-      clearTransientControllerStatus(state, 'model_planning_slow');
       const run = toolRun(payload) ?? legacyToolRun(runEvent, payload);
       if (run) {
         clearToolPreparingTimer(state, run.callId.trim());

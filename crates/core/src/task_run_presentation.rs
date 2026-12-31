@@ -159,6 +159,12 @@ fn task_artifacts_for_frontend(artifacts: &Value) -> Value {
                     projection.insert(key.to_string(), value.clone());
                 }
             }
+            if let Some(review) = artifacts
+                .get("advisorReview")
+                .and_then(crate::mixture_of_agents::AdvisorReview::for_display)
+            {
+                projection.insert("advisorReview".to_owned(), serde_json::json!(review));
+            }
             if let Some(subtasks) = artifacts.get("subtasks") {
                 let subtasks = match subtasks {
                     Value::Array(rows) => {

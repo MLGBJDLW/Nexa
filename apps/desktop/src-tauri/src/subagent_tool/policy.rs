@@ -217,15 +217,13 @@ pub(super) fn initial_output_credit(
     requested_credit.min(config.max_tokens.unwrap_or(requested_credit))
 }
 pub(super) fn build_subagent_executor_tools(
-    runtime: &DelegationRuntime,
+    registry: &ToolRegistry,
     allowed_tool_names: &[String],
-) -> Result<ToolRegistry, CoreError> {
+) -> ToolRegistry {
     let delegated: Vec<_> = allowed_tool_names
         .iter()
         .filter(|name| can_delegate(name))
         .cloned()
         .collect();
-    Ok(runtime
-        .get_tool_registry()?
-        .filtered_for_execution(&delegated))
+    registry.filtered_for_execution(&delegated)
 }

@@ -203,7 +203,7 @@ pub(super) fn serialized_message_for_hash(message: &Message) -> String {
         "role={};name={};text={};tool_calls={};reasoning={};provider_turn={}",
         role_label(&message.role),
         message.name.as_deref().unwrap_or_default(),
-        message.text_content(),
+        message.text_view(),
         tool_calls,
         message.reasoning_content.as_deref().unwrap_or_default(),
         provider_turn_digest,
@@ -265,7 +265,7 @@ pub(super) fn message_sequence_fingerprint(messages: &[Message]) -> u64 {
 pub(super) fn message_fingerprint(message: &Message) -> PromptCacheMessageFingerprint {
     PromptCacheMessageFingerprint {
         role: role_label(&message.role).to_string(),
-        text_hash: hash_text(&message.text_content()),
+        text_hash: hash_text(&message.text_view()),
         tool_calls_hash: hash_text(&serde_json::to_string(&message.tool_calls).unwrap_or_default()),
         reasoning_hash: hash_text(message.reasoning_content.as_deref().unwrap_or_default()),
     }
@@ -955,16 +955,11 @@ impl AgentExecutor {
         let Some(conversation_id) = conversation_id else {
             return;
         };
-        let Ok(observations) =
-            db.recent_prompt_cache_observations(conversation_id, current_turn_id)
-        else {
-            return;
-        };
-        let Some((previous_turn_id, seed)) =
-            observations.into_iter().find_map(|(turn_id, observation)| {
-                prompt_cache_seed_from_observation(&observation).map(|seed| (turn_id, seed))
-            })
-        else {
+        let Ok(Some((previous_turn_id, seed))) = db.find_prompt_cache_observation(
+            conversation_id,
+            current_turn_id,
+            prompt_cache_seed_from_observation,
+        ) else {
             return;
         };
         if let Ok(mut tracker) = self.prompt_cache_tracker.lock() {

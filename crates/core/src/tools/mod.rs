@@ -905,6 +905,8 @@ pub(crate) fn current_scope_miss_message() -> &'static str {
 #[async_trait]
 pub trait DelegationCompletion: Send + Sync {
     fn outstanding(&self) -> bool;
+    /// Interrupt this parent's blocking join without discarding receipts.
+    fn interrupt_wait(&self) {}
     fn started(&self) -> bool {
         self.outstanding()
     }

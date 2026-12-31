@@ -30,6 +30,8 @@ impl Restored {
                 let excerpt = |s: &str| truncate_excerpt(s, limit);
                 return Ok(Some(serde_json::json!({
                     "workerId": row.label,
+                    "name": run.and_then(|r| r["name"].as_str())
+                        .or_else(|| row.input.as_ref().and_then(|input| input["name"].as_str())),
                     "status": row.status,
                     "result": run.and_then(|r| r["result"].as_str()).map(excerpt),
                     "error": row.error_message.as_deref().map(excerpt),
@@ -132,6 +134,20 @@ impl DelegationCompletion for WorkerHandleOwner {
 
     fn outstanding(&self) -> bool {
         !self.pending().is_empty()
+    }
+
+    fn interrupt_wait(&self) {
+        // Only the current owner's live workers can be signalled. A sibling
+        // turn can share the lifecycle and restored rows are evidence only.
+        let pending = self.pending().clone();
+        for id in pending {
+            if self.restored.get().is_some_and(|old| old.ids.contains(&id)) {
+                continue;
+            }
+            if let Err(error) = self.lifecycle.cancel(&id) {
+                warn!("Unable to interrupt delegated worker {id}: {error}");
+            }
+        }
     }
 
     async fn collect(&self, wait: bool) -> Result<Vec<serde_json::Value>, CoreError> {

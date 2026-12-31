@@ -3,9 +3,10 @@ import { ChevronRight, RefreshCw } from 'lucide-react';
 import { useTranslation, type TranslationKey } from '../../i18n';
 import { MobileDialog } from './MobileChatShell';
 import type { RemoteChatClient } from './remoteClient';
+import { workerNames, workerReceipt } from '../../lib/workerLabels';
 
 type Cursor = [string, string, string];
-type Task = {id: string; conversationId: string; title?: string; status: string; updatedAt: string};
+type Task = {id: string; conversationId: string; title?: string; status: string; updatedAt: string; workerNames?: string[]};
 type Page = {items: Task[]; nextCursor: Cursor | null};
 const statusKeys: Record<string, TranslationKey> = {
   running: 'taskCenter.running', queued: 'taskCenter.queued', completed: 'taskCenter.completed',
@@ -43,7 +44,9 @@ export function MobileTasks({client, scheduledToday = false, onOpen, onClose}: {
     {busy && <p role="status">{t('taskCenter.loading')}</p>}
     {!busy && !error && !page.items.length && <p>{t('taskCenter.emptyTitle')}</p>}
     {page.items.map(task => <button className="mobile-task-row" key={task.id} onClick={() => onOpen(task.conversationId)}>
-      <span><strong>{task.title || t('remote.conversation')}</strong><small>{t(statusKeys[task.status] ?? 'taskCenter.unknown')} · {new Date(task.updatedAt).toLocaleString(locale)}</small></span><ChevronRight size={16}/>
+      <span><strong>{workerReceipt(task.title || t('remote.conversation'), t('chat.helperDefaultLabel'))}</strong>
+        {!!task.workerNames?.length && <small>{workerNames(task.workerNames)}</small>}
+        <small>{t(statusKeys[task.status] ?? 'taskCenter.unknown')} · {new Date(task.updatedAt).toLocaleString(locale)}</small></span><ChevronRight size={16}/>
     </button>)}
     {page.nextCursor && <button className="mobile-drawer-new" disabled={busy} onClick={() => void load(page.nextCursor)}>{t('taskCenter.loadMore')}</button>}
   </MobileDialog>;

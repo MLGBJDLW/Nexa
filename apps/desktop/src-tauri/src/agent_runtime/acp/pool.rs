@@ -47,40 +47,54 @@ pub(super) fn take(
 pub(super) fn put(key: String, connection: Connected) {
     let since = Instant::now();
     let (expiry, taken) = tokio::sync::oneshot::channel();
+    // Dropping a transport tears down the process tree. Never do that while
+    // a different workspace is waiting to check out its own connection.
+    let mut retired = Vec::new();
     {
         let mut entries = cache().lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|_, idle| idle.since.elapsed() < IDLE_TTL);
+        retired.extend(
+            entries
+                .extract_if(|_, idle| idle.since.elapsed() >= IDLE_TTL)
+                .map(|(_, idle)| idle),
+        );
         if entries.len() >= MAX_IDLE && !entries.contains_key(&key) {
             let oldest = entries
                 .iter()
                 .min_by_key(|(_, idle)| idle.since)
                 .map(|(key, _)| key.clone());
             if let Some(oldest) = oldest {
-                entries.remove(&oldest);
+                retired.extend(entries.remove(&oldest));
             }
         }
-        entries.insert(
+        retired.extend(entries.insert(
             key.clone(),
             Idle {
                 connection,
                 since,
                 _expiry: expiry,
             },
-        );
+        ));
     }
+    drop(retired);
     tokio::spawn(async move {
         tokio::select! {
             _ = taken => return,
             _ = tokio::time::sleep(IDLE_TTL) => {}
         }
-        let mut entries = cache().lock().unwrap_or_else(|e| e.into_inner());
-        if entries.get(&key).is_some_and(|idle| idle.since == since) {
-            entries.remove(&key);
-        }
+        let expired = {
+            let mut entries = cache().lock().unwrap_or_else(|e| e.into_inner());
+            if entries.get(&key).is_some_and(|idle| idle.since == since) {
+                entries.remove(&key)
+            } else {
+                None
+            }
+        };
+        drop(expired);
     });
 }
 pub(crate) fn shutdown() {
-    cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let entries = std::mem::take(&mut *cache().lock().unwrap_or_else(|e| e.into_inner()));
+    drop(entries);
 }
 
 #[cfg(test)]

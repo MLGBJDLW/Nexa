@@ -1,0 +1,153 @@
+/* The navigation strip lives in the log's reserved right gutter. Keep its
+   footprint fixed so opening the preview never moves a message or scrollbar. */
+@property --turn-cursor {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 50%;
+}
+
+.turn-navigator {
+  --turn-edge: 4px;
+  --turn-ink: color-mix(in srgb, var(--color-accent) 73%, var(--color-text-primary));
+  --turn-ease: cubic-bezier(.16, 1, .3, 1);
+  position: sticky;
+  z-index: 20;
+  top: 50%;
+  width: 42px;
+  height: 1px;
+  margin: 0 -44px 0 auto;
+  transform: translateY(-50%);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.turn-navigator__scale {
+  --turn-cursor: var(--turn-preview);
+  transition: --turn-cursor .16s var(--turn-ease);
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 100%;
+  height: min(var(--turn-height), 42vh);
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ns-resize;
+}
+
+/* Only the ink moves. The hit area and the message column stay put. */
+.turn-navigator__current {
+  position: absolute;
+  top: var(--turn-active);
+  right: var(--turn-edge);
+  width: 20px;
+  height: 2px;
+  transform: translateY(-50%);
+  border-radius: 2px;
+  background: var(--color-accent);
+  transition: top .22s var(--turn-ease);
+  pointer-events: none;
+}
+.turn-navigator__stop {
+  position: static;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: none;
+  outline: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.turn-navigator__stop:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 48%, transparent);
+  outline-offset: 1px;
+  border-radius: 6px;
+}
+.turn-navigator:is([data-mode="drag"],[data-mode="precision"]) .turn-navigator__stop { cursor: grabbing; }
+.turn-navigator__tick {
+  display: block;
+  margin-right: var(--turn-edge);
+  flex-shrink: 0;
+  width: 28px;
+  height: 1.5px;
+  border-radius: 8px;
+  background: var(--color-text-tertiary);
+  transform-origin: right center;
+  transition: transform .22s var(--turn-ease), opacity .18s ease-out, background-color .15s ease-out;
+  pointer-events: none;
+}
+.turn-navigator__tick[data-pointed="true"] { background: var(--turn-ink); height: 2px; }
+.turn-navigator__preview {
+  position: absolute;
+  right: calc(100% + 2px);
+  top: var(--turn-cursor);
+  transform: translateY(-50%);
+  width: max-content;
+  max-width: min(264px, 44vw);
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  text-align: right;
+  pointer-events: none;
+  color: var(--color-text-primary);
+}
+/* Fade the conversation locally under the text, without a panel or a
+   backdrop filter that has to resample scrolling messages every frame. */
+.turn-navigator__preview::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -24px -24px -24px -62px;
+  background: var(--theme-opaque-surface-0, var(--color-surface-0));
+  mask-image: linear-gradient(to right, transparent, black 58px, black calc(100% - 20px), transparent),
+              linear-gradient(to bottom, transparent, black 21px, black calc(100% - 21px), transparent);
+  mask-composite: intersect;
+}
+.turn-navigator__meta, .turn-navigator__fine {
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+.turn-navigator__number { margin-left: 9px; font-weight: 600; color: var(--turn-ink); }
+.turn-navigator__excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.5;
+}
+.turn-navigator[data-mode="precision"] .turn-navigator__fine { color: var(--turn-ink); }
+@media (max-width: 1023px) { .turn-navigator:not([data-compact]) { display: none; } }
+.turn-navigator[data-compact] {
+  --turn-edge: 1px;
+  position: fixed;
+  right: max(var(--turn-right, 3px), env(safe-area-inset-right));
+  width: 24px;
+  margin: 0;
+}
+.turn-navigator[data-compact] .turn-navigator__current { width: 12px; }
+.turn-navigator[data-compact] .turn-navigator__tick { width: 15px; }
+.turn-navigator[data-compact] .turn-navigator__preview { max-width: min(220px, 66vw); }
+.turn-navigator[data-compact] .turn-navigator__stop { min-height: 0; min-width: 0; touch-action: none; }
+.turn-navigator[data-mode="drag"] .turn-navigator__scale,
+.turn-navigator[data-mode="precision"] .turn-navigator__scale { transition-duration: 60ms; }
+:where(html[data-nexa-motion="reduce"]) {
+  .turn-navigator *, .turn-navigator *::before { transition: none !important; animation: none !important; }
+}

@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from '../../i18n';
 import { getVideoTranscript, getVideoMetadata } from '../../lib/api';
-import { getSoftDropdownMotion, INSTANT_TRANSITION } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftDropdownMotion, INSTANT_TRANSITION } from '../../lib/uiMotion';
 import type { TranscriptChunk, VideoMetadata } from '../../types/video';
 import { VideoPlayer } from './VideoPlayer';
 import type { VideoPlayerHandle } from './VideoPlayer';

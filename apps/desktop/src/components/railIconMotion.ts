@@ -1,4 +1,5 @@
 import type { FocusEvent, PointerEvent, SyntheticEvent } from 'react';
+import { getReducedMotionPreference } from '../lib/motionPreference';
 
 // Individual transform properties compose with the rail's hover/press transform.
 // Leave the link, its drag handle, and any status badge stationary.
@@ -29,7 +30,7 @@ export function railIconMotion(gesture: RailGesture) {
   function play({ currentTarget }: SyntheticEvent<HTMLElement>) {
     // The animated pet and update progress have their own motion inside a span.
     const icon = currentTarget.querySelector<SVGSVGElement>(':scope > svg');
-    if (!icon?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!icon?.animate || getReducedMotionPreference()) return;
     const scale = Number(getComputedStyle(icon).getPropertyValue('--theme-duration-scale') || 1);
     if (!scale) return;
 

@@ -30,6 +30,7 @@ import { toast } from 'sonner';
 import { useTranslation, type TranslationKey } from '../i18n';
 import * as api from '../lib/api';
 import { useElapsedTime } from '../lib/useElapsedTime';
+import { distinctWorkerLabels, workerNames, workerReceipt, workerText } from '../lib/workerLabels';
 import { turnTimingFromTaskRun } from '../lib/streaming/durableReplay';
 import {
   taskRunCanAcceptStop,
@@ -353,7 +354,7 @@ function SchedulerHistoryPanel({
         <WindowedRows rows={newest} rowKey={historyKey} estimate={64} gap={8}>{event => (
           <div key={event.id} className="rounded-md border border-border/60 bg-surface-0/75 px-3 py-2">
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-primary">
-              <span className="line-clamp-2">{event.label}</span>
+              <span className="line-clamp-2">{workerReceipt(event.label, copy.subtasks)}</span>
               {event.status && <span className="text-text-tertiary">{event.status}</span>}
             </div>
             <div className="mt-1 flex flex-wrap gap-1 text-[10px] text-text-tertiary">
@@ -418,6 +419,7 @@ function TaskCenterHistory() {
     setTasks(current => {
       const previous = current.find(item => item.run.id === task.run.id);
       if (!previous || (previous.run.updatedAt === task.run.updatedAt && previous.run.status === task.run.status && previous.run.phase === task.run.phase
+        && workerNames(previous.workerNames) === workerNames(task.workerNames)
         && previous.subtaskCompleted === task.subtaskCompleted && previous.subtaskFailed === task.subtaskFailed && previous.subtaskRunning === task.subtaskRunning)) return current;
       return current.map(item => item.run.id === task.run.id ? task : item);
     });
@@ -923,6 +925,18 @@ function TaskCenterHistory() {
     return entries;
   }, [approvalPolicies]);
   const graphNodes = graph?.nodes ?? [];
+  const workerTitles = useMemo(() => {
+    const workers = graph?.nodes.filter(node => node.nodeType === 'subtask') ?? [];
+    const titles = distinctWorkerLabels(workers.map(node => {
+      const input = !Array.isArray(node.input) ? node.input : undefined;
+      const output = !Array.isArray(node.output) ? node.output : undefined;
+      const run = output?.run as Record<string, unknown> | undefined;
+      return workerText(input?.name, run?.name, output?.name,
+        node.label === input?.callLabel || node.label === node.id ? null : node.label,
+        input?.task, run?.task, node.role) || t('chat.helperDefaultLabel');
+    }));
+    return new Map(workers.map((node, i) => [node.id, titles[i]]));
+  }, [graph, t]);
   const visibleGraphNodes = graphNodes.length > 0
     ? graphNodes
     : selected
@@ -1026,7 +1040,8 @@ function TaskCenterHistory() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-medium text-text-primary">{task.run.title}</div>
+                        <div className="truncate text-sm font-medium text-text-primary">{workerReceipt(task.run.title, t('chat.helperDefaultLabel'))}</div>
+                        {!!task.workerNames?.length && <div className="truncate text-xs text-accent">{workerNames(task.workerNames)}</div>}
                         <div className="mt-1 truncate text-xs text-text-tertiary">
                           {task.conversationTitle || task.run.conversationId}
                         </div>
@@ -1079,7 +1094,8 @@ function TaskCenterHistory() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-lg font-semibold text-text-primary">{selected.run.title}</h2>
+                      <h2 className="text-lg font-semibold text-text-primary">{workerReceipt(selected.run.title, t('chat.helperDefaultLabel'))}</h2>
+                      {!!selected.workerNames?.length && <p className="break-words text-xs text-accent">{workerNames(selected.workerNames)}</p>}
                       <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] ${statusTone(selected.run.status)}`}>
                         {statusIcon(selected.run.status)}
                         {statusLabel(selected.run.status, copy)}
@@ -1189,9 +1205,9 @@ function TaskCenterHistory() {
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className="text-xs font-medium uppercase tracking-[0.14em] text-text-tertiary">
-                                {node.role || 'Agent'}
+                                {workerText(node.role) || t('chat.helperDefaultLabel')}
                               </div>
-                              <div className="mt-1 line-clamp-2 text-sm font-medium text-text-primary">{node.label}</div>
+                              <div className="mt-1 line-clamp-2 text-sm font-medium text-text-primary">{workerTitles.get(node.id) || workerReceipt(node.label, t('chat.helperDefaultLabel'))}</div>
                             </div>
                             <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-[10px] ${statusTone(node.status)}`}>
                               {statusIcon(node.status)}
@@ -1237,7 +1253,7 @@ function TaskCenterHistory() {
                             <div key={node.id} className="rounded-md border border-border/60 bg-surface-0/75 p-3">
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="truncate text-sm font-medium text-text-primary">{node.label}</div>
+                                  <div className="truncate text-sm font-medium text-text-primary">{workerReceipt(node.label, t('chat.helperDefaultLabel'))}</div>
                                   <div className="mt-1 flex flex-wrap gap-1 text-[10px] text-text-tertiary">
                                     <RiskPill>{node.nodeType}</RiskPill>
                                     {node.status && <RiskPill>{node.status}</RiskPill>}
@@ -1258,7 +1274,7 @@ function TaskCenterHistory() {
                           <div className="flex flex-wrap gap-1">
                             {investigationEdges.slice(0, 10).map((edge) => (
                               <RiskPill key={`${edge.from}-${edge.to}-${edge.label}`}>
-                                {edge.from}{' -> '}{edge.label}{' -> '}{edge.to}
+                                {workerReceipt(edge.from, t('chat.helperDefaultLabel'))}{' -> '}{edge.label}{' -> '}{workerReceipt(edge.to, t('chat.helperDefaultLabel'))}
                               </RiskPill>
                             ))}
                           </div>
@@ -1323,7 +1339,7 @@ function TaskCenterHistory() {
                               <div key={artifact.id} className="rounded-md border border-border/60 bg-surface-0/75 p-3">
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0">
-                                    <div className="truncate text-xs font-medium text-text-primary">{artifact.title}</div>
+                                    <div className="truncate text-xs font-medium text-text-primary">{workerReceipt(artifact.title, t('chat.helperDefaultLabel'))}</div>
                                     <div className="mt-0.5 text-[10px] text-text-tertiary">{artifact.kind}</div>
                                   </div>
                                   <FileText className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
@@ -1520,7 +1536,7 @@ function TaskCenterHistory() {
                           <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-primary">
-                              <span>{event.label}</span>
+                              <span>{workerReceipt(event.label, t('chat.helperDefaultLabel'))}</span>
                               {event.status && <span className="text-text-tertiary">{event.status}</span>}
                             </div>
                             <div className="mt-0.5 text-[11px] text-text-tertiary">{formatTime(event.createdAt)}</div>

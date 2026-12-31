@@ -184,8 +184,8 @@ fn build_moa_group(
     );
     apply_moa_limits(&mut preset, executor_config);
     let slots = if let Some(roles) = roles {
-        // Explicit assignments never fall through to a different account.
-        preset.failure_policy = nexa_core::mixture_of_agents::MoaFailurePolicy::RequireOneAdvisor;
+        // Validate pinned accounts before launch. A runtime failure or
+        // deadline leaves the actor in charge, never a substitute advisor.
         moa_role_configs(roles, &candidates)?
     } else {
         preset
@@ -205,16 +205,10 @@ fn build_moa_group(
         {
             Arc::new(advisor)
         } else {
-            let Ok(api) = create_provider(db_config_to_provider_config(config, None)) else {
-                if roles.is_some() {
-                    return Err(format!(
-                        "Cannot initialize the {} model. Check its connection in Architecture.",
-                        slot.id
-                    ));
-                }
-                continue;
-            };
-            Arc::new(api)
+            match create_provider(db_config_to_provider_config(config, None)) {
+                Ok(api) => Arc::new(api),
+                Err(_) => Arc::new(crate::agent_runtime::advisor::UnavailableAdvisor),
+            }
         };
         slot.provider = config.provider.clone();
         slot.model = config.model.clone();
@@ -230,7 +224,15 @@ fn build_moa_group(
         });
         advisors.push(MoaAdvisor { slot, provider });
     }
-    MoaReviewGroup::new(preset, advisors).map_err(|error| error.to_string())
+    let privacy = db
+        .load_privacy_config()
+        .map_err(|error| error.to_string())?;
+    let group = MoaReviewGroup::new(preset, advisors).map_err(|error| error.to_string())?;
+    Ok(if privacy.enabled {
+        group.with_redaction(&privacy.redact_patterns)
+    } else {
+        group
+    })
 }
 
 // ── Agent Chat Command (streaming) ──────────────────────────────────────
@@ -2021,9 +2023,14 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     "The user disabled worker delegation for this task. Continue in the parent without delegating.".into()
                 );
             } else if let Some(routes) = &worker_routes {
+                executor_config.assigned_workers = nexa_core::intelligence::AssignedWorkers {
+                    general: routes.general.is_some(),
+                    research: routes.research.is_some(),
+                    review: routes.review.is_some(),
+                };
                 let jobs = routes.assigned().map(|(job,_)|job).collect::<Vec<_>>().join(", ");
                 executor_config.volatile_system_sections.push(format!(
-                    "Worker assignments for this turn: {jobs}. The host selects the user's saved route by role_id. Use researcher or planner for investigation, critic or verifier for checks, and writer for drafts or code. Omit provider, account, model and reasoning fields for assigned roles. Assignments neither grant extra tools nor require a worker for a trivial step. Tool-free advisor suggestions identify checks for workers and never count as worker evidence."
+                    "Worker assignments for this turn: {jobs}. The host selects the user's saved route by role_id. Use researcher or planner for investigation, critic or verifier for checks, and writer for drafts or code. Omit provider, account, model and reasoning fields for assigned roles. Assignments neither grant extra tools nor require a worker for a trivial step. Check queued assignments before delegating. Do independent parent work while workers run. Never duplicate an active assignment. Tool-free advisor suggestions do not count as worker evidence."
                 ));
             }
             let tool_vision_policy = vision_resolution.as_ref()
@@ -2474,7 +2481,11 @@ async fn load_turn_history(
                     8192,
                 )?
             } else {
-                nexa_core::context_maintenance::load_context_projection(database, &conversation)?
+                nexa_core::context_maintenance::load_inference_projection(
+                    database,
+                    &conversation,
+                    Some(before),
+                )?
             }
             .messages;
             if fast_control {
@@ -2487,7 +2498,7 @@ async fn load_turn_history(
             let history = history
                 .into_iter()
                 .filter(|entry| entry.id != current_message && entry.sort_order < before)
-                .map(|entry| conv_message_to_llm(&entry))
+                .map(nexa_core::conversation::conversation_message_into_llm)
                 .collect::<Vec<_>>();
             let history = sanitize_tool_call_history(history, Some(&conversation));
             // Do not charge the other branch's time to this independent read.

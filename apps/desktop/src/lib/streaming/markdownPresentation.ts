@@ -22,10 +22,14 @@ export const MAX_HIGHLIGHT_CODE_CHARS = 8 * 1024;
 // code, HTML, lists, quotes or display math. Keep such tails in one document.
 const MIN_PROSE_CHUNK_CHARS = 2048;
 function independentProse(block: string): boolean {
+  // Only accept balanced, single-backtick identifiers. A double backtick
+  // or fence can change how later lines are parsed.
+  if (block.includes('``')) return false;
   // A direct web link with a simple label cannot be retargeted by a later
   // reference definition. Leave nested labels, escapes and custom citations
   // intact for the document parser. Single currency markers are inline text.
   const prose = block
+    .replace(/`[\p{L}\p{N}_.:/-]+`/gu, 'code')
     .replace(/\[(?!\^|(?:cite|doc|file|url|source):)[^\[\]\\`\r\n]*\]\(https?:\/\/[^\s()\[\]<>\\]+\)/gi, 'link')
     .replace(/\$(?=[0-9])/g, 'USD');
   if (/[<\[\\`~$\r]/.test(prose)) return false;
@@ -63,7 +67,11 @@ export class StreamingMarkdownChunks {
       }
       this.paragraphStart = this.scanFrom = boundary + 2;
       if (this.paragraphStart - this.chunkStart >= MIN_PROSE_CHUNK_CHARS) {
-        this.closed.push(content.slice(this.chunkStart, this.paragraphStart));
+        const chunk = content.slice(this.chunkStart, this.paragraphStart);
+        // A substring can retain the entire answer as it was when the
+        // paragraph closed. Detach each completed piece once, so the sum
+        // of those retained prefixes cannot grow quadratically.
+        this.closed.push(typeof structuredClone === 'function' ? structuredClone(chunk) : chunk);
         this.chunkStart = this.paragraphStart;
       }
     }

@@ -103,6 +103,7 @@ pub struct ApiEmbedder {
     dimension_parameter: Option<String>,
     style: EmbeddingApiStyle,
     batch_size: usize,
+    max_input_characters: Option<usize>,
     space_id: String,
     single_input_only: AtomicBool,
 }
@@ -242,11 +243,13 @@ impl ApiEmbedder {
             catalog_model.is_none_or(|model| model.supports_dimension_override);
         let dimension_parameter = catalog_model.and_then(|model| model.dimension_parameter.clone());
         let style = preset.map(|preset| preset.api_style).unwrap_or_default();
+        // Batch sizes come from the bundled operation catalog. The fallback
+        // for custom endpoints need not cap providers that accept larger batches.
         let batch_size = catalog_model
             .and_then(|model| model.max_batch_size)
             .or_else(|| preset.map(|preset| preset.max_batch_size))
             .unwrap_or(100)
-            .clamp(1, 100);
+            .max(1);
         // Query/document task semantics are versioned together. Credentials are
         // excluded; endpoints and dimensions are not interchangeable vector spaces.
         let space_id = Self::space_identity(&base_url, &model, dimensions, style);
@@ -259,9 +262,22 @@ impl ApiEmbedder {
             dimension_parameter,
             style,
             batch_size,
+            max_input_characters: catalog_model.and_then(|row| row.max_input_characters),
             space_id,
             single_input_only: AtomicBool::new(false),
         })
+    }
+
+    fn validate_inputs(&self, texts: &[&str]) -> Result<(), CoreError> {
+        if let Some(limit) = self.max_input_characters {
+            if texts.iter().any(|text| text.chars().nth(limit).is_some()) {
+                return Err(CoreError::Embedding(format!(
+                    "Each input to {} must contain at most {limit} characters.",
+                    self.model
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn request(&self, texts: &[&str], query: bool) -> (String, Value) {
@@ -554,6 +570,7 @@ impl Embedder for ApiEmbedder {
             .ok_or_else(|| CoreError::Embedding("Empty response from API".into()))
     }
     fn embed_query(&self, text: &str) -> Result<Vec<f32>, CoreError> {
+        self.validate_inputs(&[text])?;
         self.call_api_with_retry(&[text], true)
             .map_err(|failure| failure.error)?
             .into_iter()
@@ -561,6 +578,9 @@ impl Embedder for ApiEmbedder {
             .ok_or_else(|| CoreError::Embedding("Empty response from API".into()))
     }
     fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, CoreError> {
+        // Reject invalid input before the first billable batch, including
+        // when the offending text would fall in a later request.
+        self.validate_inputs(texts)?;
         let mut vectors = Vec::with_capacity(texts.len());
         for batch in texts.chunks(self.batch_size) {
             if !self.single_input_only.load(Ordering::Relaxed) {
@@ -796,6 +816,43 @@ mod tests {
             Some(dimensions),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn tokenhub_embeddings_respect_character_limits_and_regional_spaces() {
+        let cn = "https://tokenhub.tencentmaas.com/v1";
+        let intl = "https://tokenhub-intl.tencentcloudmaas.com/v1";
+        let valid = "文🦀".repeat(1000);
+        let oversize = format!("{valid}!");
+        for (id, dimensions) in [
+            ("kinfra-text-embedding-0.6b", 1024),
+            ("kinfra-text-embedding-4b", 2560),
+        ] {
+            let local = client(cn, id, dimensions);
+            let global = client(intl, id, dimensions);
+            assert_ne!(local.vector_space_id(), global.vector_space_id());
+            for mut embedder in [local, global] {
+                assert_eq!(embedder.batch_size, 128);
+                let (base, peer) = server(vec![json!({
+                    "data": [{"index": 0, "embedding": vec![0.5; dimensions]}]
+                })]);
+                embedder.base_url = base;
+                let mut texts = vec!["ok"; embedder.batch_size];
+                texts.push(&oversize);
+                for result in [
+                    embedder.embed_query(&oversize).unwrap_err(),
+                    embedder.embed_batch(&texts).unwrap_err(),
+                ] {
+                    assert!(result.to_string().contains("2000 characters"));
+                }
+                assert_eq!(embedder.embed_query(&valid).unwrap().len(), dimensions);
+                let requests = peer.join().unwrap();
+                assert!(requests[0].0.starts_with("POST /embeddings "));
+                assert_eq!(requests[0].1, json!({"model":id, "input":[valid]}));
+            }
+            let custom = client("https://custom.example/v1", id, dimensions);
+            custom.validate_inputs(&[&oversize]).unwrap();
+        }
     }
 
     #[test]

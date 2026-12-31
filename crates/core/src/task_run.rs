@@ -190,26 +190,34 @@ impl<'a> AgentTaskRuntime<'a> {
     pub(crate) fn commit_run_event_batch(
         &self,
         run_id: &str,
-        events: &[AgentRunEvent],
+        events: &[impl std::borrow::Borrow<AgentRunEvent>],
     ) -> Result<Vec<AgentTaskRun>, CoreError> {
         if events.is_empty() {
             return Ok(Vec::new());
         }
 
+        let prepared = crate::db::prepare_agent_run_events(events)?;
         let mut connection = self.db.conn();
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let (_, already_closed) =
-            Database::agent_run_event_head_on_connection(&transaction, run_id)?;
+        let (_, already_closed, task_present) =
+            Database::agent_run_batch_head(&transaction, run_id)?;
         if already_closed {
             return Err(CoreError::Conflict(format!(
                 "Agent Run {run_id} is already closed"
             )));
         }
-        crate::db::insert_agent_run_events(&transaction, events)?;
+        crate::db::insert_prepared_agent_run_events(&transaction, prepared)?;
 
         let mut snapshots = Vec::new();
-        for event in events {
+        for entry in events {
+            let event = entry.borrow();
+            // The journal owns stream data. These events neither change the
+            // task nor emit a snapshot, even across an input barrier. Keep
+            // the existing missing-task failure on orphan ledgers.
+            if task_present && Self::stream_only(event.kind) {
+                continue;
+            }
             if Self::update_progress_from_event_on_connection(&transaction, run_id, event)? {
                 snapshots.push(Database::get_agent_task_run_presentation_on_connection(
                     &transaction,
@@ -422,6 +430,16 @@ impl<'a> AgentTaskRuntime<'a> {
         self.db.get_agent_subtask_run(subtask_run_id)
     }
 
+    fn stream_only(kind: AgentRunEventKind) -> bool {
+        matches!(
+            kind,
+            AgentRunEventKind::OutputDelta
+                | AgentRunEventKind::OutputSnapshot
+                | AgentRunEventKind::Thinking
+                | AgentRunEventKind::UsageUpdated
+        )
+    }
+
     fn update_progress_from_event_on_connection(
         connection: &rusqlite::Connection,
         run_id: &str,
@@ -441,13 +459,7 @@ impl<'a> AgentTaskRuntime<'a> {
         {
             return Ok(false);
         }
-        let emits_snapshot = !matches!(
-            event.kind,
-            AgentRunEventKind::OutputDelta
-                | AgentRunEventKind::OutputSnapshot
-                | AgentRunEventKind::Thinking
-                | AgentRunEventKind::UsageUpdated
-        );
+        let emits_snapshot = !Self::stream_only(event.kind);
         if event.kind == AgentRunEventKind::Status
             && event.phase == crate::agent_run::AgentRunPhase::AwaitingUserInput
             && !Database::agent_run_has_unresolved_interactions_on_connection(connection, run_id)?
@@ -465,11 +477,10 @@ impl<'a> AgentTaskRuntime<'a> {
                 || event.status.as_deref() == Some("cancelling")));
         let awaiting_user_input: bool = preserves_awaiting_status
             && connection
-                .query_row(
+                .prepare_cached(
                     "SELECT status='awaiting_user_input' FROM agent_task_runs WHERE id=?1",
-                    [run_id],
-                    |row| row.get(0),
-                )
+                )?
+                .query_row([run_id], |row| row.get(0))
                 .map_err(|error| match error {
                     rusqlite::Error::QueryReturnedNoRows => {
                         CoreError::NotFound(format!("Agent task run {run_id}"))
@@ -775,6 +786,42 @@ mod tests {
             finish_reason: Some("stop".into()),
         })
         .with_context(Some(run_id), Some(turn_id), Some(1))
+    }
+
+    #[test]
+    fn stream_only_batch_keeps_the_input_barrier_and_rejects_orphan_events() {
+        let db = Database::open_memory().unwrap();
+        let (id, turn) = create_started_run(&db, "stream-only");
+        db.conn()
+            .execute(
+                "UPDATE agent_task_runs SET status='awaiting_user_input' WHERE id=?1",
+                [&id],
+            )
+            .unwrap();
+        let runtime = AgentTaskRuntime::new(&db);
+        let delta = |run: &str| {
+            AgentRunEvent::output_delta(
+                run,
+                Some(&turn),
+                1,
+                "a",
+                crate::agent::StreamBlockChannel::Answer,
+                0,
+                "answer",
+            )
+        };
+        assert!(runtime
+            .commit_run_event_batch(&id, &[delta(&id)])
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.get_agent_task_run(&id).unwrap().status,
+            "awaiting_user_input"
+        );
+        assert!(runtime
+            .commit_run_event_batch("missing", &[delta("missing")])
+            .is_err());
+        assert!(db.list_agent_run_events("missing").unwrap().is_empty());
     }
 
     #[test]

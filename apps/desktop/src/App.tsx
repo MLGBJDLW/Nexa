@@ -12,7 +12,8 @@ import {
 } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { listen } from "@tauri-apps/api/event";
-import { motion, MotionConfig, useReducedMotion } from "framer-motion";
+import { motion, MotionConfig } from "framer-motion";
+import { useReducedMotionPreference as useReducedMotion } from './lib/uiMotion';
 import { I18nProvider, useTranslation } from "./i18n";
 import { ErrorBoundary, ErrorScreen } from "./components/ErrorBoundary";
 import { Layout } from "./components/Layout";
@@ -38,13 +39,9 @@ import { InteractionSync } from './lib/InteractionSync';
 function PageTransition({ children }: { children: ReactNode }) {
   const shouldReduceMotion = useReducedMotion();
 
-  if (shouldReduceMotion) {
-    return <div className="h-full min-h-0">{children}</div>;
-  }
-
   return (
     <motion.div
-      initial={{ opacity: 0, y: 6 }}
+      initial={shouldReduceMotion ? false : { opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
       className="h-full min-h-0"
@@ -166,30 +163,28 @@ function AppShell() {
   }, [navigate]);
 
   return (
-      <MotionConfig reducedMotion="user">
-        <FilePreviewProvider>
-          <AppWindowFrame area={location.pathname === '/' ? 'home' : 'task'}>
-            {startupReady && <CommandPalette />}
-            {startupReady && <InteractionSync />}
-            {startupReady && wizardCompleted === false && location.pathname !== '/wizard' && (
-              <Navigate to="/wizard" replace />
+    <FilePreviewProvider>
+      <AppWindowFrame area={location.pathname === '/' ? 'home' : 'task'}>
+        {startupReady && <CommandPalette />}
+        {startupReady && <InteractionSync />}
+        {startupReady && wizardCompleted === false && location.pathname !== '/wizard' && (
+          <Navigate to="/wizard" replace />
+        )}
+        <div
+          data-testid="app-workspace"
+          className="flex h-full min-h-0 min-w-0 overflow-hidden"
+        >
+          <div className="h-full min-h-0 min-w-0 flex-1">
+            {!startupReady ? (
+              <PageLoader errorKey={startupError ? 'app.startupWaiting' : streamConnection.state.status === 'error' ? 'app.startupConnectionFailed' : undefined} onRetry={retryStartup} />
+            ) : (
+              <Outlet context={{ setWizardCompleted } satisfies AppShellOutletContext} />
             )}
-            <div
-              data-testid="app-workspace"
-              className="flex h-full min-h-0 min-w-0 overflow-hidden"
-            >
-              <div className="h-full min-h-0 min-w-0 flex-1">
-                {!startupReady ? (
-                  <PageLoader errorKey={startupError ? 'app.startupWaiting' : streamConnection.state.status === 'error' ? 'app.startupConnectionFailed' : undefined} onRetry={retryStartup} />
-                ) : (
-                  <Outlet context={{ setWizardCompleted } satisfies AppShellOutletContext} />
-                )}
-              </div>
-              {startupReady && <GlobalBrowserDock />}
-            </div>
-          </AppWindowFrame>
-        </FilePreviewProvider>
-      </MotionConfig>
+          </div>
+          {startupReady && <GlobalBrowserDock />}
+        </div>
+      </AppWindowFrame>
+    </FilePreviewProvider>
   );
 }
 
@@ -231,9 +226,7 @@ const router = createBrowserRouter(
         hydrateFallbackElement={null}
         lazy={async () => {
           const { CompanionWindowPage } = await import("./pages/CompanionWindowPage");
-          return { Component: () => (
-            <MotionConfig reducedMotion="user"><CompanionWindowPage /></MotionConfig>
-          ) };
+          return { Component: CompanionWindowPage };
         }}
       />
       <Route element={<AppShell />} HydrateFallback={InitialRouteLoader} ErrorBoundary={RouteErrorScreen}>
@@ -262,7 +255,9 @@ function App() {
     <ErrorBoundary>
       <I18nProvider>
         <StreamProvider>
-          <RouterProvider router={router} />
+          <MotionConfig reducedMotion="never">
+            <RouterProvider router={router} />
+          </MotionConfig>
         </StreamProvider>
       </I18nProvider>
     </ErrorBoundary>

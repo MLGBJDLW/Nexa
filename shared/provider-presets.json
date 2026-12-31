@@ -14925,10 +14925,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://openrouter.ai/anthropic/claude-sonnet-4.5",
         "maxOutputTokens": 64000,
         "status": "deprecated",
+        "deprecationDate": "2027-03-30",
         "recommended": false
       },
       {
@@ -27178,7 +27179,7 @@
       {"id":"anthropic/claude-sonnet-5.6","name":"Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/anthropic/claude-sonnet-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"regions":["eu","us"]},
       {"id":"subquadratic/subq-savant-1.5","name":"SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/subquadratic/subq-savant-1.5","contextTokens":4194304,"maxOutputTokens":4194304,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","temperature"]},
       {"id":"deepseek/deepseek-v4.1-flash-1214-ultrafast","name":"DeepSeek V4.1 Flash 1214 Ultrafast","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://ai-gateway.vercel.sh/v1/models/deepseek/deepseek-v4.1-flash-1214-ultrafast","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","medium","high","max"],"disabledMode":"effort","thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
-      {"id":"moonshotai/kimi-k3.2-flash","name":"Kimi K3.2 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://ai-gateway.vercel.sh/v1/models/moonshotai/kimi-k3.2-flash","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
+      {"id":"moonshotai/kimi-k3.2-flash","name":"Kimi K3.2 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","documentationRef":"https://ai-gateway.vercel.sh/v1/models/moonshotai/kimi-k3.2-flash","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
       {"id":"tencent/hy4.1-flash","name":"Tencent Hy4.1 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://ai-gateway.vercel.sh/v1/models/tencent/hy4.1-flash","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"optional","effortLevels":["none","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"disabledMode":"effort"}}}
     ]
   },
@@ -39615,11 +39616,14 @@
         "name": "Kimi K2.7 Code Highspeed",
         "tagKey": "providers.tagFast",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2027-01-01",
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/rate-limit",
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-08-04",
+        "lastVerifiedAt": "2026-12-31",
         "modalities": [
           "text",
           "image",
@@ -39644,11 +39648,14 @@
         "name": "Kimi K2.7 Code",
         "tagKey": "providers.tagCoding",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2027-01-01",
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/rate-limit",
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-08-04",
+        "lastVerifiedAt": "2026-12-31",
         "modalities": [
           "text",
           "image",
@@ -39672,11 +39679,14 @@
         "id": "kimi/kimi-k2.6",
         "name": "Kimi K2.6 (Moonshot route)",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2027-01-01",
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/rate-limit",
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-08-04",
+        "lastVerifiedAt": "2026-12-31",
         "modalities": [
           "text",
           "image",
@@ -42837,10 +42847,11 @@
         "id": "hy3",
         "name": "Hy3",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
+        "recommended": false,
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://www.tencentcloud.com/announce/detail/101632",
         "inputModalities": [
           "text"
@@ -42940,11 +42951,12 @@
         "id": "hunyuan-role-latest",
         "name": "Hy-Role-Latest",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
+        "recommended": false,
         "deprecationDate": "2026-12-30",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-12",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://cloud.tencent.com/announce/detail/2602",
         "inputModalities": [
           "text"
@@ -42964,11 +42976,12 @@
         "id": "hy-role",
         "name": "Hy-Role",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
+        "recommended": false,
         "deprecationDate": "2026-12-30",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-12",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://cloud.tencent.com/announce/detail/2602",
         "inputModalities": [
           "text"
@@ -43380,6 +43393,35 @@
         "regions": [
           "cn-mainland"
         ]
+      },
+      {
+        "id": "kimi-k3.2-flash",
+        "name": "Kimi K3.2 Flash",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-31",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "promptCache": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 1000000,
+        "regions": [
+          "cn-mainland"
+        ],
+        "recommended": false
       },
       {
         "id": "kimi-k3.1-pro",
@@ -43905,10 +43947,11 @@
         "id": "hy3",
         "name": "Hy3",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
+        "recommended": false,
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://www.tencentcloud.com/announce/detail/101632",
         "inputModalities": [
           "text"
@@ -44377,6 +44420,35 @@
         "regions": [
           "singapore"
         ]
+      },
+      {
+        "id": "kimi-k3.2-flash",
+        "name": "Kimi K3.2 Flash",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-31",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "promptCache": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 1000000,
+        "regions": [
+          "singapore"
+        ],
+        "recommended": false
       },
       {
         "id": "kimi-k3.1-pro",
@@ -44923,10 +44995,11 @@
         "id": "hy3",
         "name": "Hy3",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
+        "recommended": false,
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-31",
         "documentationRef": "https://www.tencentcloud.com/announce/detail/101632",
         "inputModalities": [
           "text"
@@ -46275,11 +46348,12 @@
         "id": "hy3",
         "name": "Hy3 (Hy Token Plan)",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
+        "recommended": false,
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
-        "documentationRef": "https://www.tencentcloud.com/announce/detail/101632",
+        "lastVerifiedAt": "2026-12-31",
+        "documentationRef": "https://cloud.tencent.com/announce/detail/2602",
         "inputModalities": [
           "text"
         ],

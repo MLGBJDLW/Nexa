@@ -27,7 +27,7 @@
   "continueHidden": "Keep running when the main window is hidden",
   "scale": "Scale",
   "fps": "Animation FPS cap",
-  "reducedMotion": "Reduce motion",
+  "reducedMotion": "Reduce motion for the companion",
   "showBubbles": "Show status bubbles",
   "privacy": "Hide task content in desktop bubbles",
   "alwaysOnTop": "Always on top",

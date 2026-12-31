@@ -1,6 +1,9 @@
 import type { WorkflowAutomation } from "../../types/workflows";
 import { ConversationScheduleBadge, ConversationSchedules } from "./ConversationSchedules";
 import { AlertTriangle, CheckCircle2, ChevronDown, Circle, ClipboardList, GitBranch, Loader2, ShieldCheck, Target, XCircle } from 'lucide-react';
+import { advisorPending, type AdvisorReceipt } from '../../lib/streaming/taskTimeline';
+import { workerReceipt, workerText } from '../../lib/workerLabels';
+import { getReducedMotionPreference } from '../../lib/motionPreference';
 import {
   useCallback,
   useEffect,
@@ -183,6 +186,8 @@ function VerificationRow({ check }: { check: VerificationCheckArtifact }) {
 
 export function SubtaskRow({ subtask, onOpen }: { subtask: SubtaskRunArtifact; onOpen?: (subtask: SubtaskRunArtifact) => void }) {
   const { t } = useTranslation();
+  const title = subtask.label || t('chat.helperDefaultLabel');
+  const task = subtask.name && workerText(subtask.task);
   let icon = <Circle className="h-3 w-3 text-text-tertiary" />;
   let tone = 'text-text-secondary';
 
@@ -202,10 +207,11 @@ export function SubtaskRow({ subtask, onOpen }: { subtask: SubtaskRunArtifact; o
       title={subtask.runtimeState === 'unverified' ? t('chat.subagentUnverifiedHint') : undefined}>
       <span className="mt-0.5 shrink-0">{icon}</span>
       <div className="min-w-0 flex-1">
-        {onOpen ? <button type="button" onClick={() => onOpen(subtask)} className={`block w-full rounded text-left text-xs underline-offset-2 hover:underline focus-visible:outline-accent ${tone}`} title={t('chat.subagentWorkspace')}><span className="line-clamp-2 break-words">{compactTaskLabel(subtask.label)}</span></button>
-          : <div className={`line-clamp-2 break-words text-xs ${tone}`}>{compactTaskLabel(subtask.label)}</div>}
+        {onOpen ? <button type="button" onClick={() => onOpen(subtask)} className={`block w-full rounded text-left text-xs underline-offset-2 hover:underline focus-visible:outline-accent ${tone}`} title={t('chat.subagentWorkspace')}><span className="line-clamp-2 break-words">{title}</span></button>
+          : <div className={`line-clamp-2 break-words text-xs ${tone}`}>{title}</div>}
+        {task && task !== title && <div className="mt-0.5 truncate text-[11px] text-text-secondary">{task}</div>}
         <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-text-tertiary">
-          {subtask.role && <span>{compactTaskLabel(subtask.role, 32)}</span>}
+          {subtask.role && subtask.role !== title && <span>{compactTaskLabel(subtask.role, 32)}</span>}
           <span>{subtask.runtimeState === 'unverified' ? t('chat.subagentStatusUnverified') : subtaskStatusLabel(subtask.status, t)}</span>
           {subtask.tokenBudget != null && (
             <span>{t('chat.subtasksTokenBudget', { count: subtask.tokenBudget.toLocaleString() })}</span>
@@ -213,7 +219,7 @@ export function SubtaskRow({ subtask, onOpen }: { subtask: SubtaskRunArtifact; o
         </div>
         {(subtask.errorMessage || subtask.result) && (
           <div className="mt-0.5 line-clamp-2 text-[11px] text-text-tertiary">
-            {compactTaskLabel(subtask.errorMessage || subtask.result || '', 120)}
+            {compactTaskLabel(workerReceipt(subtask.errorMessage || subtask.result || '', title), 120)}
           </div>
         )}
       </div>
@@ -258,6 +264,7 @@ export function PlanProgressPanel({
   plan,
   goal = null,
   subtasks = [],
+  advisors,
   git,
   conversationId,
   onOpenSubagent,
@@ -271,6 +278,7 @@ export function PlanProgressPanel({
   plan?: PlanArtifact | null;
   goal?: ActiveGoalContext | null;
   subtasks?: SubtaskRunArtifact[];
+  advisors?: AdvisorReceipt[];
   git?: ReturnType<typeof useGitWorkspace>;
   conversationId?: string | null;
   onOpenSubagent?: (subtask: SubtaskRunArtifact) => void;
@@ -289,12 +297,16 @@ export function PlanProgressPanel({
   const percent = counts.total > 0 ? Math.round((counts.completed / counts.total) * 100) : 0;
   const subtaskCounts = getSubtaskCounts(subtasks);
   const activeWorker = subtasks.find(task => task.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(task.status));
-  const panelLabel = activeWorker ? t('chat.subtasksLabel') : goal
+  const consulting = advisors?.some(advisorPending);
+  const showAdvisors = advisors && !activeWorker && (consulting || (!goal && !plan && !subtasks.length && !schedules.length));
+  const panelLabel = activeWorker || showAdvisors ? t('chat.subtasksLabel') : goal
     ? `${t(goal.status === 'active' ? 'chat.goalStatusTitle' : goalStatusKeys[goal.status])}${goal.continuationLimit ? ` · ${goal.continuations ?? 0}/${goal.continuationLimit}` : ''}`
     : plan
       ? t('chat.taskBoardDetails')
       : subtasks.length ? t('chat.subtasksLabel') : schedules.length ? t('chat.scheduledTasks') : 'Git';
-  const panelTitle = compactTaskLabel(activeWorker?.label ?? goal?.objective
+  const panelTitle = showAdvisors
+    ? `${t('chat.advisorTab')} · ${advisors.filter(row => row.status === 'completed').length}/${advisors.length}`
+    : compactTaskLabel(activeWorker?.label ?? goal?.objective
     ?? current?.title
     ?? plan?.title
     ?? (subtasks.length ? t('chat.subtasksDefaultSummary') : schedules[0]?.name ?? git?.repos[0]?.branch ?? 'Git'));
@@ -303,7 +315,10 @@ export function PlanProgressPanel({
     : plan
       ? <Circle className="h-3 w-3 text-text-tertiary" />
       : <GitBranch className="h-3 w-3 text-accent" />;
-  if (goal?.status === 'blocked') {
+  if (showAdvisors) {
+    currentIcon = consulting ? <Loader2 className="h-3 w-3 animate-spin text-accent motion-reduce:animate-none" />
+      : <GitBranch className="h-3 w-3 text-accent" />;
+  } else if (goal?.status === 'blocked') {
     currentIcon = <AlertTriangle className="h-3 w-3 text-warning" />;
   } else if (goal?.status === 'active') {
     currentIcon = <Loader2 className="h-3 w-3 animate-spin text-accent motion-reduce:animate-none" />;
@@ -406,8 +421,7 @@ export function PlanProgressPanel({
       suppressClickRef.current = false;
     }, 0);
 
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduceMotion || typeof element.animate !== 'function') {
+    if (getReducedMotionPreference() || typeof element.animate !== 'function') {
       element.style.transform = '';
       element.style.willChange = '';
       return;

@@ -7,6 +7,7 @@ import { isOptimisticSteeringMessage, isTurnPrompt, promptRequiresPlan, replyRet
 import { hasPersistedResultAfterLatestUserMessage } from './streaming/chatVisibility';
 import { durableRunReconciler } from './streaming/runReconciliationRuntime';
 import { turnTimingFromTaskRun } from './streaming/durableReplay';
+import { readAdvisorReview, type AdvisorReview } from './streaming/taskTimeline';
 import type {
   AgentCollaborationMode,
   AgentExecutionMode,
@@ -363,6 +364,7 @@ export interface UseChatSessionReturn {
   loadLatestMessages: () => Promise<void>;
   loadTurnDetails: (anchorId: string) => Promise<void>;
   taskRun: AgentTaskRun | null;
+  recentAdvisorReviews: ReadonlyMap<string, AdvisorReview>;
   taskEvents: ReturnType<typeof useSessionAgentStream>['taskEvents'];
   turnTiming: ReturnType<typeof useSessionAgentStream>['turnTiming'];
   conversations: Conversation[];
@@ -571,6 +573,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     stop: streamStop,
     isStreaming,
     hasAnswer,
+    advisorPhase,
     waitingForSubagents,
     hasTraceOrRounds,
     toolCalls,
@@ -1159,7 +1162,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       const fast = options?.userArtifacts && !Array.isArray(options.userArtifacts)
         && options.userArtifacts.computerUseFast === true;
       if (activeId && !fast && !options?.taskOrchestratorRunId && !options?.powerMode
-        && !options?.collaborationMode && !options?.orchestrationProfile) {
+        && !options?.collaborationMode && !options?.orchestrationProfile && !options?.workerRoutes) {
         const view = timeline.get(activeId);
         const continuing = !!(options?.interactionContinuation || options?.resumeCheckpointId);
         const owner = continuing && options?.continuationUserMessageId;
@@ -1624,15 +1627,28 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   const activeIsStreaming = shouldShowLivePreview && isStreaming;
   const activeToolCalls = shouldShowLivePreview ? toolCalls : [];
   const latestPersistedTaskRun = taskRuns.length > 0 ? taskRuns[taskRuns.length - 1] : null;
+  // Only the bounded task summaries accompany a conversation page. Read
+  // the full trace on demand, never fetch a journal per visible message.
+  const recentAdvisorReviews = useMemo(() => {
+    const reviews = new Map<string, AdvisorReview>();
+    for (const run of taskRuns) {
+      if (run.conversationId !== activeId) continue;
+      const review = !Array.isArray(run.artifacts) && readAdvisorReview(run.artifacts?.advisorReview);
+      if (review) reviews.set(run.turnId, review);
+      else reviews.delete(run.turnId);
+    }
+    return reviews;
+  }, [taskRuns, activeId]);
   const activeTaskRun = isViewingStreamingConversation
     ? (streamTaskRun ?? latestPersistedTaskRun)
     : latestPersistedTaskRun;
   // A controller wait and the first answer token arrive independently of
   // task snapshots. Prefer them over a stale reasoning phase.
+  const visiblePhase = advisorPhase ?? (hasAnswer ? 'generating' : null);
   const taskPhase = activeIsStreaming && waitingForSubagents
     ? 'waiting_for_subagents'
-    : activeIsStreaming && hasAnswer && !['reviewing', 'approval', 'finalizing', 'cancelling'].includes(activeTaskRun?.phase ?? '')
-      ? 'generating'
+    : activeIsStreaming && visiblePhase && !['approval', 'finalizing', 'cancelling'].includes(activeTaskRun?.phase ?? '')
+      ? visiblePhase
       : activeTaskRun?.phase ?? null;
   const activeTaskEvents = shouldShowLivePreview ? streamTaskEvents : [];
   const activeTurnTiming = shouldShowLivePreview
@@ -1798,6 +1814,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     loadLatestMessages,
     loadTurnDetails,
     taskRun: activeTaskRun,
+    recentAdvisorReviews,
     taskEvents: activeTaskEvents,
     turnTiming: activeTurnTiming,
     conversations,

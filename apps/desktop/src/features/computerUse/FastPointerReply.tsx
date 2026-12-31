@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useReducedMotionPreference } from '../../lib/uiMotion';
 import { adjustLook, replyLookStyle, type ReplyLook, type OverlayEdit } from './replyAppearance';
 import { compactControlReply as shortReply, visibleControlReply } from './fastReply';
 import { afterVisibleText, type CommandTiming } from './fastTiming';
@@ -22,12 +23,12 @@ const segmenter = Segmenter ? new Segmenter(undefined,{granularity:'grapheme'}) 
 // Retain the visible prefix as tokens arrive. A corrected or interrupted
 // answer drops its superseded suffix before the browser can paint it.
 function TypedReply({text,look}:{text:string;look?:ReplyLook}) {
+  const reduced = useReducedMotionPreference();
   const units = useMemo(()=>segmenter ? Array.from(segmenter.segment(text),s=>s.segment) : Array.from(text),[text]);
   const current = useRef<string[]>([]);
   const lastAdvance = useRef(0);
   const [length,setLength] = useState(0);
   useLayoutEffect(()=>{
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let count=0;
     while(count<current.current.length && units[count]===current.current[count]) count++;
     // A token can arrive every frame. Restarting the delay on each React
@@ -53,7 +54,7 @@ function TypedReply({text,look}:{text:string;look?:ReplyLook}) {
     paint();
     tick(performance.now());
     return ()=>cancelAnimationFrame(frame);
-  },[units]);
+  },[units,reduced]);
   return <span dir="auto" style={replyLookStyle(look)} data-remainder={units.slice(length).join('')} aria-label={text}>
     {units.slice(0,length).map((part,i)=><b key={i+part}>{part}</b>)}
   </span>;

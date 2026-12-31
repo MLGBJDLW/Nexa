@@ -7,6 +7,70 @@ availability, a vendor's advertised capabilities, and working inference with a
 particular account are separate evidence. Never retire a saved model merely
 because a request failed or an account-scoped list omitted it.
 
+## December 31, 2026 review
+
+At 01:23 UTC the public audit checked 2,830 entries across 129 endpoint and
+operation pairs. Counts include saved historical IDs and voices. All 14 public
+inventories responded. Of the other 115, 40 require credentials, 68 lack a
+supported operation inventory, six use other discovery methods and one requires
+a local runtime. The separate live voice catalog passed static checks for 48
+model assignments across seven protocols and two translation routes.
+
+| Operation | Endpoints | Entries | Public inventories |
+| --- | ---: | ---: | --- |
+| Chat | 43 | 1,671 | OpenRouter 491, Vercel 280, Qiniu 96, Friendli 4, ZenMux 175 |
+| Images | 9 | 136 | OpenRouter 67 |
+| Embeddings | 19 | 142 | OpenRouter 41, Jina 32 across operations |
+| Transcription | 23 | 119 | OpenRouter 40, Deepgram 15 |
+| Speech synthesis | 16 | 565 | OpenRouter 55, Deepgram 104 |
+| Decisions | 14 | 95 | OpenRouter 53 |
+| Video | 5 | 102 | OpenRouter 37 |
+
+- [Tencent's model table](https://cloud.tencent.com/document/product/1823/130051)
+  and [regional Chat Completions endpoints](https://cloud.tencent.com/document/product/1823/130079)
+  cover Kimi K3.2 Flash on the Guangzhou and Singapore routes for mainland
+  accounts. The international account and Token Plans retain separate rosters.
+  [Vercel](https://ai-gateway.vercel.sh/v1/models/moonshotai/kimi-k3.2-flash)
+  now reports 943,718 output tokens for its own route.
+- [Mainland](https://cloud.tencent.com/document/product/1823/133515) and
+  [international](https://www.tencentcloud.com/document/product/1300/81297)
+  TokenHub text embeddings share a 2,000-character limit per input. The
+  0.6B and 4B models have fixed dimensions of 1,024 and 2,560. Each endpoint
+  has its own credential scope and vector space. The VL models use a separate
+  protocol.
+- [Hy Decision Flash](https://cloud.tencent.com/document/product/1823/143067)
+  accepts 64 questions on the mainland text route. Its separate image asset
+  format is outside this adapter. [Baseten's five decision models](https://docs.baseten.co/inference/model-apis/decision-models)
+  use the same System One transport with a [512-option limit](https://docs.baseten.co/reference/inference-api/system-one).
+  Both providers require explicit selection.
+- Tencent retired [Hy3](https://www.tencentcloud.com/announce/detail/101632)
+  and [legacy role models](https://cloud.tencent.com/announce/detail/2602)
+  on December 30. The six affected records preserve saved IDs. Nexa leaves
+  migration to the user. The [Alibaba direct Kimi routes](https://help.aliyun.com/zh/model-studio/rate-limit)
+  carry a January 1 warning. OpenRouter lists January 8 for the four free
+  [Perplexity Decider routes](https://openrouter.ai/perplexity/pplx-decider-flash-v1.3:free)
+  and March 30 for [Sonnet 4.5](https://openrouter.ai/anthropic/claude-sonnet-4.5).
+
+The [OpenRouter inventory](https://openrouter.ai/api/v1/models) still differs
+from individual backends. Of 133 parameter or limit differences checked by
+model ID, 109 returned serving endpoints. None of the extra parameters was
+common to all serving endpoints for its model. Five additional restricted
+listings had no confirmed serving endpoint. OpenRouter reports no provider
+since December 30 for [Recraft V2](https://openrouter.ai/recraft/recraft-v2)
+and [free Nemotron 3.5 Embed 8B](https://openrouter.ai/nvidia/nemotron-3.5-embed-8b:free).
+Both IDs returned 404 and leave the active picker without an automatic
+replacement. Other missing IDs, same-day expiration notices and Qiniu
+relistings remain subject to review. The OpenRouter realtime inventory
+required authentication.
+
+Read-only discovery returned nine visible Codex models and 30 Copilot models,
+29 enabled. The [ACP directory](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
+matched 45 supported agent IDs after refreshing Amp, Kimchi, Kimi Code,
+Qoder and Qwen Code. The ten binary digests matched publisher releases and
+the three npm package versions had published integrity metadata. Ollama,
+LM Studio and Strata were offline at their default addresses. No paid
+inference or model download ran.
+
 ## December 29, 2026 review
 
 At 04:50 UTC the [public audit](../../eval/provider-review-2026-12-29.json)

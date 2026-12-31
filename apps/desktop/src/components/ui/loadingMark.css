@@ -85,6 +85,14 @@ svg.animate-spin:is(.lucide-loader-circle, .lucide-loader, .lucide-loader-2) > *
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :where(html:not([data-nexa-motion])) .nexa-skeleton::after { animation: none; display: none; }
+  :where(html:not([data-nexa-motion])) svg.animate-spin:is(.lucide-loader-circle, .lucide-loader, .lucide-loader-2) {
+    animation: none;
+    mask-image: url('./loadingGlyph.svg');
+  }
+}
+
+:where(html[data-nexa-motion="reduce"]) {
   .nexa-skeleton::after { animation: none; display: none; }
   svg.animate-spin:is(.lucide-loader-circle, .lucide-loader, .lucide-loader-2) {
     animation: none;

@@ -156,7 +156,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       switch (method) {
         case 'chat.fleet':
           actions.push({ method, params });
-          value = [{ id:'run-1', conversationId:'chat-1', title:'Prepare board brief', status:'running', phase:'tooling', workers:1 }];
+          value = [{ id:'run-1', conversationId:'chat-1', title:'Prepare board brief', status:'running', phase:'tooling', workers:1, workerNames:['Atlas'] }];
           break;
         case 'workspace.exchange':
           actions.push({ method, params });
@@ -679,6 +679,7 @@ for (const sharing of [true, false]) {
       await expect(sheet).toContainText('owning desktop');
     } else {
       await expect(sheet).toContainText('Prepare board brief');
+      await expect(sheet).toContainText('Atlas');
       expect(app.counts().actions.filter(item => item.method === 'workspace.exchange')).toHaveLength(0);
     }
     await page.keyboard.press('Escape');
@@ -1145,6 +1146,18 @@ test('phone keeps replies and tools in order and the composer opaque with a cust
   const app = await fixture(page);
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   await selectControl(page.getByLabel('Conversation', { exact:true }), 'chat-1');
+  const review = page.getByTestId('advisor-review');
+  const receipt = {slot:'analyst',model:'long-model-'.repeat(9),provider:'example',tokens:0};
+  app.emit('status', {code:'moa_review_started', advisorReview:{reviewId:'review',receipts:[{...receipt,status:'running'}]}});
+  await expect(review).toContainText('Running');
+  app.emit('status', {code:'moa_review_finished', advisorReview:{reviewId:'review',
+    receipts:[{...receipt,status:'completed',summary:'Inspect the totals.'}]}});
+  await expect(review).toContainText('Inspect the totals.');
+  await expect(review).toHaveCount(1);
+  await expect.poll(() => review.evaluate(element => element.getBoundingClientRect().bottom <=
+    document.querySelector('[data-testid="remote-composer"]')!.getBoundingClientRect().top)).toBe(true);
+  await review.locator('[data-advisor="analyst"] summary').click();
+  await expect(review.locator('p[dir="auto"]')).toBeVisible();
   app.emit('outputSnapshot', { blockId:'before', channel:'answer', text:'I will inspect the report.' });
   app.emit('toolCompleted', { run: { callId:'note-1', toolName:'update_scratchpad', status:'completed', content:'Saved handoff notes' } });
   app.emit('toolStarted', { run: { callId:'read-1', toolName:'read_file', status:'running', arguments:'{"path":"report.md"}' } });

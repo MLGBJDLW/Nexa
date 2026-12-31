@@ -934,8 +934,30 @@ impl AgentExecutor {
                 .tools
                 .workspace()
                 .is_some_and(|workspace| !workspace.roots.is_empty());
+        let worker_prompt = if self.config.request_kind == AgentRequestKind::MainAgentStep
+            && resumed_execution.is_none()
+            && (self.tools.contains("spawn_subagent")
+                || self.tools.contains("spawn_subagent_batch"))
+        {
+            Some(match conversation_id.zip(turn_id) {
+                Some((chat, turn)) => db
+                    .displayed_turn_request(chat, turn)
+                    .map(|text| privacy_lease.policy.redact_text(&text))
+                    .unwrap_or_default(),
+                None if matches!(user_parts.as_slice(), [ContentPart::Text { .. }]) => {
+                    user_query_text_for_tools.clone()
+                }
+                None => String::new(),
+            })
+        } else {
+            None
+        };
         let goal_objective = goal_run.as_deref().map(|run| {
-            let text = run.routing_objective(&user_query_text_for_tools);
+            let text = run.routing_objective(
+                worker_prompt
+                    .as_deref()
+                    .unwrap_or(&user_query_text_for_tools),
+            );
             privacy_lease.policy.project_text(&text).into_owned()
         });
         let routing_objective = goal_objective
@@ -951,6 +973,9 @@ impl AgentExecutor {
                     .then_some(self.config.delegated_task.as_deref())
                     .flatten()
             })
+            .or(worker_prompt
+                .as_deref()
+                .filter(|text| !text.trim().is_empty()))
             .unwrap_or(user_query_text_for_tools.as_str());
         // A filesystem workspace is tool authority, not an indexed evidence
         // collection. Conflating them made ordinary questions demand RAG
@@ -1046,6 +1071,12 @@ impl AgentExecutor {
             }
             None => build_plan(),
         };
+        if worker_prompt.as_deref().is_some_and(|text| {
+            text.trim().is_empty() || crate::intelligence::worker_preference(text) == Some(false)
+        }) {
+            task_plan.delegation.mode = crate::intelligence::DelegationMode::Disabled;
+            task_plan.delegation.max_workers = 0;
+        }
         let orchestration_policy = resolve_orchestration_profile(OrchestrationProfileInput {
             profile: self.config.orchestration_profile,
             custom: self.config.custom_orchestration.clone(),
@@ -1182,6 +1213,27 @@ impl AgentExecutor {
             source_scope.clone()
         };
         use crate::workflow_verification::CaptureMode;
+        // The host tracks detached workers to final receipts. With that
+        // capability, advisory discovery can overlap the parent's first
+        // request instead of putting an entire worker batch before it.
+        let parallel_opening = !is_execution_resume
+            && self.config.request_kind == AgentRequestKind::MainAgentStep
+            && !self.config.execution_mode.is_plan()
+            && !action_reconciliation.blocks_interactive_input()
+            && self.tools.contains("spawn_subagent")
+            && self
+                .tools
+                .delegation_completion()
+                .is_some_and(|owner| !owner.started())
+            && self.provider.permits_client_tools(model)
+            && !task_plan
+                .interaction_requirements
+                .requires_completion_gate()
+            && !task_plan.interaction_requirements.browser_observation
+            && !task_plan.interaction_requirements.desktop_interaction
+            && workflow_ir
+                .as_mut()
+                .is_some_and(|workflow| workflow.detach_initial_reconnaissance());
         let verification_capture =
             crate::workflow_verification::Capture::new(self.cancel_token.clone());
         let capture_execution_source = |mode| {
@@ -1299,30 +1351,91 @@ impl AgentExecutor {
         let tools_allowed_initially = !answer_only_bar
             && turn_budget.can_dispatch_tool_round()
             && self.provider.permits_client_tools(model);
+        let plain_chat = self.config.request_kind == AgentRequestKind::MainAgentStep
+            && route_plan.kind == AgentRouteKind::DirectResponse
+            && !is_execution_resume
+            && goal_run.is_none()
+            && !explicit_research
+            && !self.config.execution_mode.is_plan()
+            && matches!(user_parts.as_slice(), [ContentPart::Text { .. }])
+            && auto_loaded_skills.is_empty();
+        let independent = plain_chat && route::independent_question(&user_query_text_for_tools);
+        // No changes to available tools, approval or model settings. Leave
+        // discovery resident for unexpected follow-ups and steering.
+        let compact_chat = plain_chat
+            && tools_allowed_initially
+            && !self.config.power_mode.is_nexus()
+            && (independent || !self.config.assigned_workers.any())
+            && model_tool_registry.contains("tool_search")
+            && (independent
+                || (!has_sources
+                    && !expose_model_task_plan
+                    && route_plan.requirements.signals.is_empty()
+                    && route_plan.requirements.active_categories.len() == 1));
+        let mut review_timing = if independent {
+            crate::mixture_of_agents::ReviewTiming::Defer
+        } else if matches!(
+            route_plan.kind,
+            AgentRouteKind::WebLookup
+                | AgentRouteKind::CodebaseOperation
+                | AgentRouteKind::InteractionOperation
+                | AgentRouteKind::FileOperation
+                | AgentRouteKind::SourceManagement
+        ) {
+            crate::mixture_of_agents::ReviewTiming::AfterTool
+        } else {
+            crate::mixture_of_agents::ReviewTiming::Immediate
+        };
         self.seed_prompt_cache_from_previous_turn(db, conversation_id, turn_id);
         let previous_tool_names = self.previous_cache_tool_names(model, &cache_profile);
-        let cache_stable_tool_surface =
-            if fast_control || !tools_allowed_initially || layout.allow_dynamic_tool_visibility {
-                None
-            } else {
-                Some(
-                    match prompt_layout::restore_cache_stable_tool_surface(
+        let cache_stable_tool_surface = if compact_chat {
+            let mut surface = prompt_layout::CacheStableToolSurface {
+                mode: prompt_layout::CacheStableToolSurfaceMode::StableResidentDynamic,
+                definitions: model_tool_registry
+                    .definition("tool_search")
+                    .into_iter()
+                    .collect(),
+            };
+            let (count, tokens) = prompt_layout::cache_stable_tool_surface_limits(
+                model,
+                effective_context_capacity,
+                max_response_tokens,
+            );
+            if !prompt_layout::tool_surface_fits_cache_stable_limits(
+                model,
+                &surface.definitions,
+                count,
+                tokens,
+            ) {
+                surface = prompt_layout::select_cache_stable_tool_surface(
+                    model_tool_registry,
+                    model,
+                    effective_context_capacity,
+                    max_response_tokens,
+                )?;
+            }
+            Some(surface)
+        } else if fast_control || !tools_allowed_initially || layout.allow_dynamic_tool_visibility {
+            None
+        } else {
+            Some(
+                match prompt_layout::restore_cache_stable_tool_surface(
+                    model_tool_registry,
+                    model,
+                    effective_context_capacity,
+                    max_response_tokens,
+                    &previous_tool_names,
+                ) {
+                    Some(surface) => surface,
+                    None => prompt_layout::select_cache_stable_tool_surface(
                         model_tool_registry,
                         model,
                         effective_context_capacity,
                         max_response_tokens,
-                        &previous_tool_names,
-                    ) {
-                        Some(surface) => surface,
-                        None => prompt_layout::select_cache_stable_tool_surface(
-                            model_tool_registry,
-                            model,
-                            effective_context_capacity,
-                            max_response_tokens,
-                        )?,
-                    },
-                )
-            };
+                    )?,
+                },
+            )
+        };
         let effective_dynamic_tool_visibility = !fast_control
             && tools_allowed_initially
             && cache_stable_tool_surface
@@ -1363,6 +1476,20 @@ impl AgentExecutor {
         } else {
             model_tool_registry.definitions()
         };
+        // On chat-only hosts the skill manager may be the only offered
+        // operation. With no matching skills, don't turn a simple follow-up
+        // into a paid catalog lookup. Explicit skill requests keep the tool.
+        if plain_chat
+            && skills.is_empty()
+            && !has_sources
+            && !expose_model_task_plan
+            && !user_query_text_for_tools
+                .to_ascii_lowercase()
+                .contains("skill")
+            && !user_query_text_for_tools.contains("技能")
+        {
+            tool_defs.retain(|tool| tool.name != "manage_skill");
+        }
         if desktop_intent == crate::nexa_mode::DesktopIntent::Guide {
             for tool in &mut tool_defs {
                 if tool.name == "computer_use" {
@@ -1382,8 +1509,16 @@ impl AgentExecutor {
             } else {
                 None
             };
+        let assigned = self.config.request_kind == AgentRequestKind::MainAgentStep
+            && !self.config.execution_mode.is_plan()
+            && self.tools.contains("spawn_subagent")
+            && (self.config.assigned_workers.any()
+                || task_plan.delegation.mode == crate::intelligence::DelegationMode::Recommended);
         if tools_allowed_initially
-            && (self.config.power_mode.is_nexus() || self.config.orchestration_profile.is_ultra())
+            && !compact_chat
+            && (assigned
+                || self.config.power_mode.is_nexus()
+                || self.config.orchestration_profile.is_ultra())
         {
             // Nexus orchestration must be available on the first model step.
             // Leaving delegation behind dynamic discovery made the high-power
@@ -1999,7 +2134,11 @@ impl AgentExecutor {
             model,
             max_response_tokens,
             self.config.context_window,
-            if offer_index { skills } else { &[] },
+            if offer_index && !(independent && compact_chat) {
+                skills
+            } else {
+                &[]
+            },
             auto_loaded_skills,
             &tool_defs,
             context::PrepareMessagesOptions {
@@ -2192,6 +2331,7 @@ impl AgentExecutor {
             && turn_budget.tool_rounds_used() == 0
             && route_plan.kind == AgentRouteKind::KnowledgeRetrieval
             && !user_query_text.is_empty()
+            && !self.user_steering_pending()
             && turn_budget.can_dispatch_tool_round();
         if prefetch_enters_dispatch {
             turn_budget.persist_admission(db, turn_id)?;
@@ -2325,8 +2465,8 @@ impl AgentExecutor {
         // controller action compiled from Workflow IR, including retries for
         // failed workers, not a suggestion that depends on the model deciding
         // to delegate.
-        let automatic_reconnaissance = (self.config.power_mode.is_nexus()
-            || self.config.orchestration_profile.is_ultra())
+        let automatic_reconnaissance = !parallel_opening
+            && (self.config.power_mode.is_nexus() || self.config.orchestration_profile.is_ultra())
             && !self.config.execution_mode.is_plan()
             && self.config.request_kind == AgentRequestKind::MainAgentStep
             && !matches!(
@@ -2343,7 +2483,10 @@ impl AgentExecutor {
                 .definition("spawn_subagent_batch")
                 .map(|tool| tool.parameters)
                 .unwrap_or_default();
-            while turn_budget.can_dispatch_tool_round() {
+            while turn_budget.can_dispatch_tool_round()
+                && !self.cancel_token.is_cancelled()
+                && !self.user_steering_pending()
+            {
                 check_delegated_action_recovery!();
                 let Some(arguments) =
                     workflow_ir.scoped_reconnaissance_batch(&task_plan.objective, &batch_schema)
@@ -2651,6 +2794,56 @@ impl AgentExecutor {
         let mut contaminated_sample_retries = 0u8;
         let mut clean_final_retry_active = false;
         let mut next_step_purpose = TurnStepPurpose::Normal;
+        // A compiled reconnaissance wave already owns its worker jobs. For
+        // shorter assigned tasks, queue independent read-only work through
+        // the same dispatcher, then let the actor start without waiting.
+        let mut assigned_calls = if (assigned || parallel_opening)
+            && turn_budget
+                .remaining_tool_rounds()
+                .is_none_or(|left| left > 1)
+            && tools_allowed_initially
+            && !is_execution_resume
+            && !independent
+            && !action_reconciliation.blocks_interactive_input()
+            && !workflow_ir.as_ref().is_some_and(|workflow| {
+                workflow.nodes.iter().any(|node| {
+                    node.origin == crate::workflow_ir::WorkflowNodeOrigin::RuntimeReconnaissance
+                })
+            })
+            && !self
+                .tools
+                .delegation_completion()
+                .is_some_and(|owner| owner.started())
+        {
+            tool_defs
+                .iter()
+                .find(|tool| tool.name == "spawn_subagent")
+                .map(|spawn| {
+                    if parallel_opening {
+                        let mut opening = task_plan.clone();
+                        opening.delegation.mode = crate::intelligence::DelegationMode::Recommended;
+                        // Both existing wave roles are preserved. The host
+                        // applies any pinned accounts when admitting them.
+                        crate::workflow_ir::assigned_worker_calls(
+                            &opening,
+                            Default::default(),
+                            spawn,
+                        )
+                    } else {
+                        crate::workflow_ir::assigned_worker_calls(
+                            &task_plan,
+                            self.config.assigned_workers,
+                            spawn,
+                        )
+                    }
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(calls) = orchestration_policy.max_calls_per_turn {
+            assigned_calls.truncate(calls as usize);
+        }
         let mut join_before_sample = false;
         let mut final_answer_hygiene_scope =
             FinalAnswerHygieneScope::from_user_text(user_query_text);
@@ -2677,16 +2870,13 @@ impl AgentExecutor {
             // Keep parallel work possible. Only a proposed final answer or
             // the reserved synthesis step requires a blocking join. Collect
             // already-finished results before spending another model call.
-            let mut join_steering = None;
             if delegation::outstanding(&self.tools) {
                 let wait = std::mem::take(&mut join_before_sample) || !step_permit.allows_tools();
                 let receipts = tokio::select! {
                     biased;
                     _ = self.cancel_token.cancelled() => None,
-                    Some(input) = self.wait_for_steering_message(), if wait && step_permit.allows_tools() => {
-                        join_steering = Some(input);
-                        None
-                    }
+                    // Even a reserved synthesis step must accept corrections.
+                    _ = self.wait_for_user_steering(), if wait => None,
                     result = delegation::collect(&self.tools, &tx, wait) => result?,
                 };
                 check_cancelled!(
@@ -2698,10 +2888,18 @@ impl AgentExecutor {
                 check_delegated_action_recovery!();
                 if let Some(receipts) = receipts {
                     privacy_lease.ensure_current()?;
-                    messages.push(Message::text(
-                        Role::User,
-                        privacy_lease.policy.project_text(&receipts).into_owned(),
-                    ));
+                    review_timing = crate::mixture_of_agents::ReviewTiming::Immediate;
+                    messages.push(
+                        Message::text(
+                            Role::User,
+                            privacy_lease.policy.project_text(&receipts).into_owned(),
+                        )
+                        .with_prompt_cache_hint(
+                            crate::llm::PromptStability::Replayable,
+                            crate::llm::CacheBoundaryHint::StableEvidenceEnd,
+                        )
+                        .with_prompt_lifetime(crate::llm::PromptLifetime::Step),
+                    );
                 }
             }
             let steering_texts = {
@@ -2714,10 +2912,15 @@ impl AgentExecutor {
                     sort_order: &mut sort_order,
                     privacy_cfg: &privacy_cfg,
                 };
-                self.drain_steering_messages_from(&mut messages, &mut steering_ctx, join_steering)
+                let corrections = self.collect_steering_messages(None);
+                self.apply_steering_messages(&mut messages, &mut steering_ctx, corrections)
                     .await
             };
             if !steering_texts.is_empty() {
+                // Re-evaluate a correction on its own terms. An initial
+                // greeting cannot keep a later substantive steer unreviewed.
+                review_timing = crate::mixture_of_agents::ReviewTiming::Immediate;
+                assigned_calls.clear();
                 browser_review = Default::default();
                 sole_button = None;
                 browser_report = false;
@@ -3290,7 +3493,14 @@ impl AgentExecutor {
                 // This job cannot issue tokens, launch or affect the desktop.
                 tokio::task::spawn_blocking(crate::tools::desktop_app_catalog::AppIndex::cached);
             }
-            let controller_step = browser_tab.is_some()
+            let start_assigned = !assigned_calls.is_empty()
+                && !force_answer_only
+                && !suppress_tools_for_step
+                && step_permit.allows_tools()
+                && !self.user_steering_pending()
+                && !self.cancel_token.is_cancelled();
+            let controller_step = start_assigned
+                || browser_tab.is_some()
                 || read.is_some()
                 || controller_view
                 || marker.is_some()
@@ -3384,7 +3594,16 @@ impl AgentExecutor {
             });
             #[cfg(not(all(windows, feature = "desktop-control")))]
             let search_review: Option<u64> = None;
-            let model_step_result = if let Some(tab) = &browser_tab {
+            let model_step_result = if start_assigned {
+                privacy_lease.ensure_current()?;
+                Ok(model_step::fast_controller_step(
+                    model_step::ControllerStep::AssignedWorkers(std::mem::take(
+                        &mut assigned_calls,
+                    )),
+                    model,
+                    prepared_context,
+                ))
+            } else if let Some(tab) = &browser_tab {
                 // Only a read is synthesized. The ordinary tool dispatcher
                 // owns approval, cancellation, the tab lease and the budget.
                 privacy_lease.ensure_current()?;
@@ -3504,7 +3723,32 @@ impl AgentExecutor {
                     last_prompt_tokens: &mut last_prompt_tokens,
                     last_context_breakdown: &mut last_context_breakdown,
                 }));
-                crate::llm::transport::inference_lane(background, step).await
+                let inference = crate::llm::transport::inference_lane(background, step);
+                if self.config.collaboration_mode.is_moa() {
+                    let timing = if awaiting_workers {
+                        // Avoid serializing a review in front of the actor
+                        // while independent workers can still return evidence.
+                        crate::mixture_of_agents::ReviewTiming::WorkersPending
+                    } else {
+                        review_timing
+                    };
+                    let (result, reviews) = crate::mixture_of_agents::capture_reviews(
+                        timing,
+                        context_window
+                            .context_budget()
+                            .map(|tokens| tokens.saturating_sub(estimated_prompt)),
+                        inference,
+                    )
+                    .await;
+                    persisted_trace_items.extend(
+                        reviews
+                            .into_iter()
+                            .map(super::trace_builder::advisor_trace_item),
+                    );
+                    result
+                } else {
+                    inference.await
+                }
             };
             let controls = control_offer.map(|offer| offer.restore(&mut tool_defs));
             let model_step = match model_step_result {
@@ -3550,6 +3794,8 @@ impl AgentExecutor {
                     steering_texts: corrections,
                 } => {
                     if !corrections.is_empty() {
+                        review_timing = crate::mixture_of_agents::ReviewTiming::Immediate;
+                        assigned_calls.clear();
                         #[cfg(all(windows, feature = "desktop-control"))]
                         follow.take();
                         if let Some(run) = goal_run.as_deref_mut() {
@@ -4475,6 +4721,7 @@ impl AgentExecutor {
             provider_turn_envelope.privacy_fingerprint =
                 Some(privacy_lease.policy.fingerprint().to_owned());
             assistant_msg.set_provider_turn(provider_turn_envelope);
+            let assistant_position = messages.len();
             messages.push(assistant_msg.clone());
             if let Some(choice) = control_choice {
                 verified_tool_calls.bind_control(choice);
@@ -4637,7 +4884,7 @@ impl AgentExecutor {
                         continue;
                     }
                 }
-                let steering_messages = self.collect_steering_messages(None).await;
+                let steering_messages = self.collect_steering_messages(None);
                 let has_effective_steering = steering_messages
                     .iter()
                     .any(Self::steering_message_has_effective_content);
@@ -4675,6 +4922,8 @@ impl AgentExecutor {
                     .await
                 };
                 if !steering_texts.is_empty() {
+                    review_timing = crate::mixture_of_agents::ReviewTiming::Immediate;
+                    assigned_calls.clear();
                     if let Some(run) = goal_run.as_deref_mut() {
                         run.invalidate_proposal();
                     }
@@ -4938,6 +5187,26 @@ impl AgentExecutor {
                         }
                         continue;
                     }
+                }
+                // Completion checks can outlive the original draft. Preserve
+                // their receipts, but do not commit a stale answer or goal.
+                if self.user_steering_pending() {
+                    self.persist_steered_assistant_draft(
+                        assistant_turn::AssistantTurnPersistenceContext {
+                            db,
+                            conversation_id,
+                            turn_id,
+                            model,
+                            route_kind: route_plan.kind,
+                            persisted_trace_items: &mut persisted_trace_items,
+                            sort_order: &mut sort_order,
+                        },
+                        &assistant_msg,
+                        assistant_reasoning_content,
+                        &iteration_thinking,
+                    );
+                    next_step_purpose = TurnStepPurpose::Recovery;
+                    continue 'react_loop;
                 }
                 let mut goal_completion = None;
                 if let Some(run) = goal_run.as_deref_mut() {
@@ -5403,6 +5672,17 @@ impl AgentExecutor {
             };
             next_controls = dispatch_outcome.controls;
             let dispatch_summaries = dispatch_outcome.summaries;
+            if start_assigned {
+                // Keep controller receipts in the journal. On the wire these
+                // are host observations, never a fabricated Gemini signature
+                // or reasoning-bearing tool exchange from the acting model.
+                delegation::project_assigned_workers(
+                    &mut messages,
+                    assistant_position,
+                    &tool_calls,
+                    &dispatch_summaries,
+                );
+            }
             // A stale or unverified binding must never turn into a second,
             // unbound attempt. Reconciliation may still need a fresh view.
             #[cfg(all(windows, feature = "desktop-control"))]

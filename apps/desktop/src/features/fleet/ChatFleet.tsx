@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { invoke } from '@tauri-apps/api/core';
 import { Activity, ArrowUpRight, ClipboardCheck, GitBranch, Globe, Layers3, MessageCircleQuestion } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+import { workerNames, workerReceipt } from '../../lib/workerLabels';
 import { useAttentionInbox } from '../../lib/useAttentionInbox';
 import { runAppCommand } from '../../lib/appCommands';
 import type { Conversation } from '../../types/conversation';
@@ -85,8 +86,9 @@ export function ChatFleet({ context, conversationId, consulting, liveWorkers, st
   const leases = worktree.value ?? [];
   const runChats = new Map([...running].filter(id => id === conversationId || projectChats.has(id)).map(id => [id, projectChats.get(id)?.title || id]));
   const workerCounts = new Map<string, number>();
-  for (const { run, conversationTitle, subtaskRunning } of activeRuns.value?.active ?? []) {
-    runChats.set(run.conversationId, conversationTitle || run.title);
+  for (const { run, conversationTitle, subtaskRunning, workerNames: names } of activeRuns.value?.active ?? []) {
+    const workers = run.conversationId === conversationId ? '' : workerNames(names);
+    runChats.set(run.conversationId, [conversationTitle || run.title, workers].filter(Boolean).join(' · '));
     workerCounts.set(run.conversationId, (workerCounts.get(run.conversationId) ?? 0) + subtaskRunning);
   }
   workerCounts.set(conversationId, Math.max(liveWorkers.length, workerCounts.get(conversationId) ?? 0));
@@ -150,7 +152,7 @@ export function ChatFleet({ context, conversationId, consulting, liveWorkers, st
     </FleetLane>}
     {runChats.size > 0 && <FleetLane title={t('taskCenter.running')} icon={<Activity size={15}/>} count={runningCount}>
       {[...runChats].map(([id, title]) => <Link key={id} to={'/chat/' + encodeURIComponent(id)} onClick={close}
-        className="block truncate rounded-lg border border-border px-3 py-2 text-sm hover:bg-surface-2">{title}</Link>)}
+        className="block truncate rounded-lg border border-border px-3 py-2 text-sm hover:bg-surface-2">{workerReceipt(title, t('chat.helperDefaultLabel'))}</Link>)}
     </FleetLane>}
     {leases.length > 0 && <FleetLane title={t('chat.worktreeTitle')} icon={<GitBranch size={15}/>} count={leases.length}>
       {leases.map(lease => lease.conversationId === conversationId

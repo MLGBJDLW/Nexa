@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Link } from 'react-router';
 import { ArrowLeft, Check, ChevronRight, Search, ShieldCheck, Users, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
-import { desktopModelChoices } from '../../features/models/desktopModelChoices';
+import { desktopModelChoices, subscriptionModelUnavailable } from '../../features/models/desktopModelChoices';
+import { credentialFingerprint } from '../../lib/credentialFingerprint';
 import { workerJobs, type WorkerJob, type WorkerRoute, type WorkerRoutes } from '../../lib/agentChatRequest';
 import type { AgentConfig } from '../../types/conversation';
+import { WindowedRows } from '../WindowedRows';
 
 type Profile = {
   connectionId: string;
@@ -17,6 +19,26 @@ type Profile = {
   models?: string[];
 };
 type Entry = { connection: AgentConfig; profile?: Profile };
+
+// Team library and worker roles read the same local bindings. No credentials,
+// isolation grants or live agent sessions are stored here.
+let workerCatalog: { key: string; until: number; rows?: Profile[]; pending?: Promise<Profile[]> } | undefined;
+function readWorkerCatalog(key: string) {
+  if (workerCatalog?.key === key) {
+    if (workerCatalog.pending) return workerCatalog.pending;
+    if (workerCatalog.rows && workerCatalog.until > Date.now()) return Promise.resolve(workerCatalog.rows);
+  }
+  const entry: NonNullable<typeof workerCatalog> = { key, until: 0 };
+  workerCatalog = entry;
+  const pending = invoke<Profile[]>('worker_route_catalog_cmd').then(rows => {
+    if (!Array.isArray(rows)) throw new Error('Invalid worker catalog');
+    entry.rows = rows;
+    entry.until = Date.now() + 30_000;
+    return rows;
+  }).finally(() => { entry.pending = undefined; });
+  entry.pending = pending;
+  return pending;
+}
 
 const names = {
   general: 'chat.workerGeneral',
@@ -30,6 +52,7 @@ const action = 'rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-surfac
 function matches(profile: Profile, pick: WorkerRoute) {
   return !profile.reason && profile.binding === pick.binding && profile.connectionId === pick.connectionId
     && profile.provider === pick.provider && (profile.providerEndpointId ?? null) === pick.providerEndpointId
+    && !subscriptionModelUnavailable(pick)
     && (profile.runtime !== 'acp' || !!profile.models?.includes(pick.model));
 }
 
@@ -42,6 +65,7 @@ function WorkerModelList({entry, selected, onChoose}: {
   const {connection, profile} = entry;
   const [filter, setFilter] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const lastRefresh = useRef(0);
   const [catalog, setCatalog] = useState<{id:string;name:string}[]>();
   const [failed, setFailed] = useState(false);
   const [unavailable, setUnavailable] = useState<'chat.workerProgram'|'chat.workerSandbox'|'chat.roleUnavailable'>();
@@ -66,7 +90,11 @@ function WorkerModelList({entry, selected, onChoose}: {
       }).catch(()=>{if(current)setFailed(true);});
       return ()=>{current=false;};
     }
-    void desktopModelChoices(connection.id, refresh > 0).then(result => {
+    const force = refresh !== lastRefresh.current;
+    lastRefresh.current = refresh;
+    const cached = !force && desktopModelChoices.peek(connection.id);
+    if (cached) setCatalog(cached.models.filter(model => model.available !== false));
+    void desktopModelChoices(connection.id, force).then(result => {
       if (!current) return;
       setCatalog(result.models.filter(model => model.available !== false));
       setFailed(!result.discoverySucceeded && result.models.length === 0);
@@ -74,7 +102,7 @@ function WorkerModelList({entry, selected, onChoose}: {
     return () => { current = false; };
   }, [connection.id, profile, refresh]);
   const query = filter.trim().toLowerCase();
-  const models = catalog?.filter(m => (m.id+' '+m.name).toLowerCase().includes(query));
+  const models = useMemo(() => query ? catalog?.filter(m => (m.id+' '+m.name).toLowerCase().includes(query)) : catalog, [catalog, query]);
   if (!profile?.binding || profile.reason) return <p className="p-2 text-xs">{t('chat.roleUnavailable')}</p>;
   const binding = profile.binding;
   return <>
@@ -88,7 +116,8 @@ function WorkerModelList({entry, selected, onChoose}: {
       {unavailable && <p role="status" className="px-2 py-1.5 leading-4 text-text-secondary">{t(unavailable)}</p>}
       {failed ? <button type="button" className={action} onClick={()=>setRefresh(value=>value+1)}>{t('common.retry')}</button>
         : !models?.length && <p className="px-2 py-3 text-xs text-text-tertiary">{t(models ? 'settings.modelSearchNoResults' : 'common.loading')}</p>}
-      {models?.map(({id,name}) => {
+      {models && <WindowedRows rows={models} rowKey={model => model.id} estimate={40}
+        pinnedIndex={models.findIndex(model => model.id === selected?.model)}>{({id,name}) => {
         const checked = selected?.model === id && selected.binding === binding;
         return <button type="button" key={id} data-model={id} aria-pressed={checked}
           className={row+' aria-pressed:text-accent'} onClick={()=>onChoose({
@@ -98,23 +127,27 @@ function WorkerModelList({entry, selected, onChoose}: {
           <span className="min-w-0 flex-1 truncate" title={id}>{name || id}{name && name !== id && <span className="block truncate text-[11px] text-text-tertiary">{id}</span>}</span>
           {checked && <Check size={14}/>}
         </button>;
-      })}
+      }}</WindowedRows>}
     </div>
   </>;
 }
 
 export function useWorkerCatalog(connections:AgentConfig[], enabled:boolean) {
-  const [profiles,setProfiles] = useState<Profile[] | null>();
+  const generation = useSyncExternalStore(desktopModelChoices.subscribe, desktopModelChoices.generation);
+  const key = useMemo(() => enabled ? JSON.stringify([generation, connections.map(c => [
+    c.id, c.provider, c.providerEndpointId, c.baseUrl, credentialFingerprint(c.apiKey ?? ''), c.model, c.updatedAt,
+  ])]) : '', [connections, enabled, generation]);
+  const [loaded, setLoaded] = useState<{ key: string; rows: Profile[] | null }>();
+  const profiles = loaded?.key === key ? loaded.rows : undefined;
   const [revision,refresh] = useState(0);
   useEffect(() => {
-    setProfiles(undefined);
-    if (!enabled) return;
+    if (!key) return;
     let current = true;
-    void invoke<Profile[]>('worker_route_catalog_cmd').then(rows => {
-      if (current) setProfiles(Array.isArray(rows) ? rows : null);
-    }).catch(()=>{if (current) setProfiles(null);});
+    void readWorkerCatalog(key).then(rows => {
+      if (current) setLoaded({key, rows});
+    }).catch(()=>{if (current) setLoaded({key, rows:null});});
     return ()=>{current = false;};
-  }, [connections, enabled, revision]);
+  }, [key, revision]);
   const entries = useMemo(() => connections.map(connection => ({
     connection, profile: profiles?.find(p => p.connectionId === connection.id && p.provider === connection.provider
       && (p.providerEndpointId ?? null) === (connection.providerEndpointId ?? null)),
@@ -169,7 +202,7 @@ export function WorkerAssignments({connections, applied, draft, setDraft, disabl
       <button type="button" className={row} onClick={back}><ArrowLeft size={14}/>
         <span className="truncate font-medium">{active?.connection.name ?? t(names[job])}</span>
       </button>
-      {active ? <WorkerModelList key={active.connection.id} entry={active} selected={routes[job]} onChoose={pick=>change(job,pick)}/> : <>
+      {active ? <WorkerModelList key={JSON.stringify([active.connection.id, active.profile?.binding])} entry={active} selected={routes[job]} onChoose={pick=>change(job,pick)}/> : <>
         <label className="flex items-center gap-2 rounded-md border border-border bg-surface-0 px-2 text-text-tertiary">
           <Search size={13}/>
           <input autoFocus value={query} aria-label={t('chat.workerSearch')} placeholder={t('chat.workerSearch')}

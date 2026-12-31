@@ -3,7 +3,7 @@ import { RewindableTool } from './ToolStepRewind';
 import type { ReactNode } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { save as showSaveDialog } from '@tauri-apps/plugin-dialog';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import {
   Bot,
@@ -56,7 +56,7 @@ import { McpResultView } from './McpResultView';
 import { useStreamTool } from '../../lib/useStreamSelector';
 import { interactionOperation, interactionPresentation } from '../../lib/streaming/interactionPresentation';
 export { extractToolVisualEvidence } from '../../lib/toolVisualEvidence';
-import { getSoftCollapseMotion } from '../../lib/uiMotion';
+import { useReducedMotionPreference as useReducedMotion, getSoftCollapseMotion } from '../../lib/uiMotion';
 import type { ToolCallEvent } from '../../lib/streaming/protocol';
 import {
   isPendingToolCallStatus,
@@ -69,7 +69,7 @@ import {
   getToolTitleTarget,
   isCommandExecutionTool,
 } from '../../lib/streaming/toolCardPresentation';
-import { extractPlanArtifact, extractVerificationArtifact } from '../../lib/taskArtifacts';
+import { extractPlanArtifact, extractSubtaskArtifacts, extractVerificationArtifact } from '../../lib/taskArtifacts';
 import {
   buildSubagentRun,
   extractSubagentBatchArtifact,
@@ -81,6 +81,7 @@ import { PlanPanel, VerificationPanel } from './TaskPanels';
 import type { ActivityEvent, ArtifactPayload, CapabilityOwner, ToolRenderKind, ToolRunCapabilities } from '../../types/conversation';
 import type { VerificationOverallStatus } from '../../lib/taskArtifacts';
 import { SubagentCard } from './SubagentCard';
+import { distinctWorkerLabels, workerReceipt, workerText } from '../../lib/workerLabels';
 import { QuestionRequestPanel } from './QuestionRequestPanel';
 import { extractQuestionRequest } from '../../lib/questionCards';
 import {
@@ -1353,7 +1354,7 @@ export const ToolCallCard = memo(function ToolCallCard({
     ? getStableFileChangeTarget(fileDiff, headerDiffStats) ?? argumentFileChangeStats?.target ?? null
     : null;
   const briefTargetOverride = isFileChangeRender ? (fileChangeTarget ?? '') : fileChangeTarget;
-  const briefLabel = mcpResult?.toolIdentity?.toolName ?? getToolBriefLabel(
+  const toolBriefLabel = mcpResult?.toolIdentity?.toolName ?? getToolBriefLabel(
     safeToolName,
     args,
     skillActivationName ?? briefTargetOverride,
@@ -1394,15 +1395,27 @@ export const ToolCallCard = memo(function ToolCallCard({
     [callId, safeToolName, args, status, content, isError, artifacts, activityEvents, parentRunActive],
   );
   const subagentBatch = useMemo(() => extractSubagentBatchArtifact(artifacts), [artifacts]);
+  const workerName = useMemo(() => {
+    if (subagentRun) return workerText(subagentRun.name);
+    if (!safeToolName.endsWith('_subagent')) return null;
+    const receipt = extractSubtaskArtifacts(artifacts)[0];
+    return workerText(receipt?.name, receipt?.label);
+  }, [subagentRun, safeToolName, artifacts]);
+  const briefLabel = workerName ? `${safeToolName} · ${workerName}`
+    : safeToolName.includes('subagent') ? workerReceipt(toolBriefLabel, t('chat.helperDefaultLabel')) : toolBriefLabel;
   const visibleSubagentBatchRuns = useMemo(() => {
-    if (safeToolName !== 'spawn_subagent_batch') return [];
+    if (safeToolName !== 'spawn_subagent_batch') return subagentBatch?.runs ?? [];
     const lifecycleRuns = projectSubagentLifecycleRuns(activityEvents);
     const runs = lifecycleRuns.length > 0 ? lifecycleRuns : subagentBatch?.runs ?? [];
-    return runs.map(run => run.status === 'running' && !(parentRunActive ?? isPending)
-      ? { ...run, runtimeState: 'unverified' as const }
-      : { ...run, runtimeState: run.status === 'running' ? 'live' as const : 'terminal' as const });
-  }, [activityEvents, isPending, parentRunActive, safeToolName, subagentBatch]);
+    const names = distinctWorkerLabels(runs.map(run => workerText(run.name, run.roleName, run.role, run.roleId) || t('chat.helperDefaultLabel')));
+    return runs.map((run, index) => ({
+      ...run, name: names[index], runtimeState: run.status !== 'running' ? 'terminal' as const
+        : (parentRunActive ?? isPending) ? 'live' as const : 'unverified' as const,
+    }));
+  }, [activityEvents, isPending, parentRunActive, safeToolName, subagentBatch, t]);
   const subagentJudgement = useMemo(() => extractSubagentJudgementArtifact(artifacts), [artifacts]);
+  const winners = distinctWorkerLabels(subagentJudgement?.winnerIds.map(id =>
+    workerText(subagentJudgement.candidates.find(item => item.id === id)?.label, id) || t('chat.helperDefaultLabel')) ?? []).join(', ');
   const planArtifact = useMemo(() => extractPlanArtifact(artifacts), [artifacts]);
   const verificationArtifact = useMemo(() => extractVerificationArtifact(artifacts), [artifacts]);
   const trustBoundary = useMemo(() => extractTrustBoundary(artifacts), [artifacts]);
@@ -1529,7 +1542,7 @@ export const ToolCallCard = memo(function ToolCallCard({
           ? visibleToolProgress(progressNote) || null
         : null;
   const headerSummary = [
-    baseHeaderSummary,
+    safeToolName.includes('subagent') && baseHeaderSummary ? workerReceipt(baseHeaderSummary, workerName || t('chat.helperDefaultLabel')) : baseHeaderSummary,
     !isPending && durationLabel ? durationLabel : null,
   ].filter((value): value is string => Boolean(value)).join(' · ') || null;
 
@@ -1725,7 +1738,7 @@ export const ToolCallCard = memo(function ToolCallCard({
                       )}
                       {subagentJudgement.winnerIds.length > 0 && (
                         <span className="rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-accent">
-                          {t('chat.subagentWinners', { value: subagentJudgement.winnerIds.join(', ') })}
+                          {t('chat.subagentWinners', { value: winners })}
                         </span>
                       )}
                     </div>
@@ -2082,7 +2095,7 @@ export const ToolCallCard = memo(function ToolCallCard({
           )}
         </div>
         <div className="space-y-1.5">
-          {subagentBatch.runs.map(run => (
+          {visibleSubagentBatchRuns.map(run => (
             <SubagentCard key={run.id} run={run} compact />
           ))}
         </div>
@@ -2117,7 +2130,7 @@ export const ToolCallCard = memo(function ToolCallCard({
           )}
           {subagentJudgement.winnerIds.length > 0 && (
             <span className="rounded-full border border-accent/25 bg-accent/10 px-1.5 py-0.5 text-accent">
-              {t('chat.subagentWinners', { value: subagentJudgement.winnerIds.join(', ') })}
+              {t('chat.subagentWinners', { value: winners })}
             </span>
           )}
         </div>

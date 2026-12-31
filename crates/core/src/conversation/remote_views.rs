@@ -4,6 +4,37 @@ mod continuation;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
+/// Read one public receipt, never the (possibly offloaded) full trace or
+/// the provider conversation. This lookup is only used for reviewed turns.
+pub(super) fn latest_advisor_review(
+    conn: &rusqlite::Connection,
+    run_id: &str,
+) -> rusqlite::Result<Option<Value>> {
+    let mut select = conn.prepare_cached(
+        "SELECT payload_json FROM agent_task_run_events
+         WHERE run_id=?1 AND event_type='advisorReview'
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )?;
+    let raw = select
+        .query_row([run_id], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten();
+    let Some(payload) = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+        return Ok(None);
+    };
+    let timeline = &payload["taskTimeline"];
+    if timeline["version"] != 1
+        || timeline["kind"] != "advisorReview"
+        || timeline["visibility"] != "user"
+    {
+        return Ok(None);
+    }
+    Ok(
+        crate::mixture_of_agents::AdvisorReview::for_display(&timeline["payload"])
+            .map(|review| json!(review)),
+    )
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PhoneRun {
@@ -202,22 +233,21 @@ impl Database {
     ) -> Result<Value, CoreError> {
         self.require_remote_conversation(conversation_id)?;
         let conn = self.conn();
-        let mut query = conn.prepare(
-            "SELECT r.id,c.id,r.title,r.status,r.phase,
-                (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id=r.id
-                    AND s.status IN ('queued','running','cancelling'))
+        let mut query = conn.prepare(&format!(
+            "SELECT r.id,c.id,r.title,r.status,r.phase,{}
              FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
              WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*'
              AND (c.id=?1 OR (?2 AND c.project_id=(SELECT project_id FROM conversations WHERE id=?1)))
              AND r.status IN ('running','queued','cancelling','waiting_approval','awaiting_user_input','paused')
-             ORDER BY r.updated_at DESC,r.id DESC"
-        )?;
+             ORDER BY r.updated_at DESC,r.id DESC", super::ACTIVE_WORKERS_SQL
+        ))?;
         let runs = query
             .query_map(params![conversation_id, include_project], |row| {
+                let (workers, names) = super::active_workers(row, 5)?;
                 Ok(json!({
                     "id":row.get::<_,String>(0)?, "conversationId":row.get::<_,String>(1)?,
                     "title":row.get::<_,String>(2)?, "status":row.get::<_,String>(3)?,
-                    "phase":row.get::<_,String>(4)?, "workers":row.get::<_,i64>(5)?
+                    "phase":row.get::<_,String>(4)?, "workers":workers, "workerNames":names
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -255,27 +285,29 @@ impl Database {
         scheduled_today: bool,
     ) -> Result<Value, CoreError> {
         let conn = self.conn();
-        let mut query = conn.prepare(
+        let mut query = conn.prepare(&format!(
             "SELECT r.id, r.conversation_id, substr(COALESCE(NULLIF(r.title,''), NULLIF(c.title,''), r.model),1,180),
-                    r.status, r.updated_at, r.created_at
+                    r.status, r.updated_at, r.created_at, CASE WHEN r.finished_at IS NULL THEN {} ELSE '[]' END
              FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
              WHERE c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*' AND c.archived_at IS NULL
                AND (?4 = 0 OR EXISTS (SELECT 1 FROM workflow_automation_runs w
                     WHERE w.task_run_id = r.id AND w.scheduled_for IS NOT NULL
                       AND date(COALESCE(w.finished_at, w.created_at),'localtime') = date('now','localtime')))
                AND (?1 IS NULL OR (r.updated_at,r.created_at,r.id)<(?1,?2,?3))
-             ORDER BY r.updated_at DESC,r.created_at DESC,r.id DESC LIMIT 51"
-        )?;
+             ORDER BY r.updated_at DESC,r.created_at DESC,r.id DESC LIMIT 51", super::ACTIVE_WORKERS_SQL
+        ))?;
         let [updated, created, id] = before
             .as_ref()
             .map(|cursor| cursor.each_ref().map(String::as_str).map(Some))
             .unwrap_or([None; 3]);
         let mut items = query
             .query_map(params![updated, created, id, scheduled_today], |row| {
+                let (_, names) = super::active_workers(row, 6)?;
                 Ok(json!({
                     "id":row.get::<_,String>(0)?, "conversationId":row.get::<_,String>(1)?,
                     "title":row.get::<_,Option<String>>(2)?, "status":row.get::<_,String>(3)?,
-                    "updatedAt":row.get::<_,String>(4)?, "createdAt":row.get::<_,String>(5)?
+                    "updatedAt":row.get::<_,String>(4)?, "createdAt":row.get::<_,String>(5)?,
+                    "workerNames":names
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -343,7 +375,8 @@ impl Database {
                     (role='user' AND COALESCE(display_artifact_kind,'')='steering') AS steering,
                     CASE WHEN role='assistant' AND json_valid(tool_calls_json) THEN tool_calls_json ELSE '[]' END AS calls,
                     CASE WHEN json_valid(image_attachments_json) THEN image_attachments_json ELSE '[]' END AS attachments,
-                    CASE WHEN role='assistant' AND json_valid(artifacts_json) THEN json_extract(artifacts_json,'$.phase')='commentary' ELSE 0 END AS commentary
+                    CASE WHEN role='assistant' AND json_valid(artifacts_json) THEN json_extract(artifacts_json,'$.phase')='commentary' ELSE 0 END AS commentary,
+                    CASE WHEN role='user' AND json_valid(artifacts_json) THEN json_extract(artifacts_json,'$.collaborationMode.mode')='mixtureOfAgents' ELSE 0 END AS reviewed
                 FROM messages
                 WHERE conversation_id=?1 AND role IN ('user','assistant')
                   AND (content <> '' OR COALESCE(thinking,'') <> '' OR image_attachments_json IS NOT NULL
@@ -361,7 +394,10 @@ impl Database {
                         LIMIT 32
                     )) AS tool_summaries, continues_turn, steering,
                     (SELECT json_group_array(json_object('index',key,'mediaType',json_extract(value,'$.mediaType'),'originalName',substr(json_extract(value,'$.originalName'),1,512)))
-                     FROM json_each(page.attachments) WHERE type='object') AS attachment_summaries
+                     FROM json_each(page.attachments) WHERE type='object') AS attachment_summaries,
+                    CASE WHEN reviewed AND NOT continues_turn THEN
+                        (SELECT r.id FROM agent_task_runs r WHERE r.conversation_id=?1 AND r.user_message_id=page.id
+                         ORDER BY r.created_at DESC, r.id DESC LIMIT 1) END AS reviewed_run
              FROM page ORDER BY sort_order DESC",
         )?;
         let mut rows = query
@@ -374,14 +410,18 @@ impl Database {
                         Box::new(error),
                     )
                 })?;
-                Ok(
-                    json!({"id":row.get::<_,String>(0)?, "role":row.get::<_,String>(1)?,
+                let mut message = json!({"id":row.get::<_,String>(0)?, "role":row.get::<_,String>(1)?,
                 "content":row.get::<_,String>(2)?, "totalChars":row.get::<_,u64>(3)?,
                 "sortOrder":row.get::<_,i64>(4)?, "createdAt":row.get::<_,String>(5)?,
                 "thinking":row.get::<_,String>(6)?, "thinkingTotalChars":row.get::<_,u64>(7)?,
                 "intermediate":row.get::<_,bool>(8)?, "toolCalls":tools, "continuesTurn":row.get::<_,bool>(10)?,
-                "steering":row.get::<_,bool>(11)?, "attachments":serde_json::from_str::<Value>(&row.get::<_,String>(12)?).unwrap_or_else(|_| json!([]))}),
-                )
+                "steering":row.get::<_,bool>(11)?, "attachments":serde_json::from_str::<Value>(&row.get::<_,String>(12)?).unwrap_or_else(|_| json!([]))});
+                if let Some(run) = row.get::<_,Option<String>>(13)? {
+                    if let Some(review) = latest_advisor_review(&conn, &run)? {
+                        message["advisorReviews"] = json!([review]);
+                    }
+                }
+                Ok(message)
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let more = rows.len() > 30;

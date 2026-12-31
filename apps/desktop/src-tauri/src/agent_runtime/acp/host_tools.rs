@@ -47,6 +47,9 @@ pub(crate) struct Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.deactivate();
+        // A keep-alive HTTP request can outlive the listener. Revoke its
+        // tools/list grant too, without cancelling the completed parent.
+        self.state.cancellation.cancel();
         self.stop.cancel();
         self.task.abort();
     }
@@ -78,7 +81,7 @@ impl Bridge {
             definitions: Arc::new(definitions),
             active: Arc::new(RwLock::new(None)),
             slots: Arc::new(tokio::sync::Semaphore::new(16)),
-            cancellation,
+            cancellation: cancellation.child_token(),
         };
         let router = Router::new()
             .route("/mcp", post(handle))

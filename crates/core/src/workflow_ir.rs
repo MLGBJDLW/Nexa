@@ -914,7 +914,13 @@ impl WorkflowIr {
             .pointer("/items/enum")
             .and_then(serde_json::Value::as_array);
         let maximum = scope["maxItems"].as_u64().unwrap_or(u64::MAX);
+        let supports_name = batch_schema
+            .pointer("/properties/tasks/items/properties/name")
+            .is_some();
         for task in args["tasks"].as_array_mut()? {
+            if !supports_name {
+                task.as_object_mut()?.remove("name");
+            }
             let tools = task["allowed_tools"].as_array_mut()?;
             tools.retain(|name| offered.is_some_and(|names| names.contains(name)));
             tools.truncate(usize::try_from(maximum).unwrap_or(usize::MAX));
@@ -962,6 +968,7 @@ impl WorkflowIr {
                     .collect::<Vec<_>>();
                 serde_json::json!({
                     "id": node.id,
+                    "name": reconnaissance_name(&self.route_kind, user_objective, node.model_policy == ModelRoutingClass::IndependentReviewer),
                     "task": format!("{} Do not edit files; return independent findings for the parent agent.", node.title),
                     "role_id": if node.model_policy == ModelRoutingClass::IndependentReviewer { "critic" } else { "researcher" },
                     "model_policy": &node.model_policy,
@@ -2192,6 +2199,44 @@ impl WorkflowIr {
             .any(|gate| gate.required && gate.kind == VerificationGateKind::WriteIsolation)
     }
 
+    fn remove_reconnaissance_nodes(&mut self) {
+        let mut removed = HashSet::new();
+        self.nodes.retain(|node| {
+            if node.phase == "reconnaissance" {
+                removed.insert(node.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for node in &mut self.nodes {
+            node.dependencies.retain(|id| !removed.contains(id));
+        }
+    }
+
+    /// For a fresh interactive turn, transfer only optional read jobs to
+    /// the host's tracked worker queue. Parent verification gates stay in
+    /// force. A resumed, required or already-started wave keeps its owner.
+    pub(crate) fn detach_initial_reconnaissance(&mut self) -> bool {
+        let mut count = 0;
+        for node in self.nodes.iter().filter(|n| n.phase == "reconnaissance") {
+            if node.origin != WorkflowNodeOrigin::RuntimeReconnaissance
+                || node.requirement != WorkflowNodeRequirement::Advisory
+                || node.status != WorkflowNodeStatus::Pending
+                || node.attempts != 0
+            {
+                return false;
+            }
+            count += 1;
+        }
+        if count != 2 {
+            return false;
+        }
+        self.remove_reconnaissance_nodes();
+        self.refresh_checkpoint();
+        true
+    }
+
     /// Reconciles planner output with the stronger runtime contract of an
     /// unattended isolated patch. This removes delegation-only nodes that the
     /// sandboxed schedule cannot execute and makes worktree promotion plus a
@@ -2200,16 +2245,8 @@ impl WorkflowIr {
     pub fn configure_for_scheduled_isolated_patch(&mut self) {
         self.project_verification_pending_mutation = false;
         self.completion_contract.controller_owned_review = true;
-        let removed_reconnaissance = self
-            .nodes
-            .iter()
-            .filter(|node| node.phase == "reconnaissance")
-            .map(|node| node.id.clone())
-            .collect::<HashSet<_>>();
-        self.nodes.retain(|node| node.phase != "reconnaissance");
+        self.remove_reconnaissance_nodes();
         for node in &mut self.nodes {
-            node.dependencies
-                .retain(|dependency| !removed_reconnaissance.contains(dependency));
             node.allowed_tools.retain(|tool| {
                 !matches!(
                     tool.as_str(),
@@ -3681,6 +3718,80 @@ fn tool_may_mutate_workspace(tool: &str) -> bool {
     )
 }
 
+// The host can queue work before the first model request. Use job titles
+// instead of copying user text, file names or credentials into the board.
+fn reconnaissance_name(route: &str, objective: &str, review: bool) -> &'static str {
+    let (english, chinese) = match (route, review) {
+        ("WebLookup" | "KnowledgeRetrieval" | "CollectionFocused", false) => {
+            ("Source research", "资料检索")
+        }
+        ("WebLookup" | "KnowledgeRetrieval" | "CollectionFocused", true) => {
+            ("Evidence review", "证据核查")
+        }
+        ("FileOperation", false) => ("File analysis", "文件分析"),
+        ("FileOperation", true) => ("Format review", "格式复核"),
+        (_, false) => ("Code exploration", "代码勘察"),
+        (_, true) => ("Regression review", "回归排查"),
+    };
+    if objective
+        .chars()
+        .any(|c| matches!(c, '\u{4e00}'..='\u{9fff}'))
+        && !objective
+            .chars()
+            .any(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7af}'))
+    {
+        chinese
+    } else {
+        english
+    }
+}
+
+/// Prepare detached worker calls for the same dispatch and completion
+/// pipeline used by model-initiated work. Never infer an account from text.
+pub fn assigned_worker_calls(
+    plan: &AgentTaskPlan,
+    workers: crate::intelligence::AssignedWorkers,
+    spawn: &crate::llm::ToolDefinition,
+) -> Vec<crate::llm::ToolCallRequest> {
+    let roles = crate::intelligence::assigned_worker_roles(plan, workers);
+    if roles.is_empty() || spawn.name != "spawn_subagent" {
+        return Vec::new();
+    }
+    let (research, review, mut tools) = reconnaissance_scope(plan);
+    let properties = &spawn.parameters["properties"];
+    let scope = &properties["allowed_tools"];
+    let offered = scope["items"]["enum"].as_array();
+    tools.retain(|name| {
+        offered.is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name.as_str())))
+    });
+    if let Some(max) = scope["maxItems"].as_u64() {
+        tools.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+    }
+    let offered_roles = properties["role_id"]["enum"].as_array();
+    roles.into_iter()
+        .filter(|role| offered_roles.is_none_or(|names| names.iter().any(|n| n.as_str() == Some(*role))))
+        .map(|role| {
+            let task = if role == "critic" { review } else { research };
+            let mut args = serde_json::json!({
+                "role_id": role,
+                "task": format!("{task} Work independently. Do not edit files, send messages, delegate or operate the desktop."),
+                "context": format!("Parent objective: {}", plan.objective),
+                "expected_output": "Report concrete findings, sources, uncertainties and one check for the parent. State any access limitation.",
+                "allowed_tools": tools,
+            });
+            if properties.get("name").is_some() {
+                args["name"] = reconnaissance_name(&plan.route_kind, &plan.objective, role == "critic").into();
+            }
+            crate::llm::ToolCallRequest {
+                id: format!("assigned-{}", uuid::Uuid::new_v4()),
+                name: spawn.name.clone(),
+                arguments: args.to_string(),
+                thought_signature: None,
+            }
+        })
+        .collect()
+}
+
 // Shape automatic tasks from their source policy. The parent registry
 // narrows these recommendations again when the worker is admitted.
 fn reconnaissance_scope(plan: &AgentTaskPlan) -> (&'static str, &'static str, Vec<String>) {
@@ -3865,6 +3976,19 @@ mod tests {
             "CodebaseOperation"
         )
         .is_none());
+        for request in [
+            "Do not use a subagent to review this codebase",
+            "Don't spawn a sub-agent to investigate multiple files",
+            "不要用subagent排查此仓库",
+            "请勿调用子智能体审计多个模块",
+        ] {
+            assert_eq!(
+                crate::intelligence::worker_preference(request),
+                Some(false),
+                "{request}"
+            );
+            assert!(wave(request, "CodebaseOperation").is_none());
+        }
         let long = format!("{}，不要使用子智能体", "比较所有模块，检查细节".repeat(30));
         assert!(wave(&long, "CodebaseOperation").is_none());
     }

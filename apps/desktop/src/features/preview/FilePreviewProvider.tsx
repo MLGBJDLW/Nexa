@@ -17,7 +17,8 @@ import { useLocation, useNavigate } from 'react-router';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open as openExternal } from '@tauri-apps/plugin-shell';
 import { open as chooseFile } from '@tauri-apps/plugin-dialog';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
 import { toast } from 'sonner';
 import {
   BotMessageSquare,

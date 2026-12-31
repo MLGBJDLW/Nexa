@@ -52,22 +52,30 @@ type RawTtsProviderPreset = Omit<TtsProviderPreset, 'models'> & {
 };
 
 export const TTS_PROVIDER_PRESETS: TtsProviderPreset[] =
-  (ttsProviderPresets as RawTtsProviderPreset[]).map(({ voiceGroups = [], ...preset }) => ({
-    ...preset,
-    voices: [...preset.voices, ...voiceGroups.flatMap(group =>
-      group.voices.map(id => ({ id, name: id, modelIds: group.modelIds })))],
-    models: preset.models.map(model => ({
-      ...model,
-      descriptor: model.descriptor ?? projectModelDescriptor(model, {
-        surface: 'text_to_speech',
-        providerId: canonicalModelProviderId(preset.id, preset.provider),
-        endpointId: modelEndpointId('text_to_speech', preset.id),
-        region: inferModelCatalogRegion(preset.baseUrl),
-        apiStyle: preset.apiStyle,
-        outputFormats: model.outputFormats ?? preset.outputFormats,
-      }),
-    })),
-  }));
+  (ttsProviderPresets as RawTtsProviderPreset[]).map(({ voiceGroups = [], ...preset }) => {
+    let models: TtsCatalogItem[] | undefined;
+    return {
+      ...preset,
+      voices: [...preset.voices, ...voiceGroups.flatMap(group =>
+        group.voices.map(id => ({ id, name: id, modelIds: group.modelIds })))],
+      get models() {
+        if (models) return models;
+        const context = {
+          surface: 'text_to_speech' as const,
+          providerId: canonicalModelProviderId(preset.id, preset.provider),
+          endpointId: modelEndpointId('text_to_speech', preset.id),
+          region: inferModelCatalogRegion(preset.baseUrl),
+          apiStyle: preset.apiStyle,
+        };
+        return models = preset.models.map(model => ({
+          ...model,
+          descriptor: model.descriptor ?? projectModelDescriptor(model, {
+            ...context, outputFormats: model.outputFormats ?? preset.outputFormats,
+          }),
+        }));
+      },
+    };
+  });
 
 export function defaultTtsItem(items: TtsCatalogItem[]): TtsCatalogItem | null {
   const models = items.filter(

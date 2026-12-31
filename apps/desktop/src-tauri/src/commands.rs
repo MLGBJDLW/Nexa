@@ -634,6 +634,7 @@ fn build_connection_probe_request(config: &SaveAgentConfigInput) -> CompletionRe
 }
 
 /// Convert a DB [`ConversationMessage`] to an LLM [`Message`].
+#[cfg(test)]
 fn conv_message_to_llm(msg: &ConversationMessage) -> Message {
     nexa_core::conversation::conversation_message_to_llm(msg)
 }

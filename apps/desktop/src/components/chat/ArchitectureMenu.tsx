@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowLeft, Blocks, Check, ChevronDown, ChevronRight, GitFork, Search, ShieldCheck, SlidersHorizontal, Sparkles, Clock3, X, Maximize2, UserRound, Users, Zap, Milestone, CodeXml, BookOpen } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { advisorTeams, presetProfiles, removeAdvisorTeam, saveAdvisorTeam, type OrchestrationSelection } from '../../lib/chatOrchestrationPolicy';
@@ -6,10 +6,11 @@ import type { CustomOrchestrationOptions, WorkerRoutes } from '../../lib/agentCh
 import { findProviderPreset } from '../../lib/providerPresets';
 import type { AgentConfig } from '../../types/conversation';
 import { advisorRoutes, MAX_ADVISORS, readMoaRoles, type CustomAdvisor, type OrchestrationProfile, type MoaPresetId, type MoaRole, type MoaRoleModel, type MoaRoleModels } from '../../lib/agentChatRequest';
-import { desktopModelChoices } from '../../features/models/desktopModelChoices';
-import type { ModelChoice } from '../../features/models/modelChoices';
+import { desktopModelChoices, isSubscriptionProvider, subscriptionModelUnavailable } from '../../features/models/desktopModelChoices';
+import type { ModelChoices } from '../../features/models/modelChoices';
 import { NexaPopover, NexaPopoverContent, NexaPopoverTrigger, NexaSelect } from '../ui/overlay';
 import { WorkerAssignments, useWorkerCatalog } from './WorkerAssignments';
+import { WindowedRows } from '../WindowedRows';
 
 const roles = [
   {id:'architect', icon:Blocks, title:'chat.architectRole', detail:'chat.architectDetail'},
@@ -59,6 +60,10 @@ function sameConnection(current: AgentConfig, pick: MoaRoleModel) {
     && (current.providerEndpointId ?? null) === pick.providerEndpointId;
 }
 
+function advisorConnection(choices: AgentConfig[], pick: MoaRoleModel) {
+  return subscriptionModelUnavailable(pick) ? undefined : choices.find(c => sameConnection(c, pick));
+}
+
 function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
   allowOff?: boolean;
   choices: AgentConfig[]; selected?: MoaRoleModel; mainId?:string;
@@ -68,29 +73,45 @@ function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
   const [id,setId] = useState(selected?.connectionId ?? mainId);
   const [query,setQuery] = useState('');
   const connection = choices.find(c=>c.id===id) ?? choices[0];
-  const [loaded,setLoaded] = useState<{id:string;models:ModelChoice[]}>();
+  const generation = useSyncExternalStore(desktopModelChoices.subscribe, desktopModelChoices.generation);
+  const [loaded,setLoaded] = useState<{id:string;generation:number;revision:number;catalog:ModelChoices | null}>();
+  const [revision, setRevision] = useState(0);
+  const lastRevision = useRef(0);
+  const connectionId = connection?.id;
   useEffect(()=>{
-    if (!connection) return;
+    if (!connectionId) return;
     let current=true;
-    void desktopModelChoices(connection.id).then(catalog=>{
-      if (current) setLoaded({id:connection.id,models:catalog.models});
-    }).catch(()=>{if(current) setLoaded({id:connection.id,models:[]});});
+    const force = revision !== lastRevision.current;
+    lastRevision.current = revision;
+    const settle = (catalog: ModelChoices | null) => {
+      if (current) setLoaded({id:connectionId,generation,revision,catalog});
+    };
+    void desktopModelChoices(connectionId, force).then(settle, () => settle(null));
     return ()=>{current=false;};
-  },[connection]);
-  const models = useMemo(()=>{
-    if (!connection) return [];
+  },[connectionId,generation,revision]);
+  const catalog = loaded?.id === connectionId && loaded?.generation === generation && loaded.revision === revision
+    ? loaded.catalog : connectionId && !revision ? desktopModelChoices.peek(connectionId) : undefined;
+  const subscription = !!connection && isSubscriptionProvider(connection.provider);
+  const savedModel = connection && selected && sameConnection(connection,selected) ? selected.model : connection?.model;
+  const {models, unavailable} = useMemo(()=>{
     const names=new Map<string,string>();
-    if (connection.model) names.set(connection.model,connection.model);
-    if (selected && sameConnection(connection,selected)) names.set(selected.model,selected.model);
-    if (loaded?.id===connection.id) {
-      for (const model of loaded.models) {
-        if (model.available===false) names.delete(model.id);
-        else names.set(model.id,model.name || model.id);
-      }
+    // A subscription's saved ID is not an entitlement. Wait for the account
+    // check, retaining offline fallbacks but honoring even a successful empty list.
+    if (!subscription || (catalog !== undefined && !catalog?.discoverySucceeded)) {
+      if (connection?.model) names.set(connection.model,connection.model);
+      if (savedModel) names.set(savedModel,savedModel);
     }
-    const filter=query.trim().toLowerCase();
-    return [...names].filter(([model,name])=>(name+' '+model).toLowerCase().includes(filter));
-  },[connection,selected,loaded,query]);
+    for (const model of catalog?.models ?? []) {
+      if (model.available===false) names.delete(model.id);
+      else names.set(model.id,model.name || model.id);
+    }
+    return {models: [...names], unavailable: subscription && catalog?.discoverySucceeded && savedModel && !names.has(savedModel)};
+  },[connection?.model,savedModel,subscription,catalog]);
+  const failed = subscription && catalog !== undefined && !catalog?.discoverySucceeded;
+  const filtered = useMemo(() => {
+    const filter = query.trim().toLowerCase();
+    return filter ? models.filter(([model,name])=>(name+' '+model).toLowerCase().includes(filter)) : models;
+  }, [models, query]);
   return <div className="space-y-2 p-3">
     <NexaSelect value={connection?.id ?? ''} data-testid="architecture-connection"
       aria-label={t('chat.architectureConnection')}
@@ -104,8 +125,13 @@ function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
         placeholder={t('settings.modelSearchPlaceholder')} aria-label={t('settings.modelSearchPlaceholder')}
         className="h-9 min-w-0 flex-1 bg-transparent text-sm text-text-primary outline-none"/>
     </label>
+    {(unavailable || failed) && <p role="status" className="break-words text-xs text-warning">
+      {unavailable ? `${savedModel} · ${t('settings.modelCredentialUnavailable')} · ${t('settings.selectModel')}` : t('settings.modelCatalogLoadFailed')}
+      <button type="button" className="ml-2 text-accent" onClick={()=>setRevision(n=>n+1)}>{t('remote.refreshModels')}</button>
+    </p>}
     <div className="max-h-60 overflow-y-auto overscroll-contain" data-testid="architecture-models">
-      {connection && models.map(([model,name])=>{
+      {connection && <WindowedRows rows={filtered} rowKey={([model]) => model} estimate={40}
+        pinnedIndex={filtered.findIndex(([model]) => model === selected?.model)}>{([model,name])=>{
         const checked=selected?.model===model && sameConnection(connection,selected);
         return <button type="button" key={model} data-model={model} aria-pressed={checked}
           className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-surface-2 aria-pressed:bg-accent/10"
@@ -114,8 +140,10 @@ function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
           <span className="min-w-0 truncate">{name}{name!==model && <span className="block truncate text-xs text-text-tertiary">{model}</span>}</span>
           {checked && <Check size={15} className="shrink-0 text-accent"/>}
         </button>;
-      })}
-      {!models.length && <p className="p-3 text-xs text-text-tertiary">{loaded?.id===connection?.id ? t('settings.modelSearchNoResults') : t('common.loading')}</p>}
+      }}</WindowedRows>}
+      {!filtered.length && (models.length > 0 || !(unavailable || failed)) && <p className="p-3 text-xs text-text-tertiary">
+        {catalog === undefined && connection ? t('common.loading') : t('settings.modelSearchNoResults')}
+      </p>}
     </div>
     {allowOff && selected && <button type="button" className="w-full rounded-md border border-border py-2 text-xs hover:bg-surface-2" onClick={()=>onPick()}>{t('chat.roleOff')}</button>}
   </div>;
@@ -135,7 +163,7 @@ function AdvisorEditor({existing, others, choices, mainId, disabled, onSave}: {
   const [brief,setBrief] = useState(existing?.brief ?? '');
   const [route,setRoute] = useState(existing?.route);
   const [picking,setPicking] = useState(false);
-  const connection = route && choices.find(c=>sameConnection(c,route));
+  const connection = route && advisorConnection(choices, route);
   const valid = route && connection && readMoaRoles({advisors:[...others,{name,brief,route}]});
   const field = 'mt-1 w-full rounded-lg border border-border bg-surface-0 px-2.5 py-2 text-sm text-text-primary focus:border-accent';
   if (picking) return <>
@@ -152,7 +180,7 @@ function AdvisorEditor({existing, others, choices, mainId, disabled, onSave}: {
     </label>
     <button type="button" data-testid="advisor-route" className="flex w-full items-center justify-between gap-2 rounded-lg bg-surface-2 p-3 text-left"
       onClick={()=>setPicking(true)} disabled={!choices.length}>
-      <span className="min-w-0 truncate">{connection ? connection.name+' · '+route?.model : t(route ? 'chat.roleUnavailable' : 'settings.selectModel')}</span>
+      <span className="min-w-0 truncate">{route ? (connection?.name || t('chat.roleUnavailable'))+' · '+route.model : t('settings.selectModel')}</span>
       <ChevronRight size={14}/>
     </button>
     <p className="leading-5 text-text-tertiary">{t('chat.roleHint')}</p>
@@ -192,7 +220,7 @@ function TeamLibrary({ choices, connections, draft, selected, pending, runtime, 
   const hasTeam = count > 0 || !!workerRoutes;
   const canSave = !disabled && !pending && hasTeam && (selected !== 'custom' || count > 0)
     && !!name.trim() && !library.some(team => team.name === name.trim())
-    && routes.every(pick => choices.some(c => sameConnection(c, pick)))
+    && routes.every(pick => advisorConnection(choices, pick))
     && !Object.values(workerRoutes ?? {}).some(missing);
   if (!hasTeam && !library.length) return null;
   return <details className="px-2 text-xs text-text-secondary" data-testid="team-library"
@@ -200,7 +228,7 @@ function TeamLibrary({ choices, connections, draft, selected, pending, runtime, 
     <summary className="cursor-pointer py-1.5 font-medium">{t('chat.savedTeams')} · {library.length}</summary>
     {library.map(team=>{
       const members = [...advisorRoutes(team.roles ?? {}), ...Object.values(team.workerRoutes ?? {})];
-      const unavailable = members.some(pick=>!connections.some(c=>sameConnection(c,pick)))
+      const unavailable = members.some(pick=>!advisorConnection(connections,pick))
         || Object.values(team.workerRoutes ?? {}).some(missing)
         || (runtime==='subscription' && team.preset !== 'direct')
         || (runtime==='acp' && team.preset !== 'direct' && (!team.roles || !['fastReview','custom'].includes(team.preset)));
@@ -254,14 +282,16 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
   const advisors = draft.advisors ?? [];
   const limited = count >= MAX_ADVISORS;
   const choices = useMemo(() => props.connections.filter(c => !findProviderPreset(c)?.runtime
-    || c.provider === 'openai_codex' || c.provider === 'github_copilot'), [props.connections]);
-  const invalid = routes.some(v => !choices.some(c => sameConnection(c, v)));
+    || isSubscriptionProvider(c.provider)), [props.connections]);
+  const invalid = routes.some(v => !advisorConnection(choices, v));
+  const appliedInvalid = pending && props.roles ? advisorRoutes(props.roles).some(v => !advisorConnection(choices, v)) : invalid;
   const selectedRole = roles.find(role => role.id === editing);
-  const [showRoles, setShowRoles] = useState(!!pending || props.customPreset || props.runtime === 'acp');
+  const [showRoles, setShowRoles] = useState(!!pending || props.customPreset || props.runtime !== 'api');
   const [workerTab, setWorkerTab] = useState(!!props.pendingWorkers);
   const workers = workerTab || props.runtime === 'subscription';
   const workerCount = Object.keys(props.pendingWorkers ?? props.workerRoutes ?? {}).length;
-  const [advanced, setAdvanced] = useState(props.runtime === 'subscription' || props.qualityOpen);
+  const roleHintShown = !count && (props.runtime === 'acp' || selected === 'custom');
+  const [advanced, setAdvanced] = useState(props.qualityOpen);
   useEffect(() => { if (props.qualityOpen) setAdvanced(true); }, [props.qualityOpen]);
   useEffect(() => { if (props.customPreset || pending) setShowRoles(true); }, [props.customPreset, pending]);
 
@@ -330,7 +360,7 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
                 data-testid={builtin ? 'team-' + presetProfiles[preset] : 'architecture-' + preset}
                 aria-label={label} aria-pressed={checked}
                 title={builtin ? t(`chat.cadence.${preset}` as const) + ' · ' + t(`chat.qualityProfile.${presetProfiles[preset]}` as const) : label}
-                disabled={props.disabled || (builtin && invalid) || (preset === 'custom' && !choices.length)}
+                disabled={props.disabled || (builtin && (invalid || appliedInvalid)) || (preset === 'custom' && !choices.length)}
                 onClick={() => select(preset)}
                 className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-lg border border-border/70 px-2 py-1 text-left text-xs text-text-secondary hover:bg-surface-2 aria-pressed:border-accent/40 aria-pressed:bg-accent/10 aria-pressed:text-accent disabled:opacity-50">
                 <Icon size={14} className="shrink-0" aria-hidden/>
@@ -341,9 +371,10 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
           </div>
           {!(showRoles && workers) && selected !== 'direct' && <p data-testid="architecture-cadence" className="px-2 pt-1 text-xs leading-4 text-text-secondary">
             {t(`chat.cadence.${selected}` as const)}
+            {(selected === 'deepResearch' || selected === 'crossModelCodeReview') && <> {t('chat.advisorTiming')}</>}
           </p>}
           {!(showRoles && workers) && <p className="px-2 py-1 text-[11px] leading-4 text-text-tertiary">{!choices.length ? t('chat.acpAdvisorSetup') : invalid ? t('chat.roleUnavailable')
-            : count ? t('chat.roleCost',{count}) : props.runtime === 'acp' || selected === 'custom' ? t('chat.roleHint') : t('chat.advisorDefault')}</p>}
+            : count ? t('chat.roleCost',{count}) : roleHintShown ? t('chat.roleHint') : t('chat.advisorDefault')}</p>}
         </>}
           <div className="border-t border-border/70 pt-1">
             <button type="button" data-testid="architecture-roles" className={disclosure} aria-expanded={showRoles}
@@ -363,9 +394,10 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
               {workers ? <WorkerAssignments connections={props.connections} applied={props.workerRoutes}
                 draft={props.pendingWorkers} setDraft={props.setPendingWorkers} disabled={props.disabled}
                 onApply={routes=>{props.onWorkers(routes);if(!pending)props.close?.();else setWorkerTab(false);}}/> : <>
+              {!roleHintShown && <p className="px-2 py-1 text-[11px] leading-4 text-text-secondary">{t('chat.roleHint')}</p>}
               {roles.map(({id,title,detail,icon:Icon})=>{
                 const pick=draft[id];
-                const account=pick && choices.find(c=>sameConnection(c,pick));
+                const account=pick && advisorConnection(choices,pick);
                 return <button key={id} type="button" data-testid={`architecture-role-${id}`} disabled={props.disabled || !choices.length || (limited && !pick)}
                   title={t(detail)} onClick={()=>setEditing(id)}
                   className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-2 focus-visible:bg-surface-2">
@@ -386,7 +418,7 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
                 <span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium">{name}</span>
                   <span className="block truncate text-xs text-text-tertiary">{brief}</span></span>
                 <span className="max-w-[40%] truncate text-right text-xs text-accent">{route.model}
-                  <span className="block truncate text-text-tertiary">{choices.find(c=>sameConnection(c,route))?.name || t('chat.roleUnavailable')}</span></span>
+                  <span className="block truncate text-text-tertiary">{advisorConnection(choices,route)?.name || t('chat.roleUnavailable')}</span></span>
                 <ChevronRight size={14}/></button>)}
               <button type="button" data-testid="add-advisor" onClick={()=>setCustom(advisors.length)}
                 className="flex w-full items-center justify-between rounded-lg border border-dashed border-border px-3 py-2 text-xs text-accent hover:bg-surface-2 disabled:opacity-50"
