@@ -41,27 +41,60 @@ function readRange(range?: string | null): Range | undefined {
 // Explicit Excel number masks only. Unknown formats keep their raw value.
 // Formulas are text and must never be evaluated or interpreted as links.
 function numberFormatter(code: string, locale: string) {
-  const sections = code.split(';').slice(0,3).map(section => {
-    const mask = section.replace(/\[(?:[a-z]+|[<>=][^\]]+)\]/gi, '').replace(/_.|\*./g, '').trim();
-    const pattern = /([#,0]+)(?:\.([0#]+))?(E[+-]0+)?/i.exec(mask);
-    if (!pattern || mask.includes('/') || mask.includes('@')) return null;
-    const literal = (s: string) => s.replace(/\[\$([^-]*?)(?:-[a-f0-9]*)?\]/gi, '$1').replace(/["\\]/g, '');
-    const prefix = literal(mask.slice(0,pattern.index)), suffix = literal(mask.slice(pattern.index + pattern[0].length));
-    const fraction = pattern[2] || '';
+  // Protect quoted and escaped characters before interpreting separators,
+  // scale factors and percent signs. Unsupported masks keep the source value.
+  const raw = (value: string) => value;
+  if (/[\uE000-\uF8FF]/.test(code)) return raw;
+  const literals: string[] = [];
+  const mask = code.replace(/"([^"]*)"|\\(.)|\[\$([^-]*?)(?:-[a-f0-9]*)?\]|[_*]./gi,
+    (match, quoted, escaped, currency) => {
+      if (match[0] === '_' || match[0] === '*') return '';
+      const id = literals.push(quoted ?? escaped ?? currency) - 1;
+      return String.fromCharCode(0xe000 + id);
+    }).replace(/\[(?:black|blue|cyan|green|magenta|red|white|yellow|color\d+)\]/gi, '');
+  if (/["\\[\]]/.test(mask)) return raw;
+  const literal = (part: string) => part.replace(/[\uE000-\uF8FF]/g, c => literals[c.charCodeAt(0) - 0xe000]);
+  const sections = mask.split(';').slice(0, 3).map((section, position) => {
+    if (position === 2 && /^[\uE000-\uF8FF ]+$/.test(section)) {
+      const zero = literal(section);
+      return () => zero;
+    }
+    const parts = /^([^0#?,.\/@]*)([0#]+(?:,[0#]+)*)(,*)(?:\.([0#]+)(,*))?(?:E([+-])(0+))?([^0#?,.\/@]*)$/i.exec(section);
+    if (!parts) return null;
+    const [, left, integer, scaleInt, fraction = '', scaleFraction = '', exponent, digits, right] = parts;
+    const commas = scaleInt.length + scaleFraction.length;
+    const percentages = (left + right).split('%').length - 1;
+    const zeros = integer.match(/0/g)?.length ?? 0;
+    if (commas > 10 || percentages > 5 || zeros > 21 || fraction.length > 20 ||
+        (exponent && (digits.length > 12 || integer !== '0'))) return null;
+    const prefix = literal(left), suffix = literal(right);
     const format = new Intl.NumberFormat(locale, {
-      useGrouping: pattern[1].includes(','),
-      minimumIntegerDigits: Math.min(21, Math.max(1, (pattern[1].match(/0/g) ?? []).length)),
-      minimumFractionDigits: Math.min(20, (fraction.match(/0/g) ?? []).length),
-      maximumFractionDigits: Math.min(20, fraction.length),
-      notation: pattern[3] ? 'scientific' : 'standard',
+      useGrouping: integer.includes(','),
+      minimumIntegerDigits: Math.max(1, zeros),
+      minimumFractionDigits: (fraction.match(/0/g) ?? []).length,
+      maximumFractionDigits: fraction.length,
+      notation: exponent ? 'scientific' : 'standard',
     });
-    return (n: number) => prefix + format.format(suffix.includes('%') ? n*100 : n) + suffix;
+    return (n: number) => {
+      const value = (n / 1000 ** commas) * 100 ** percentages;
+      if (!Number.isFinite(value)) return null;
+      const parts = exponent ? format.formatToParts(value) : undefined;
+      const positive = parts && !parts.some(part => part.type === 'exponentMinusSign');
+      const text = !parts ? format.format(value) : parts.map(part => {
+        if (part.type === 'exponentInteger') return part.value.padStart(digits.length, '0');
+        if (part.type === 'exponentSeparator' && exponent === '+' && positive) return 'E+';
+        return part.value;
+      }).join('');
+      return prefix + text + suffix;
+    };
   });
   return (value: string) => {
     const n = Number(value);
-    if (!Number.isFinite(n) || !value) return value;
+    if (!Number.isFinite(n) || !value.trim()) return value;
     const index = n < 0 && sections.length > 1 ? 1 : n === 0 && sections.length > 2 ? 2 : 0;
-    return sections[index]?.(index === 1 ? -n : n) ?? value;
+    const formatted = sections[index]?.(Math.abs(n));
+    if (formatted == null) return value;
+    return n < 0 && index === 0 ? '-' + formatted : formatted;
   };
 }
 

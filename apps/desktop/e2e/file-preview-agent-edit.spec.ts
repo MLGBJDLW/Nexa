@@ -477,13 +477,16 @@ test.beforeEach(async ({ page }) => {
                   {
                     name: 'Summary',
                     index: 0,
-                    rowCount: 2,
+                    rowCount: 3,
                     columnCount: 2,
-                    previewRowCount: 2,
+                    previewRowCount: 3,
+                    styles: { 1: { numberFormat: '0.0,,"M"' }, 2: { numberFormat: '#,##0,' } },
                     previewColumnCount: 2,
                     truncated: false,
                     mergedRanges: [{ startRow: 0, startColumn: 0, endRow: 0, endColumn: 1 }],
                     cells: [
+                      { row: 2, column: 0, value: '123456789', dataType: 'number', style: 1 },
+                      { row: 2, column: 1, value: '123456789', dataType: 'number', style: 2 },
                       { row: 0, column: 0, value: 'Name', dataType: 'string', formula: null },
                       { row: 0, column: 1, value: 'Total', dataType: 'string', formula: null },
                       { row: 1, column: 0, value: 'Q1', dataType: 'string', formula: null },
@@ -1109,6 +1112,8 @@ test('renders structured XLSX sheets, formulas, and extracted text fallback', as
   await expect(workbook).toBeVisible();
   await expect(workbook).toContainText('Summary');
   await expect(workbook).toContainText('Q1');
+  await expect(workbook.locator('[data-cell-address="A3"]')).toHaveText('123.5M');
+  await expect(workbook.locator('[data-cell-address="B3"]')).toHaveText('123,457');
   await expect(workbook).toContainText('fx');
   await expect(workbook).toContainText('3');
 
