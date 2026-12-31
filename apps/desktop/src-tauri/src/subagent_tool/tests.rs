@@ -2439,7 +2439,10 @@ async fn delegation_completion_waits_through_timeout_and_cancelling_without_losi
     assert_eq!(result.artifacts.unwrap()["timedOut"], true);
     runtime.lifecycle.finish("one", SubagentLifecycleStatus::Completed,
         Some(serde_json::json!({"result":"first finding","thinking":["private"],"toolEvents":["sensitive"]})), None).await.unwrap();
-    runtime.lifecycle.cancel("two").unwrap();
+    owner.interrupt_wait();
+    assert!(!one.cancel_token.is_cancelled());
+    assert!(two.cancel_token.is_cancelled());
+    assert!(!runtime.cancel_token.is_cancelled());
     {
         let mut join = owner.collect(true);
         assert!(futures::poll!(&mut join).is_pending());

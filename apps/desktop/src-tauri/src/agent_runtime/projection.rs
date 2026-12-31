@@ -858,6 +858,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assigned_worker_launches_once_and_joins_before_native_synthesis() {
+        use super::super::AgentRuntimeKind;
+        struct Worker(Batch);
+        #[async_trait::async_trait]
+        impl Tool for Worker {
+            fn name(&self) -> &str {
+                "spawn_subagent"
+            }
+            fn description(&self) -> &str {
+                "Start a read-only worker"
+            }
+            fn parameters_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type":"object","properties":{
+                    "allowed_tools":{"type":"array","items":{"enum":["read_file"]}}
+                }})
+            }
+            fn delegation_completion(&self) -> Option<&dyn DelegationCompletion> {
+                Some(&self.0)
+            }
+            async fn execute(
+                &self,
+                ctx: ToolExecutionContext<'_>,
+            ) -> Result<ToolResult, CoreError> {
+                let args: serde_json::Value = serde_json::from_str(ctx.arguments)?;
+                assert_eq!(args["role_id"], "researcher");
+                assert!(args.get("model").is_none());
+                assert!(!ctx.arguments.contains("private extraction"));
+                assert!(!self.0 .0.swap(true, Ordering::AcqRel));
+                Ok(ToolResult {
+                    call_id: ctx.call_id.into(),
+                    content: "queued".into(),
+                    is_error: false,
+                    artifacts: Some(
+                        serde_json::json!({"kind":"subagent_result","id":"subagent-test"}),
+                    ),
+                })
+            }
+        }
+        for kind in [
+            AgentRuntimeKind::Copilot,
+            AgentRuntimeKind::Codex,
+            AgentRuntimeKind::Acp("opencode".into()),
+        ] {
+            let (mut request, _rx, _, _) = super::super::tests::fixture(kind, "test");
+            let mut user = request
+                .db
+                .get_messages(&request.conversation_id)
+                .unwrap()
+                .remove(0);
+            user.id = uuid::Uuid::new_v4().to_string();
+            user.content = "Use subagents to investigate and fix the Rust function in src/main.rs and test it.".into();
+            user.sort_order += 1;
+            request.db.add_message(&user).unwrap();
+            request.turn_id = request
+                .db
+                .create_conversation_turn(&request.conversation_id, &user.id, None)
+                .unwrap()
+                .id;
+            request.next_sort_order = user.sort_order + 1;
+            request.user_parts = vec![nexa_core::llm::ContentPart::Text {
+                text: format!("{}\nprivate extraction", user.content),
+            }];
+            request.config.assigned_workers.research = true;
+            request
+                .dependencies
+                .tools
+                .register(Box::new(Worker(Batch(false.into()))));
+            let mut turn = request.prepare(false).unwrap();
+            let mut steering = VecDeque::new();
+            turn.prepare_first_prompt(&mut steering, false, |_| false)
+                .await
+                .unwrap();
+            assert!(turn
+                .prompt
+                .contains("researcher accepted, agentId=subagent-test"));
+            let mut output = Projection::for_turn(&turn);
+            let results = output
+                .join_delegates(&mut turn, &mut steering, |_| false)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(results.contains("late result"));
+            assert!(turn
+                .transcript
+                .nexa_tools()
+                .take_initial_worker_calls()
+                .await
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn delegation_completion_discards_external_drafts_and_continues_with_results_once() {
         let (mut request, mut rx, _, _) =
             super::super::tests::fixture(super::super::AgentRuntimeKind::Codex, "test");

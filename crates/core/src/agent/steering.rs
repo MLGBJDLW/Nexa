@@ -1,6 +1,78 @@
 //! Steering-message integration for active agent turns.
 
 use super::*;
+use std::{collections::VecDeque, future::poll_fn, task::Poll};
+
+/// The turn has one receiver. While a tool round owns it, keep incoming
+/// messages here until every call has a receipt. A fork or retry request
+/// must neither hide the next correction nor interrupt a running tool.
+pub(super) struct SteeringInbox(StdMutex<InboxState>);
+
+struct InboxState {
+    rx: mpsc::UnboundedReceiver<AgentSteeringMessage>,
+    buffered: VecDeque<AgentSteeringMessage>,
+}
+
+impl SteeringInbox {
+    pub(super) fn new(rx: mpsc::UnboundedReceiver<AgentSteeringMessage>) -> Self {
+        Self(StdMutex::new(InboxState {
+            rx,
+            buffered: VecDeque::new(),
+        }))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, InboxState> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn user_pending(&self) -> bool {
+        let mut state = self.state();
+        // Stop at the first real message. Later arrivals stay in channel order.
+        while !state
+            .buffered
+            .back()
+            .is_some_and(AgentExecutor::steering_message_has_effective_content)
+        {
+            let Ok(message) = state.rx.try_recv() else {
+                return false;
+            };
+            state.buffered.push_back(message);
+        }
+        true
+    }
+
+    async fn wait_for_user(&self) {
+        // Only one task polls the receiver, regardless of batch size. The
+        // synchronous admission check above never replaces its registered waker.
+        poll_fn(|cx| {
+            let mut state = self.state();
+            while !state
+                .buffered
+                .back()
+                .is_some_and(AgentExecutor::steering_message_has_effective_content)
+            {
+                let Poll::Ready(Some(message)) = state.rx.poll_recv(cx) else {
+                    // A closed channel must not interrupt or spin.
+                    return Poll::Pending;
+                };
+                state.buffered.push_back(message);
+            }
+            Poll::Ready(())
+        })
+        .await
+    }
+
+    pub(super) async fn recv(&self) -> Option<AgentSteeringMessage> {
+        poll_fn(|cx| {
+            let mut state = self.state();
+            match state.buffered.pop_front() {
+                Some(message) => Poll::Ready(Some(message)),
+                None => state.rx.poll_recv(cx),
+            }
+        })
+        .await
+    }
+}
 
 pub(super) struct SteeringDrainContext<'a> {
     pub(super) needs_screen_pixels: &'a mut bool,
@@ -39,17 +111,7 @@ fn steering_status_text(text: &str, has_parts: bool) -> String {
 }
 
 impl AgentExecutor {
-    pub(super) async fn drain_steering_messages_from(
-        &self,
-        messages: &mut Vec<Message>,
-        ctx: &mut SteeringDrainContext<'_>,
-        initial: Option<AgentSteeringMessage>,
-    ) -> Vec<String> {
-        let drained = self.collect_steering_messages(initial).await;
-        self.apply_steering_messages(messages, ctx, drained).await
-    }
-
-    pub(super) async fn collect_steering_messages(
+    pub(super) fn collect_steering_messages(
         &self,
         initial: Option<AgentSteeringMessage>,
     ) -> Vec<AgentSteeringMessage> {
@@ -63,8 +125,9 @@ impl AgentExecutor {
         };
 
         {
-            let mut rx = rx.lock().await;
-            while let Ok(message) = rx.try_recv() {
+            let mut state = rx.state();
+            drained.extend(state.buffered.drain(..));
+            while let Ok(message) = state.rx.try_recv() {
                 drained.push(message);
             }
         }
@@ -73,7 +136,53 @@ impl AgentExecutor {
     }
 
     pub(super) fn steering_message_has_effective_content(message: &AgentSteeringMessage) -> bool {
-        !message.content.trim().is_empty() || !message.parts.is_empty()
+        message.context_fork.is_none()
+            && message.recovery_control.is_none()
+            && (!message.content.trim().is_empty()
+                || message.parts.iter().any(|part| match part {
+                    ContentPart::Text { text } => !text.trim().is_empty(),
+                    _ => true,
+                }))
+    }
+
+    pub(super) fn user_steering_pending(&self) -> bool {
+        self.steering_rx
+            .as_ref()
+            .is_some_and(|rx| rx.user_pending())
+    }
+
+    pub(super) async fn wait_for_user_steering(&self) {
+        match &self.steering_rx {
+            Some(rx) => rx.wait_for_user().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Read-only controller optimizations have no provider tool-call IDs.
+    /// Abandon a stale read without consuming the correction or losing any
+    /// results that the controller has already collected.
+    pub(super) async fn controller_read(
+        &self,
+        tool: &str,
+        context: crate::tools::ToolExecutionContext<'_>,
+    ) -> Result<crate::tools::ToolResult, CoreError> {
+        let cancel = self.cancel_token.child_token();
+        let read = self.tools.execute(
+            tool,
+            crate::tools::ToolExecutionContext {
+                cancel_token: Some(&cancel),
+                ..context
+            },
+        );
+        tokio::select! {
+            biased;
+            _ = self.cancel_token.cancelled() => Err(CoreError::Cancelled("Stopped by user.".into())),
+            _ = self.wait_for_user_steering() => {
+                cancel.cancel();
+                Err(CoreError::Cancelled("Interrupted by new user input.".into()))
+            }
+            result = read => result,
+        }
     }
 
     pub(super) async fn wait_for_steering_message(&self) -> Option<AgentSteeringMessage> {
@@ -81,7 +190,6 @@ impl AgentExecutor {
             return std::future::pending::<Option<AgentSteeringMessage>>().await;
         };
 
-        let mut rx = rx.lock().await;
         rx.recv().await
     }
 
@@ -93,6 +201,18 @@ impl AgentExecutor {
     ) -> Vec<String> {
         if drained.is_empty() {
             return Vec::new();
+        }
+
+        // Detached workers do not share the foreground tool token. They
+        // must retire on every real correction, including while the parent
+        // is sampling or observing a worker, before the next blocking join.
+        if drained
+            .iter()
+            .any(Self::steering_message_has_effective_content)
+        {
+            if let Some(owner) = self.tools.delegation_completion() {
+                owner.interrupt_wait();
+            }
         }
 
         if drained.len() > 1 {
@@ -114,13 +234,10 @@ impl AgentExecutor {
                 self.queue_context_fork(fork);
                 continue;
             }
-            if steering.recovery_control.is_some() {
+            if !Self::steering_message_has_effective_content(&steering) {
                 continue;
             }
             let text = steering.content.trim().to_string();
-            if text.is_empty() && steering.parts.is_empty() {
-                continue;
-            }
             *ctx.needs_screen_pixels |=
                 crate::vision_router::NativeImagePolicy::needs_screen_pixels(&text);
 

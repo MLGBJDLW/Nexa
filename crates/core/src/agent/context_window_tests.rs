@@ -45,7 +45,9 @@ impl Tool for ContextFixtureTool {
         let args: serde_json::Value = serde_json::from_str(ctx.arguments).unwrap();
         let batch = args["batch"].as_u64().unwrap();
         let rows = args["rows"].as_u64().unwrap_or(160);
-        if batch == 2 {
+        // This fixture verifies compaction of a fully completed two-call
+        // round. Correct after the second call has entered execution.
+        if batch == 3 {
             if let Some(steering) = &self.steering {
                 steering
                     .send(AgentSteeringMessage::text(

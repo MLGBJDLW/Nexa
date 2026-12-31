@@ -156,6 +156,13 @@ pub enum AgentEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         tone: Option<String>,
     },
+    /// Tool-free review updates share the ordinary status event transport.
+    AdvisorReview {
+        code: String,
+        content: String,
+        #[serde(rename = "advisorReview")]
+        review: crate::mixture_of_agents::AdvisorReview,
+    },
     /// Controller/runtime telemetry. This is developer-visible and uses a
     /// semantic code so phase projection never depends on localized text.
     ControllerStatus {

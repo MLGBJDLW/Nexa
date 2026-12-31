@@ -4,6 +4,37 @@ mod continuation;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
+/// Read one public receipt, never the (possibly offloaded) full trace or
+/// the provider conversation. This lookup is only used for reviewed turns.
+pub(super) fn latest_advisor_review(
+    conn: &rusqlite::Connection,
+    run_id: &str,
+) -> rusqlite::Result<Option<Value>> {
+    let mut select = conn.prepare_cached(
+        "SELECT payload_json FROM agent_task_run_events
+         WHERE run_id=?1 AND event_type='advisorReview'
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )?;
+    let raw = select
+        .query_row([run_id], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten();
+    let Some(payload) = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+        return Ok(None);
+    };
+    let timeline = &payload["taskTimeline"];
+    if timeline["version"] != 1
+        || timeline["kind"] != "advisorReview"
+        || timeline["visibility"] != "user"
+    {
+        return Ok(None);
+    }
+    Ok(
+        crate::mixture_of_agents::AdvisorReview::for_display(&timeline["payload"])
+            .map(|review| json!(review)),
+    )
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PhoneRun {
@@ -343,7 +374,8 @@ impl Database {
                     (role='user' AND COALESCE(display_artifact_kind,'')='steering') AS steering,
                     CASE WHEN role='assistant' AND json_valid(tool_calls_json) THEN tool_calls_json ELSE '[]' END AS calls,
                     CASE WHEN json_valid(image_attachments_json) THEN image_attachments_json ELSE '[]' END AS attachments,
-                    CASE WHEN role='assistant' AND json_valid(artifacts_json) THEN json_extract(artifacts_json,'$.phase')='commentary' ELSE 0 END AS commentary
+                    CASE WHEN role='assistant' AND json_valid(artifacts_json) THEN json_extract(artifacts_json,'$.phase')='commentary' ELSE 0 END AS commentary,
+                    CASE WHEN role='user' AND json_valid(artifacts_json) THEN json_extract(artifacts_json,'$.collaborationMode.mode')='mixtureOfAgents' ELSE 0 END AS reviewed
                 FROM messages
                 WHERE conversation_id=?1 AND role IN ('user','assistant')
                   AND (content <> '' OR COALESCE(thinking,'') <> '' OR image_attachments_json IS NOT NULL
@@ -361,7 +393,10 @@ impl Database {
                         LIMIT 32
                     )) AS tool_summaries, continues_turn, steering,
                     (SELECT json_group_array(json_object('index',key,'mediaType',json_extract(value,'$.mediaType'),'originalName',substr(json_extract(value,'$.originalName'),1,512)))
-                     FROM json_each(page.attachments) WHERE type='object') AS attachment_summaries
+                     FROM json_each(page.attachments) WHERE type='object') AS attachment_summaries,
+                    CASE WHEN reviewed AND NOT continues_turn THEN
+                        (SELECT r.id FROM agent_task_runs r WHERE r.conversation_id=?1 AND r.user_message_id=page.id
+                         ORDER BY r.created_at DESC, r.id DESC LIMIT 1) END AS reviewed_run
              FROM page ORDER BY sort_order DESC",
         )?;
         let mut rows = query
@@ -374,14 +409,18 @@ impl Database {
                         Box::new(error),
                     )
                 })?;
-                Ok(
-                    json!({"id":row.get::<_,String>(0)?, "role":row.get::<_,String>(1)?,
+                let mut message = json!({"id":row.get::<_,String>(0)?, "role":row.get::<_,String>(1)?,
                 "content":row.get::<_,String>(2)?, "totalChars":row.get::<_,u64>(3)?,
                 "sortOrder":row.get::<_,i64>(4)?, "createdAt":row.get::<_,String>(5)?,
                 "thinking":row.get::<_,String>(6)?, "thinkingTotalChars":row.get::<_,u64>(7)?,
                 "intermediate":row.get::<_,bool>(8)?, "toolCalls":tools, "continuesTurn":row.get::<_,bool>(10)?,
-                "steering":row.get::<_,bool>(11)?, "attachments":serde_json::from_str::<Value>(&row.get::<_,String>(12)?).unwrap_or_else(|_| json!([]))}),
-                )
+                "steering":row.get::<_,bool>(11)?, "attachments":serde_json::from_str::<Value>(&row.get::<_,String>(12)?).unwrap_or_else(|_| json!([]))});
+                if let Some(run) = row.get::<_,Option<String>>(13)? {
+                    if let Some(review) = latest_advisor_review(&conn, &run)? {
+                        message["advisorReviews"] = json!([review]);
+                    }
+                }
+                Ok(message)
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let more = rows.len() > 30;

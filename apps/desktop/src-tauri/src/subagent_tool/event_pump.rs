@@ -698,6 +698,7 @@ impl SubagentEventPump {
                 | AgentEvent::ToolCallStart { .. }
                 | AgentEvent::ToolCallProgress { .. }
                 | AgentEvent::ToolCallResult { .. }
+                | AgentEvent::AdvisorReview { .. }
                 | AgentEvent::ControllerStatus { .. } => {}
             }
             if last_delta_flush.elapsed() >= Duration::from_millis(100)

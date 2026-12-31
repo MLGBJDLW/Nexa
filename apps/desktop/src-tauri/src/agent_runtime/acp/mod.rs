@@ -500,6 +500,7 @@ async fn run_configured(
 async fn attach_review(
     turn: &mut PreparedTurn,
     advisors: nexa_core::mixture_of_agents::MoaReviewGroup,
+    steering: &mut VecDeque<AgentSteeringMessage>,
 ) -> Result<()> {
     if turn.prompt.trim_start().starts_with('/') {
         return Ok(());
@@ -512,6 +513,12 @@ async fn attach_review(
         biased;
         _ = turn.cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped during advisor review".into())),
         _ = turn.privacy_lease.cancelled() => return Err(CoreError::Cancelled("Privacy settings changed during advisor review".into())),
+        Some(input) = turn.steering.recv() => {
+            // Drop only the review. Keep the original context and the
+            // correction for the authenticated actor's first prompt.
+            steering.push_back(input);
+            return Ok(());
+        }
         result = advisors.review_user_text(&text) => result?,
     };
     turn.privacy_lease.ensure_current()?;
@@ -549,17 +556,22 @@ async fn run_configured_with_tools(
     if warm && connection.context == turn.context_fingerprint {
         turn.system_prompt.clear();
     }
-    if let Some(advisors) = advisors {
-        attach_review(&mut turn, advisors).await?;
-    }
     let mut output = super::projection::Projection::for_turn(&turn);
     let mut reports = projection::ToolReports::new(provider)?;
     let tools = turn.transcript.nexa_tools().clone();
     let mut steering = VecDeque::new();
+    // Only accept input after account/model negotiation and transcript
+    // binding. From here every error path retains accepted corrections.
+    turn.steering_readiness.mark_ready();
     let result = tokio::select! {
         biased;
         cause = tools.wait_for_user_input_request() => Err(cause),
-        result = drive(provider, &mut turn, &mut connection.wire, &mut connection.session, &mut output, &mut reports, &mut steering) => result,
+        result = async {
+            if let Some(advisors) = advisors {
+                attach_review(&mut turn, advisors, &mut steering).await?;
+            }
+            drive(provider, &mut turn, &mut connection.wire, &mut connection.session, &mut output, &mut reports, &mut steering).await
+        } => result,
     };
     turn.steering.close();
     tools.cancel_tools();
@@ -577,6 +589,7 @@ async fn run_configured_with_tools(
             output.finish(&turn).await
         }
         Err(cause) => {
+            tools.interrupt_delegated_wait();
             let _ = reports
                 .close_pending(&turn.events, turn.cancellation.is_cancelled())
                 .await;
@@ -625,7 +638,7 @@ fn permission(
     let scope = turn.permission_scope.clone();
     let events = turn.events.clone();
     let approval = turn.approval.clone();
-    let cancellation = turn.cancellation.clone();
+    let cancellation = turn.files.cancellation.clone();
     async move {
         if params["sessionId"] != session {
             return Err(error(
@@ -712,7 +725,11 @@ fn permission(
             })
             .await
             .map_err(error)?;
-        let decision = approval(request.clone()).await;
+        let decision = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => nexa_core::approval::ApprovalDecision::Deny,
+            decision = approval(request.clone()) => decision,
+        };
         events
             .send(AgentEvent::ApprovalResolved {
                 request_id: request.id,
@@ -790,6 +807,10 @@ async fn drive(
     if command.is_some() && !turn.images.is_empty() {
         return Err(error("Native slash commands require text-only input"));
     }
+    turn.prepare_first_prompt(steering, session.images, |text| {
+        native_command(text, &session.commands).is_some()
+    })
+    .await?;
     let text = prompt_text(
         std::mem::take(&mut turn.prompt),
         command
@@ -818,9 +839,9 @@ async fn drive(
     type ServiceResult =
         std::pin::Pin<Box<dyn std::future::Future<Output = (Value, Result<Value>)> + Send>>;
     let mut pending_services = FuturesUnordered::<ServiceResult>::new();
+    turn.files.cancellation = turn.cancellation.child_token();
     let mut terminal_tick = tokio::time::interval(std::time::Duration::from_millis(250));
     terminal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    turn.steering_readiness.mark_ready();
     loop {
         // Slash commands own a standalone prompt. Text can join an advertised
         // running turn; baseline ACP instead cancels at a safe boundary and
@@ -848,9 +869,13 @@ async fn drive(
                     params["_meta"] = json!({"steering":{"idleBehavior":"promptRequired"}});
                     steering_deadline = Some(tokio::time::Instant::now() + transport::RPC_TIMEOUT);
                     steering_request = Some(wire.send("_session/steering", params).await?);
-                } else if pending_services.is_empty() && !reports.has_pending() {
+                } else if pending_services.is_empty() {
+                    // A tool report describes work owned by the peer. Waiting
+                    // for that work before sending cancel defeats steering.
+                    // Local client calls still settle their real receipts.
                     wire.notify("session/cancel", json!({"sessionId":session.id}))
                         .await?;
+                    steering_deadline = Some(tokio::time::Instant::now() + transport::RPC_TIMEOUT);
                     waiting_for_idle = true;
                     cancelled_for_steering = true;
                 }
@@ -889,6 +914,8 @@ async fn drive(
                         Some(item) => {
                             let allow_images = session.images && native_command(&item.content, &session.commands).is_none();
                             if turn.can_deliver_steering(&item, allow_images).await? {
+                                turn.files.cancellation.cancel();
+                                turn.files.cancellation = turn.cancellation.child_token();
                                 steering.push_back(item);
                             }
                         }
@@ -1154,6 +1181,7 @@ async fn drive(
             finished_prompt = Some(message);
             continue;
         }
+        steering_deadline = None;
         let completed = wire.rpc_result(message, "session/prompt")?;
         if let Some(usage) = session.usage.observe(provider, &completed) {
             let elapsed_ms = prompt_started.elapsed().as_millis();

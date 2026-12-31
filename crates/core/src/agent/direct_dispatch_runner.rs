@@ -31,7 +31,10 @@ impl AgentExecutor {
         sort_order: i64,
         turn_budget: &mut TurnBudget,
     ) -> Result<DirectDispatchOutcome, CoreError> {
-        if user_text.is_empty() || !turn_budget.can_dispatch_tool_round() {
+        if user_text.is_empty()
+            || !turn_budget.can_dispatch_tool_round()
+            || self.user_steering_pending()
+        {
             return Ok(DirectDispatchOutcome::NotMatched);
         }
         let Some(dispatch) = direct_dispatch::match_direct_pattern(user_text, db) else {
@@ -71,8 +74,7 @@ impl AgentExecutor {
 
         // Execute the tool directly.
         let result = self
-            .tools
-            .execute(
+            .controller_read(
                 &dispatch.tool_name,
                 crate::tools::ToolExecutionContext {
                     workspace: None,
@@ -85,7 +87,7 @@ impl AgentExecutor {
                     turn_id,
                     execution_id: Some(&call_id),
                     tool_registry: Some(&self.tools),
-                    cancel_token: Some(&self.cancel_token),
+                    cancel_token: None,
                     activity_runtime: Some(&self.activity_runtime),
                     event_tx: Some(tx),
                 },
@@ -116,9 +118,8 @@ impl AgentExecutor {
                     })
                     .await;
 
-                if tool_result.is_error {
-                    // Tool returned an error — fall through to LLM for
-                    // a better user-facing response.
+                if tool_result.is_error || self.user_steering_pending() {
+                    // The main loop applies any corrections before sampling.
                     return Ok(DirectDispatchOutcome::ExecutedButFailed);
                 }
 
@@ -135,15 +136,23 @@ impl AgentExecutor {
                 DirectDispatchOutcome::Completed(msg)
             }
             Err(e) => {
-                warn!("Direct dispatch failed ({}): {}", dispatch.tool_name, e);
-                let content = format!("{} failed: {e}", dispatch.tool_name);
+                let (status, content) = match e {
+                    CoreError::Cancelled(message) => (ToolRunStatus::Cancelled, message),
+                    e => {
+                        warn!("Direct dispatch failed ({}): {}", dispatch.tool_name, e);
+                        (
+                            ToolRunStatus::Failed,
+                            format!("{} failed: {e}", dispatch.tool_name),
+                        )
+                    }
+                };
                 let _ = tx
                     .send(AgentEvent::ToolRunCompleted {
                         run: build_tool_run_item(
                             &self.tools,
                             &call_id,
                             &dispatch.tool_name,
-                            ToolRunStatus::Failed,
+                            status,
                             Some(&dispatch.arguments),
                             Some(content),
                             Some(true),

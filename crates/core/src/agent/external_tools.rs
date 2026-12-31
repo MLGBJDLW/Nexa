@@ -2116,6 +2116,63 @@ return count"#;
     }
 
     #[tokio::test]
+    async fn steering_interrupts_pending_approval_and_keeps_subscription_tools_open() {
+        let (mut session, count, mut rx) = session(4);
+        session.input.config.tool_approval_mode = crate::approval::ToolApprovalMode::Ask;
+        session.input.approval = Arc::new(|_| Box::pin(std::future::pending()));
+        let (_, output) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                async {
+                    while let Some(event) = rx.recv().await {
+                        if matches!(event, AgentEvent::ApprovalRequested { .. }) {
+                            session.interrupt_tools_for_steering();
+                            break;
+                        }
+                    }
+                },
+                session.execute(call("obsolete", 1))
+            )
+        })
+        .await
+        .unwrap();
+        let result = output.unwrap().result;
+        assert!(result.is_error);
+        let artifacts = result.artifacts.unwrap();
+        assert_eq!(artifacts["code"], "tool_steered");
+        assert_eq!(artifacts["sideEffect"], "not_started");
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        session
+            .persist_steering(&AgentSteeringMessage::text("new scope"))
+            .await
+            .unwrap();
+        session.input.config.tool_approval_mode = crate::approval::ToolApprovalMode::AllowAll;
+        assert!(
+            session
+                .execute(call("obsolete", 1))
+                .await
+                .unwrap()
+                .result
+                .is_error
+        );
+        assert!(
+            !session
+                .execute(call("corrected", 2))
+                .await
+                .unwrap()
+                .result
+                .is_error
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let history = session
+            .input
+            .db
+            .get_messages(&session.input.conversation_id)
+            .unwrap();
+        assert_eq!(history[2].tool_call_id.as_deref(), Some("obsolete"));
+        assert_eq!(history[3].content, "new scope");
+    }
+
+    #[tokio::test]
     async fn denial_and_cancellation_while_awaiting_approval_have_no_effect() {
         let (mut session, count, _rx) = session(4);
         session.input.config.tool_approval_mode = crate::approval::ToolApprovalMode::Ask;
@@ -2259,6 +2316,7 @@ impl Drop for SubscriptionGoalGuard {
 pub struct ExternalToolSession {
     pending_interaction: tokio::sync::watch::Sender<Option<String>>,
     tool_cancellation: CancellationToken,
+    dispatch_cancellation: std::sync::Mutex<CancellationToken>,
     input: ExternalToolSessionInput,
     source_scope: Vec<String>,
     privacy: privacy::PrivacyConfig,
@@ -2271,6 +2329,7 @@ pub struct ExternalToolSession {
 }
 
 struct ExternalToolState {
+    initial_delegation: bool,
     goal: Option<GoalRun>,
     needs_screen_pixels: bool,
     plan: AgentTaskPlan,
@@ -2428,6 +2487,20 @@ impl ExternalToolSession {
             action_reconciliation.retain_unknown_action();
         }
         let state = ExternalToolState {
+            initial_delegation: resumed_execution.is_none()
+                && input.runtime_provider != "live"
+                && input.tool_scope.is_none()
+                && input.config.request_kind == AgentRequestKind::MainAgentStep
+                && !input.config.execution_mode.is_plan()
+                && input.config.max_iterations > 0
+                && input.config.tool_approval_mode != ToolApprovalMode::DenyAll
+                && !input.tools.is_worker_workspace()
+                && !input.tools.is_read_only_worker()
+                && input
+                    .tools
+                    .get("spawn_subagent")
+                    .is_some_and(|tool| tool.delegation_completion().is_some())
+                && !action_reconciliation.blocks_interactive_input(),
             // Live sockets reserve in Floor. Upstream-owned Agent loops
             // must take the same reservation as the built-in actor.
             desktop_progress: (input.config.request_kind.is_fast_computer_use()
@@ -2455,9 +2528,11 @@ impl ExternalToolSession {
             desktop_resume_workflow,
             desktop_profile,
         };
+        let tool_cancellation = input.cancellation.child_token();
         Ok(Self {
             pending_interaction: tokio::sync::watch::channel(None).0,
-            tool_cancellation: input.cancellation.child_token(),
+            dispatch_cancellation: std::sync::Mutex::new(tool_cancellation.child_token()),
+            tool_cancellation,
             input,
             source_scope,
             privacy,
@@ -2492,21 +2567,66 @@ impl ExternalToolSession {
         &self.routing_prompt
     }
 
+    /// Native actors cannot enter the built-in turn loop. Prepare the same
+    /// read-only assignments once, after negotiation, for ordinary execution
+    /// through this session's approval, budget and receipt path.
+    pub async fn take_initial_worker_calls(&self) -> Result<Vec<ToolCallRequest>, CoreError> {
+        let mut state = self.state.lock().await;
+        let workers = self.input.config.assigned_workers;
+        if !std::mem::take(&mut state.initial_delegation)
+            || state.rounds != 0
+            || self.has_delegated_workers()
+            || (!workers.any()
+                && state.plan.delegation.mode != crate::intelligence::DelegationMode::Recommended)
+        {
+            return Ok(Vec::new());
+        }
+        // The prepared prompt may contain OCR, document extracts or host
+        // instructions. Only the displayed user request can initiate or
+        // scope a worker on another connection.
+        let text = self.advisor_message_text()?;
+        if text.trim().is_empty() || text.trim_start().starts_with('/') {
+            return Ok(Vec::new());
+        }
+        let Some(spawn) = self.input.tools.definition("spawn_subagent") else {
+            return Ok(Vec::new());
+        };
+        let user_plan;
+        let plan = if text == self.input.user_prompt && state.goal.is_none() {
+            &state.plan
+        } else {
+            let has_sources = !self.source_scope.is_empty();
+            let route = route_user_turn(&text, &self.input.config.system_prompt, has_sources);
+            user_plan = build_task_plan(TaskPlanningInput::for_requirements(
+                &text,
+                &route.requirements,
+                has_sources,
+                self.source_scope.len(),
+            ));
+            &user_plan
+        };
+        let mut calls = crate::workflow_ir::assigned_worker_calls(plan, workers, &spawn);
+        let limit = self.input.config.max_iterations.saturating_sub(1);
+        calls.truncate(
+            state
+                .desktop_profile
+                .max_calls_per_turn
+                .unwrap_or(limit)
+                .min(limit) as usize,
+        );
+        Ok(calls)
+    }
+
     /// Advisor review has a narrower disclosure boundary than the actor.
     /// Read only this turn's displayed user text. Neither replay artifacts
     /// nor document/OCR text from the prepared prompt belong to the advisor.
     pub fn advisor_message_text(&self) -> Result<String, CoreError> {
         self.privacy_lease.ensure_current()?;
         let chat = self.input.conversation_id.as_str();
-        let (id, content): (String, String) = self.input.db.conn().query_row(
-            &format!("SELECT m.id,m.content FROM conversation_turns t
-                      JOIN messages m ON m.id=t.user_message_id AND m.conversation_id=t.conversation_id
-                      WHERE t.conversation_id=?1 AND t.id=?2 AND {}",
-                     crate::conversation::ROOT_PREDICATE),
-            [chat, self.input.turn_id.as_str()],
-            |row| Ok((row.get(0)?,row.get(1)?)),
-        )?;
-        let text = crate::control_history::load(chat, &id, "content", content)?;
+        let text = self
+            .input
+            .db
+            .displayed_turn_request(chat, &self.input.turn_id)?;
         self.privacy_lease.ensure_current()?;
         Ok(self.privacy_lease.policy.redact_text(&text))
     }
@@ -2579,6 +2699,27 @@ impl ExternalToolSession {
         self.tool_cancellation.cancel();
     }
 
+    /// The protocol driver can accept a correction while a callback owns
+    /// the transcript lock. Interrupt only the callbacks admitted so far.
+    /// They still return normal receipts to the peer and idempotency ledger.
+    pub fn interrupt_tools_for_steering(&self) {
+        let previous = {
+            let mut active = self
+                .dispatch_cancellation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *active, self.tool_cancellation.child_token())
+        };
+        previous.cancel();
+        self.interrupt_delegated_wait();
+    }
+
+    pub fn interrupt_delegated_wait(&self) {
+        if let Some(owner) = self.input.tools.delegation_completion() {
+            owner.interrupt_wait();
+        }
+    }
+
     /// Only the realtime socket can mint this non-cloneable entry binding.
     /// All resulting operations still enter execute's privacy, approval,
     /// ledger, cancellation and post-dispatch checks.
@@ -2631,17 +2772,23 @@ impl ExternalToolSession {
 
     pub async fn execute(&self, call: ToolCallRequest) -> Result<ExternalToolOutput, CoreError> {
         self.privacy_lease.ensure_current()?;
+        let dispatch = self
+            .dispatch_cancellation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         tokio::select! {
             biased;
             _ = self.privacy_lease.cancelled() => Err(CoreError::Cancelled("Privacy settings changed before the tool result could be released".into())),
             _ = self.tool_cancellation.cancelled() => Err(CoreError::Cancelled("Nexa tool session is closed".into())),
-            result = self.privacy_lease.scope(self.execute_current(call)) => result,
+            result = self.privacy_lease.scope(self.execute_current(call, &dispatch)) => result,
         }
     }
 
     async fn execute_current(
         &self,
         call: ToolCallRequest,
+        dispatch_cancel: &CancellationToken,
     ) -> Result<ExternalToolOutput, CoreError> {
         let mut state = self.state.lock().await;
         self.ensure_not_suspended()?;
@@ -2797,13 +2944,15 @@ impl ExternalToolSession {
         let runtime = ToolDispatchRuntime {
             native_vision: Some(self.input.native_vision),
             live_voice: self.input.runtime_provider == "live",
-            steering: None,
+            steering_pending: &|| {
+                dispatch_cancel.is_cancelled() && !self.tool_cancellation.is_cancelled()
+            },
             #[cfg(all(windows, feature = "desktop-control"))]
             external_prompt: Some(&self.input.user_prompt),
             tools: &self.input.tools,
             config: &self.input.config,
             context_window_resolution: self.input.config.context_window_resolution,
-            cancel_token: &self.tool_cancellation,
+            cancel_token: dispatch_cancel,
             confirmation_callback: &None,
             approval_callback: &approval,
             tool_visual_interpreter: &self.input.visual_interpreter,

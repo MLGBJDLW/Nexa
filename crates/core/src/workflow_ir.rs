@@ -2192,6 +2192,44 @@ impl WorkflowIr {
             .any(|gate| gate.required && gate.kind == VerificationGateKind::WriteIsolation)
     }
 
+    fn remove_reconnaissance_nodes(&mut self) {
+        let mut removed = HashSet::new();
+        self.nodes.retain(|node| {
+            if node.phase == "reconnaissance" {
+                removed.insert(node.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for node in &mut self.nodes {
+            node.dependencies.retain(|id| !removed.contains(id));
+        }
+    }
+
+    /// For a fresh interactive turn, transfer only optional read jobs to
+    /// the host's tracked worker queue. Parent verification gates stay in
+    /// force. A resumed, required or already-started wave keeps its owner.
+    pub(crate) fn detach_initial_reconnaissance(&mut self) -> bool {
+        let mut count = 0;
+        for node in self.nodes.iter().filter(|n| n.phase == "reconnaissance") {
+            if node.origin != WorkflowNodeOrigin::RuntimeReconnaissance
+                || node.requirement != WorkflowNodeRequirement::Advisory
+                || node.status != WorkflowNodeStatus::Pending
+                || node.attempts != 0
+            {
+                return false;
+            }
+            count += 1;
+        }
+        if count != 2 {
+            return false;
+        }
+        self.remove_reconnaissance_nodes();
+        self.refresh_checkpoint();
+        true
+    }
+
     /// Reconciles planner output with the stronger runtime contract of an
     /// unattended isolated patch. This removes delegation-only nodes that the
     /// sandboxed schedule cannot execute and makes worktree promotion plus a
@@ -2200,16 +2238,8 @@ impl WorkflowIr {
     pub fn configure_for_scheduled_isolated_patch(&mut self) {
         self.project_verification_pending_mutation = false;
         self.completion_contract.controller_owned_review = true;
-        let removed_reconnaissance = self
-            .nodes
-            .iter()
-            .filter(|node| node.phase == "reconnaissance")
-            .map(|node| node.id.clone())
-            .collect::<HashSet<_>>();
-        self.nodes.retain(|node| node.phase != "reconnaissance");
+        self.remove_reconnaissance_nodes();
         for node in &mut self.nodes {
-            node.dependencies
-                .retain(|dependency| !removed_reconnaissance.contains(dependency));
             node.allowed_tools.retain(|tool| {
                 !matches!(
                     tool.as_str(),
@@ -3681,6 +3711,46 @@ fn tool_may_mutate_workspace(tool: &str) -> bool {
     )
 }
 
+/// Prepare detached worker calls for the same dispatch and completion
+/// pipeline used by model-initiated work. Never infer an account from text.
+pub fn assigned_worker_calls(
+    plan: &AgentTaskPlan,
+    workers: crate::intelligence::AssignedWorkers,
+    spawn: &crate::llm::ToolDefinition,
+) -> Vec<crate::llm::ToolCallRequest> {
+    let roles = crate::intelligence::assigned_worker_roles(plan, workers);
+    if roles.is_empty() || spawn.name != "spawn_subagent" {
+        return Vec::new();
+    }
+    let (research, review, mut tools) = reconnaissance_scope(plan);
+    let properties = &spawn.parameters["properties"];
+    let scope = &properties["allowed_tools"];
+    let offered = scope["items"]["enum"].as_array();
+    tools.retain(|name| {
+        offered.is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name.as_str())))
+    });
+    if let Some(max) = scope["maxItems"].as_u64() {
+        tools.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+    }
+    roles.into_iter().filter(|role|
+        properties["role_id"]["enum"].as_array().is_none_or(|names| names.iter().any(|n| n.as_str() == Some(*role)))
+    ).map(|role| {
+        let task = if role == "critic" { review } else { research };
+        crate::llm::ToolCallRequest {
+            id: format!("assigned-{}", uuid::Uuid::new_v4()),
+            name: spawn.name.clone(),
+            arguments: serde_json::json!({
+                "role_id":role,
+                "task":format!("{task} Work independently. Do not edit files, send messages, delegate or operate the desktop."),
+                "context":format!("Parent objective: {}",plan.objective),
+                "expected_output":"Report concrete findings, sources, uncertainties and one check for the parent. State any access limitation.",
+                "allowed_tools":tools,
+            }).to_string(),
+            thought_signature: None,
+        }
+    }).collect()
+}
+
 // Shape automatic tasks from their source policy. The parent registry
 // narrows these recommendations again when the worker is admitted.
 fn reconnaissance_scope(plan: &AgentTaskPlan) -> (&'static str, &'static str, Vec<String>) {
@@ -3865,6 +3935,19 @@ mod tests {
             "CodebaseOperation"
         )
         .is_none());
+        for request in [
+            "Do not use a subagent to review this codebase",
+            "Don't spawn a sub-agent to investigate multiple files",
+            "不要用subagent排查此仓库",
+            "请勿调用子智能体审计多个模块",
+        ] {
+            assert_eq!(
+                crate::intelligence::worker_preference(request),
+                Some(false),
+                "{request}"
+            );
+            assert!(wave(request, "CodebaseOperation").is_none());
+        }
         let long = format!("{}，不要使用子智能体", "比较所有模块，检查细节".repeat(30));
         assert!(wave(&long, "CodebaseOperation").is_none());
     }

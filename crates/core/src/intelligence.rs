@@ -328,50 +328,137 @@ pub fn build_task_plan(input: TaskPlanningInput<'_>) -> AgentTaskPlan {
     plan
 }
 
+/// Only job availability crosses the core planning boundary. Credentials
+/// and the exact connection binding remain with the host that validated them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AssignedWorkers {
+    pub general: bool,
+    pub research: bool,
+    pub review: bool,
+}
+
+impl AssignedWorkers {
+    pub fn any(&self) -> bool {
+        self.general || self.research || self.review
+    }
+}
+
+/// Decide which independent read-only jobs have a useful first step. Keep
+/// interactive control, plan-only tasks and ordinary conversation with the actor.
+pub fn assigned_worker_roles(plan: &AgentTaskPlan, workers: AssignedWorkers) -> Vec<&'static str> {
+    let explicit = plan.delegation.mode == DelegationMode::Recommended;
+    if (!workers.any() && !explicit)
+        || plan.delegation.mode == DelegationMode::Disabled
+        || plan.interaction_requirements.requires_completion_gate()
+        || plan.interaction_requirements.browser_observation
+        || plan.interaction_requirements.desktop_interaction
+        || plan.steps.len() < 2
+        || !matches!(
+            plan.route_kind.as_str(),
+            "WebLookup"
+                | "KnowledgeRetrieval"
+                | "CollectionFocused"
+                | "CodebaseOperation"
+                | "FileOperation"
+        )
+    {
+        return Vec::new();
+    }
+    let task = plan.objective.to_lowercase();
+    let review = [
+        "review",
+        "verify",
+        "check",
+        "audit",
+        "regress",
+        "debug",
+        "fix",
+        "compare",
+        "correctness",
+        "security",
+        "审查",
+        "评审",
+        "复核",
+        "审计",
+        "检查",
+        "验证",
+        "回归",
+        "修复",
+        "对比",
+        "排查",
+    ]
+    .iter()
+    .any(|word| task.contains(word));
+    let investigate = [
+        "investigate",
+        "research",
+        "analy",
+        "trace",
+        "explore",
+        "compare",
+        "调研",
+        "调查",
+        "分析",
+        "研究",
+        "追踪",
+        "排查",
+        "比较",
+        "对比",
+    ]
+    .iter()
+    .any(|word| task.contains(word))
+        || matches!(
+            plan.route_kind.as_str(),
+            "WebLookup" | "KnowledgeRetrieval" | "CollectionFocused"
+        );
+    let mut roles = Vec::new();
+    if workers.review && (review || explicit || plan.evidence_policy.contradiction_check) {
+        roles.push("critic");
+    }
+    if (workers.research && (investigate || explicit || plan.route_kind == "CodebaseOperation"))
+        || (workers.general && (roles.is_empty() || investigate))
+        || (explicit && !workers.any())
+    {
+        roles.push("researcher");
+    }
+    if explicit && roles.is_empty() {
+        roles.push("researcher");
+    }
+    if explicit && roles.len() == 1 && !workers.any() {
+        roles.push("critic");
+    }
+    roles.truncate(usize::from(plan.delegation.max_workers));
+    roles
+}
+
 /// Honor an explicit request before truncating a planning summary. A request
 /// for help does not enable delegation on a control or otherwise disabled turn.
 pub fn worker_preference(query: &str) -> Option<bool> {
-    let lower = query.to_ascii_lowercase();
-    if [
-        "不要委派",
-        "不要派出子",
-        "不要使用子代理",
-        "不要用子代理",
-        "不要使用子智能体",
-        "不要用子智能体",
-        "不使用子智能体",
-        "不使用子代理",
-        "不要并行委派",
-        "不要开子代理",
-        "no subagents",
-        "no sub-agents",
-        "without subagents",
-        "do not delegate",
-        "don't delegate",
-        "don't use subagents",
-        "do not use subagents",
-        "do not spawn agents",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
-    {
+    use std::sync::LazyLock;
+    // Match prohibitions before positive phrases: "do not use a subagent"
+    // and "不要用subagent" both contain an otherwise valid trigger.
+    static NEGATIVE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r"(?ix)
+        (?:不(?:要|许|能|可|准|需(?:要)?)?|别|禁止|无需|避免|请勿|勿)\s*(?:再|自动|主动)?\s*(?:并行)?\s*
+            (?:(?:使用|用|调用|启用|派出|开启|开|启动|创建|派遣|安排|让|派|开设)?\s*(?:任何|多个)?\s*
+             (?:子代理|子智能体|子智能體|sub[-\s]?agents?)|委派)
+        |\b(?:no|without|avoid|never|do\s+not|don['’]t|must\s+not|should\s+not|disable)\s+
+            (?:(?:use|using|start|spawn|spawning|call|calling|run|launch|create|delegate\s+to)\s+)?
+            (?:(?:an?|any|the|additional|other|more)\s+)*(?:sub[-\s]?agents?|agents?|workers?|delegat(?:e|ion|ing))\b"
+    ).expect("valid delegation opt-out")
+    });
+    static POSITIVE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r"(?ix)
+        (?:派出|使用|调用|开启|启用|用|启动|创建)\s*(?:多个|不同的)?\s*(?:子代理|子智能体|子智能體|sub[-\s]?agents?)
+        |并行委派|分头调研|\b(?:(?:use|spawn|call|launch|start)\s+(?:a\s+|multiple\s+)?sub[-\s]?agents?|delegate\s+in\s+parallel)\b"
+    ).expect("valid delegation request")
+    });
+    if NEGATIVE.is_match(query) {
         return Some(false);
     }
-    [
-        "派出子代理",
-        "派出子智能体",
-        "用子代理并行",
-        "用子智能体并行",
-        "并行委派",
-        "分头调研",
-        "use subagents",
-        "use sub-agents",
-        "spawn subagents",
-        "delegate in parallel",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
-    .then_some(true)
+    POSITIVE.is_match(query).then_some(true)
 }
 
 fn apply_interaction_requirements(plan: &mut AgentTaskPlan) {

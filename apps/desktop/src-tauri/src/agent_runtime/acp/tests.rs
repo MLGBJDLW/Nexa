@@ -1156,7 +1156,9 @@ async fn acp_advisors_receive_only_current_text_and_skip_native_commands() {
             provider: Arc::new(TestAdvisor(calls.clone())),
         };
         let group = MoaReviewGroup::new(preset, vec![advisor]).unwrap();
-        attach_review(&mut turn, group).await.unwrap();
+        attach_review(&mut turn, group, &mut VecDeque::new())
+            .await
+            .unwrap();
         assert_eq!(
             turn.prompt,
             format!("{prompt}\nprivate image observation\nprivate document extraction")
@@ -1845,6 +1847,59 @@ async fn external_protocol_rejects_false_success_and_unconfirmed_model_changes()
             );
         }
     }
+}
+
+#[tokio::test]
+async fn steering_preempts_acp_review_before_the_actor_can_start_obsolete_work() {
+    use nexa_core::mixture_of_agents::{
+        MoaAdvisor, MoaAdvisorModel, MoaPreset, MoaPresetId, MoaReviewGroup,
+    };
+    struct PendingAdvisor(tokio::sync::mpsc::UnboundedSender<AgentSteeringMessage>);
+    #[async_trait::async_trait]
+    impl MoaAdvisorModel for PendingAdvisor {
+        async fn advise(
+            &self,
+            _: &nexa_core::llm::CompletionRequest,
+        ) -> std::result::Result<nexa_core::llm::CompletionResponse, CoreError> {
+            self.0
+                .send(AgentSteeringMessage::text("corrected"))
+                .unwrap();
+            std::future::pending().await
+        }
+    }
+    let (mut request, mut rx, _, _) = super::super::tests::fixture(
+        super::super::AgentRuntimeKind::Acp("opencode".into()),
+        "first",
+    );
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    request.steering = receiver;
+    let preset = MoaPreset::builtin(MoaPresetId::FastReview, "opencode", "first");
+    let advisor = MoaAdvisor {
+        slot: preset.references[0].clone(),
+        provider: Arc::new(PendingAdvisor(sender)),
+    };
+    request.advisors = Some(MoaReviewGroup::new(preset, vec![advisor]).unwrap());
+    let db = request.db.clone();
+    let conversation = request.conversation_id.clone();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(8),
+        run_connected("opencode", request, wire("steer_review"), "fixture"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer.text_content(), "corrected answer");
+    let mut applied = 0;
+    while let Ok(event) = rx.try_recv() {
+        if matches!(event, AgentEvent::Steering { .. }) {
+            applied += 1;
+        }
+    }
+    assert_eq!(applied, 1);
+    assert_eq!(
+        db.get_messages(&conversation).unwrap()[1].content,
+        "corrected"
+    );
 }
 
 #[tokio::test]

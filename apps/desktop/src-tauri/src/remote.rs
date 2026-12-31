@@ -616,6 +616,20 @@ fn project_run_event(mut event: Value) -> Value {
         }
     }
     if event["visibility"] == "user"
+        && event["kind"] == "status"
+        && matches!(
+            original["code"].as_str(),
+            Some("moa_review_started" | "moa_review_settled" | "moa_review_finished")
+        )
+    {
+        if let Some(review) =
+            nexa_core::mixture_of_agents::AdvisorReview::for_display(&original["advisorReview"])
+        {
+            payload.insert("code".into(), original["code"].clone());
+            payload.insert("advisorReview".into(), serde_json::json!(review));
+        }
+    }
+    if event["visibility"] == "user"
         && event["kind"]
             .as_str()
             .is_some_and(|kind| kind.starts_with("tool"))

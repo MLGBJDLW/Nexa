@@ -90,6 +90,12 @@ pub(super) enum PersistedTraceItem {
         visibility: AgentRunEventVisibility,
         #[serde(rename = "displayKind")]
         display_kind: AgentRunDisplayKind,
+        #[serde(
+            default,
+            rename = "advisorReview",
+            skip_serializing_if = "Option::is_none"
+        )]
+        advisor_review: Option<crate::mixture_of_agents::AdvisorReview>,
     },
     Loop {
         event: TurnLoopEvent,
@@ -100,6 +106,18 @@ pub(super) enum PersistedTraceItem {
     PromptCache {
         observation: serde_json::Value,
     },
+}
+
+pub(super) fn advisor_trace_item(
+    review: crate::mixture_of_agents::AdvisorReview,
+) -> PersistedTraceItem {
+    PersistedTraceItem::Status {
+        text: "Advisor review".into(),
+        tone: "muted".into(),
+        visibility: AgentRunEventVisibility::User,
+        display_kind: AgentRunDisplayKind::Status,
+        advisor_review: Some(review),
+    }
 }
 
 pub(super) fn append_persisted_trace_thinking(items: &mut Vec<PersistedTraceItem>, text: &str) {
@@ -231,6 +249,7 @@ pub(super) fn append_persisted_trace_status(
         tone: tone.to_string(),
         visibility: AgentRunEventVisibility::User,
         display_kind: AgentRunDisplayKind::Status,
+        advisor_review: None,
     });
 }
 
@@ -249,6 +268,7 @@ pub(super) fn append_internal_persisted_trace_status(
         tone: tone.to_string(),
         visibility: AgentRunEventVisibility::Internal,
         display_kind: AgentRunDisplayKind::Status,
+        advisor_review: None,
     });
 }
 
@@ -267,6 +287,7 @@ pub(super) fn append_developer_persisted_trace_status(
         tone: tone.to_string(),
         visibility: AgentRunEventVisibility::Developer,
         display_kind: AgentRunDisplayKind::Status,
+        advisor_review: None,
     });
 }
 
@@ -323,6 +344,10 @@ pub(super) fn build_turn_trace_with_verification(
     let latest_prompt_cache = items
         .iter()
         .rposition(|item| matches!(item, PersistedTraceItem::PromptCache { .. }));
+    let pending = crate::mixture_of_agents::pending_reviews()
+        .into_iter()
+        .map(advisor_trace_item)
+        .collect::<Vec<_>>();
     let compact_items = items
         .iter()
         .enumerate()
@@ -331,6 +356,7 @@ pub(super) fn build_turn_trace_with_verification(
                 || Some(index) == latest_prompt_cache)
                 .then_some(item)
         })
+        .chain(pending.iter())
         .collect::<Vec<_>>();
     let mut trace = serde_json::json!({
         "kind": "turnTrace",

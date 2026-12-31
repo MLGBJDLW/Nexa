@@ -161,6 +161,7 @@ pub(super) struct ModelStepOutput {
 /// permission, cancellation and evidence path. There is no provider sample to
 /// bill for it. Only the host capability can route the resulting public call.
 pub(super) enum ControllerStep {
+    AssignedWorkers(Vec<ToolCallRequest>),
     Read(crate::nexa_mode::hybrid::Read),
     Observe { local_phone: bool },
     Gesture(serde_json::Value),
@@ -173,6 +174,7 @@ pub(super) fn fast_controller_step(
     context_breakdown: context::ContextUsageBreakdown,
 ) -> ModelStepOutcome {
     let (full_content, tool_calls, finish) = match step {
+        ControllerStep::AssignedWorkers(calls) => (String::new(), calls, FinishReason::ToolCalls),
         ControllerStep::Read(read) => (
             String::new(),
             vec![ToolCallRequest { id:format!("bar-read-{}",Uuid::new_v4()),name:read.name.to_owned(),
@@ -736,7 +738,7 @@ impl AgentExecutor {
         let mut first_decoded = false;
         let attempt_timing = 'model_attempt: loop {
             let next = async {
-                if model_attempt.accepts_stream_steering()
+                if model_attempt.accepts_steering()
                     && self.steering_rx.is_some()
                     && !steering_closed
                 {
@@ -1444,7 +1446,7 @@ impl AgentExecutor {
         };
 
         if let Some(steering) = stream_interrupted_by_steering {
-            let steering_messages = self.collect_steering_messages(Some(steering)).await;
+            let steering_messages = self.collect_steering_messages(Some(steering));
             let has_effective_steering = steering_messages
                 .iter()
                 .any(Self::steering_message_has_effective_content);
@@ -1636,6 +1638,18 @@ impl AgentExecutor {
                 let safe_progress = tokio::select! {
                     biased;
                     _ = self.cancel_token.cancelled() => safe_attempt.next().await,
+                    _ = self.wait_for_user_steering() => {
+                        // None of the rejected sample's previews were admitted.
+                        accumulated_content.truncate(accumulated_len_before_iteration);
+                        let _ = tx.send(AgentEvent::StreamReset {
+                            reason: "steering_restart".into(),
+                            discard_sample: true,
+                        }).await;
+                        return Ok(ModelStepOutcome::Restart {
+                            prompt_was_compacted: false,
+                            steering_texts: Vec::new(),
+                        });
+                    }
                     progress = safe_attempt.next() => progress,
                 };
                 match safe_progress {

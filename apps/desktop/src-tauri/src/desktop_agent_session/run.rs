@@ -51,18 +51,14 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
         let cancel = cancel_token.clone();
         group.with_progress(move |progress| {
             use nexa_core::mixture_of_agents::MoaProgress;
-            let (code, content) = match progress {
-                MoaProgress::Started {
-                    slots,
-                    timeout_secs,
-                } => (
+            let (code, content, review) = match progress {
+                MoaProgress::Started(review) => (
                     "moa_review_started",
-                    match timeout_secs {
-                        Some(secs) => format!("Consulting {slots} advisors (up to {secs}s)"),
-                        None => format!("Consulting {slots} advisors"),
-                    },
+                    format!("Consulting {} advisors", review.receipts.len()),
+                    review,
                 ),
                 MoaProgress::Settled {
+                    review,
                     slot,
                     usage,
                     accepted,
@@ -86,45 +82,75 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
                     (
                         "moa_review_settled",
                         format!("Advisor {} {status}", slot.id),
+                        review,
                     )
                 }
                 MoaProgress::Finished {
                     accepted,
                     timed_out,
-                    receipts,
+                    review,
                 } => {
                     use nexa_core::task_timeline::{TaskTimelineEvent, TaskTimelineEventKind};
-                    let status = if accepted == 0 {
+                    let cancelled = review.receipts.iter().any(|receipt| {
+                        receipt.status == nexa_core::mixture_of_agents::AdvisorStatus::Cancelled
+                    });
+                    let status = if cancelled {
+                        "cancelled"
+                    } else if accepted == 0 {
                         "failed"
-                    } else if accepted < receipts.len() {
+                    } else if accepted < review.receipts.len() {
                         "partial"
                     } else {
                         "completed"
                     };
                     let event = TaskTimelineEvent::new(
                         TaskTimelineEventKind::AdvisorReview,
-                        &format!("Advisor review · {accepted}/{}", receipts.len()),
+                        &format!("Advisor review · {accepted}/{}", review.receipts.len()),
                         Some(status),
-                        Some(&serde_json::json!({ "receipts": receipts })),
+                        Some(&serde_json::json!(review)),
                     );
                     if let Err(error) = nexa_core::task_run::AgentTaskRuntime::new(&db)
                         .record_timeline_event(&run_id, &event)
                     {
                         warn!("Could not record advisor review: {error}");
                     }
-                    let suffix = if timed_out { " (deadline reached)" } else { "" };
-                    (
-                        "moa_review_finished",
-                        format!("Advisor review complete: {accepted} usable replies{suffix}"),
-                    )
+                    if native {
+                        // ACP has a single pre-prompt pass and no API agent trace builder.
+                        let append = || -> Result<(), CoreError> {
+                            let mut trace = db.get_conversation_turn(&turn)?.trace
+                                .unwrap_or_else(|| serde_json::json!({"kind":"turnTrace","items":[]}));
+                            if let Some(items) = trace["items"].as_array_mut() {
+                                items.push(serde_json::json!({
+                                    "kind":"status","text":"Advisor review","tone":"muted",
+                                    "displayKind":"status","visibility":"user","advisorReview":review
+                                }));
+                                db.update_conversation_turn_trace(&turn, Some(&trace))?;
+                            }
+                            Ok(())
+                        };
+                        if let Err(error) = append() {
+                            warn!("Could not persist ACP advisor review: {error}");
+                        }
+                    }
+                    let content = if cancelled {
+                        "Advisor review interrupted".into()
+                    } else if accepted == 0 {
+                        "No usable reviews. Continuing with the main model.".into()
+                    } else {
+                        let suffix = if timed_out { " (deadline reached)" } else { "" };
+                        format!("Continuing with {accepted} advisor replies{suffix}")
+                    };
+                    ("moa_review_finished", content, review)
                 }
             };
             if let Some(events) = events.upgrade() {
-                let _ = events.try_send(AgentEvent::ControllerStatus {
+                if let Err(error) = events.try_send(AgentEvent::AdvisorReview {
                     code: code.into(),
                     content,
-                    tone: Some("muted".into()),
-                });
+                    review: review.clone(),
+                }) {
+                    warn!("Could not publish advisor progress: {error}");
+                }
             }
         })
     });

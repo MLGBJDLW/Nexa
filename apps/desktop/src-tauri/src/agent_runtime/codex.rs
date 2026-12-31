@@ -796,7 +796,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                 .to_string_lossy()
                 .to_string(),
         };
-        let turn = request.prepare(native_vision)?;
+        let mut turn = request.prepare(native_vision)?;
         let (tools, aliases) = dynamic_tool_catalog(turn.transcript.nexa_tools().definitions())?;
         let mut initial_wire = Some(wire);
         let (mut wire, (thread_id, grouped)) =
@@ -819,18 +819,33 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
             .await?;
         // turn/start may already launch tool callbacks when its reply is lost.
         // Keep it outside connection replay and use the durable checkpoint.
-        let params = turn_start_params(
-            &thread_id,
-            user_input(&turn.prompt, &turn.images),
-            effort.as_ref(),
-            tier,
-        );
-        let response = wire.request("turn/start", params).await?;
-        let turn_id = response
-            .pointer("/turn/id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| protocol_error("Codex created no turn"))?
-            .to_string();
+        let mut early = VecDeque::new();
+        turn.steering_readiness.mark_ready();
+        let started = async {
+            turn.prepare_first_prompt(&mut early, native_vision, |_| false)
+                .await?;
+            let params = turn_start_params(
+                &thread_id,
+                user_input(&turn.prompt, &turn.images),
+                effort.as_ref(),
+                tier,
+            );
+            let response = wire.request("turn/start", params).await?;
+            response
+                .pointer("/turn/id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| protocol_error("Codex created no turn"))
+        }
+        .await;
+        let turn_id = match started {
+            Ok(id) => id,
+            Err(cause) => {
+                turn.transcript.nexa_tools().interrupt_delegated_wait();
+                turn.preserve_pending_steering(early).await?;
+                return Err(cause);
+            }
+        };
         Ok::<_, CoreError>((
             wire,
             turn,
@@ -858,7 +873,6 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     let mut completion_repairs = super::CompletionRepairState::default();
     let mut steering_queue: VecDeque<AgentSteeringMessage> = VecDeque::new();
     let mut async_items = nexa_core::runtime_receipts::RuntimeReceipts::new()?;
-    turn.steering_readiness.mark_ready();
     let result = async {
         loop {
             if turn.cancellation.is_cancelled() { return Err(CoreError::Cancelled("Stopped by user".into())); }
@@ -981,6 +995,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     turn.transcript.nexa_tools().cancel_tools();
     let _cancel_on_exit = turn.cancellation.clone().drop_guard();
     if result.is_err() {
+        turn.transcript.nexa_tools().interrupt_delegated_wait();
         turn.cancellation.cancel();
     }
     // Poll cancellation through shared dispatch before dropping pending futures.

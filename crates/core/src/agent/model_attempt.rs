@@ -120,8 +120,8 @@ pub(super) struct ModelAttemptContextOverflow {
 /// events have already been handled before a value is returned.
 #[derive(Debug)]
 pub(super) enum ModelAttemptProgress {
-    /// The stream wire request is established. Callers may begin selecting
-    /// `next()` against steering only after receiving this transition.
+    /// The stream wire request is established. This is a transport milestone,
+    /// independent of whether the user can already interrupt the request.
     StreamOpened,
     Provider(ModelAttemptProviderEvent),
     StreamComplete {
@@ -574,11 +574,11 @@ impl<'provider, 'events> ModelAttempt<'provider, 'events> {
         })
     }
 
-    /// Whether the attempt currently owns an established provider stream.
-    /// Every in-flight wire future is retained in the phase state, so cancelling
-    /// `next()` never discards and resends a physical provider request.
-    pub(super) fn accepts_stream_steering(&self) -> bool {
-        matches!(self.phase, AttemptPhase::Streaming(_))
+    /// Every in-flight request and backoff is retained in the phase state.
+    /// Control messages can resume the same pull; a user correction abandons
+    /// it. Do not preempt a terminal result already consumed into the attempt.
+    pub(super) fn accepts_steering(&self) -> bool {
+        self.pending_progress.is_none() && !matches!(self.phase, AttemptPhase::Done)
     }
 
     fn begin_stream_open(&mut self) {
@@ -1417,7 +1417,7 @@ mod tests {
             attempt.next().await,
             ModelAttemptProgress::StreamOpened
         ));
-        assert!(attempt.accepts_stream_steering());
+        assert!(attempt.accepts_steering());
     }
 
     #[tokio::test]

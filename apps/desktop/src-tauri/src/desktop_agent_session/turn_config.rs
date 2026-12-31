@@ -725,6 +725,7 @@ pub async fn build_desktop_agent_turn_config(
         power_mode,
         collaboration_mode,
         moa_preset,
+        assigned_workers: Default::default(),
         orchestration_profile,
         custom_orchestration,
     };

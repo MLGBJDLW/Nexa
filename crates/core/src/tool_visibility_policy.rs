@@ -1607,6 +1607,12 @@ const QUESTION_TERMS: &[&str] = &[
 ];
 
 const CODE_OR_TOOL_TERMS: &[&str] = &[
+    "codebase",
+    "code review",
+    "review the code",
+    "source code",
+    "rust code",
+    "refactor",
     "run_shell",
     "run shell",
     "shell",

@@ -27,6 +27,17 @@ pub(crate) fn record_usage(
     .finish_advisor(&slot.model, usage, accepted)
 }
 
+/// Preserve the user's chosen slot on initialization failure. It participates
+/// in the normal receipt and deadline path without retrying another account.
+pub(crate) struct UnavailableAdvisor;
+
+#[async_trait]
+impl MoaAdvisorModel for UnavailableAdvisor {
+    async fn advise(&self, _: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
+        Err(CoreError::Llm("Advisor connection unavailable".into()))
+    }
+}
+
 pub(crate) enum SubscriptionAdvisor {
     Codex,
     Copilot,

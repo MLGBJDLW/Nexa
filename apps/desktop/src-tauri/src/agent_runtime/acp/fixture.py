@@ -189,6 +189,12 @@ for line in sys.stdin:
             update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" corrected answer"}})
             reply(pending, {"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":3,"totalTokens":5}})
     elif method == "session/prompt":
+        if mode == "steer_review":
+            text = message["params"]["prompt"][0]["text"]
+            assert "Call read_test_nonce" in text and text.count("corrected") == 1
+            update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"corrected answer"}})
+            reply(message, {"stopReason":"end_turn"})
+            continue
         if mode == "cursor_payment":
             update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\n\nAdd a payment method to continue"}})
             reply(message, {"stopReason":"end_turn"})
@@ -198,6 +204,8 @@ for line in sys.stdin:
             prompt_count += 1
             time.sleep(0.01)
             if prompt_count == 1:
+                if mode == "steer_baseline":
+                    update({"sessionUpdate":"tool_call","toolCallId":"pending-read","title":"Long read","kind":"read","status":"in_progress"})
                 update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}})
             else:
                 assert prompt_count == 2 and mode != "steer_live" and message["params"]["prompt"][0]["text"] == "corrected"

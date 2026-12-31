@@ -1172,6 +1172,22 @@ fn read_turn(
 }
 
 impl Database {
+    /// Only the visible root instruction can authorize automatic delegation.
+    /// Never use an OCR extraction or replay envelope to infer that consent.
+    pub(crate) fn displayed_turn_request(
+        &self,
+        chat: &str,
+        turn: &str,
+    ) -> Result<String, CoreError> {
+        let (id, content): (String, String) = self.conn().query_row(
+            &format!("SELECT m.id,m.content FROM conversation_turns t
+                      JOIN messages m ON m.id=t.user_message_id AND m.conversation_id=t.conversation_id
+                      WHERE t.conversation_id=?1 AND t.id=?2 AND {ROOT_PREDICATE}"),
+            [chat, turn], |row| Ok((row.get(0)?,row.get(1)?)),
+        )?;
+        crate::control_history::load(chat, &id, "content", content)
+    }
+
     /// Read one original prompt with its host-owned attachments. A retry must
     /// not substitute the phone's short text preview or a missing image.
     pub fn turn_prompt(
@@ -1673,6 +1689,24 @@ impl Database {
             .into_iter()
             .map(|id| Database::get_agent_task_run_presentation_on_connection(&transaction, &id))
             .collect::<Result<Vec<_>, _>>()?;
+        for run in &mut task_runs {
+            let reviewed = messages.values().any(|m| {
+                m.id == run.user_message_id
+                    && m.artifacts
+                        .as_ref()
+                        .is_some_and(|a| a["collaborationMode"]["mode"] == "mixtureOfAgents")
+            });
+            if reviewed {
+                if let Some(review) =
+                    super::remote_views::latest_advisor_review(&transaction, &run.id)?
+                {
+                    let artifacts = run.artifacts.get_or_insert_with(|| serde_json::json!({}));
+                    if let Some(map) = artifacts.as_object_mut() {
+                        map.insert("advisorReview".into(), review);
+                    }
+                }
+            }
+        }
         task_runs.reverse();
         let range = oldest_cursor.clone().map(|from| ConversationTimelineRange {
             from,

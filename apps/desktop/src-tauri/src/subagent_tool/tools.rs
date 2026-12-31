@@ -208,8 +208,13 @@ impl Tool for SubagentBatchTool {
             call_id
         );
         runtime.register_batch(&batch_id, worker_count);
+        // Dropping a JoinHandle detaches the task. If this foreground tool is
+        // interrupted, explicitly stop its workers while their monitors retain
+        // responsibility for publishing terminal state. A normal partial result
+        // releases ownership to the existing background completion policy.
+        let foreground = runtime.cancel_token.child_token();
+        let foreground_guard = foreground.clone().drop_guard();
         let batch_slots = Arc::new(tokio::sync::Semaphore::new(effective_parallel));
-        let mut worker_cancel_tokens = Vec::with_capacity(worker_count);
         let mut lifecycle_workers = Vec::with_capacity(worker_count);
         let mut pending = FuturesUnordered::new();
         for (index, (worker_id, mut task_args)) in normalized_tasks.into_iter().enumerate() {
@@ -223,10 +228,9 @@ impl Tool for SubagentBatchTool {
             let db = db.clone();
             let inherited_source_scope = inherited_source_scope.clone();
             let batch_parallel_group = batch_parallel_group.clone();
-            let worker_cancel = runtime.cancel_token.child_token();
+            let worker_cancel = foreground.child_token();
             let batch_runtime = runtime.clone();
             let batch_slots = Arc::clone(&batch_slots);
-            worker_cancel_tokens.push(worker_cancel.clone());
             let lifecycle_cancellation_for_join = worker_cancel.clone();
             let worker_batch_id = batch_id.clone();
             let detached_label = worker_id
@@ -345,9 +349,7 @@ impl Tool for SubagentBatchTool {
         if !pending.is_empty() && cancel_remaining {
             // Dropping a future is not cancellation. Signal every worker first,
             // then provide a bounded settlement window for durable final state.
-            for token in &worker_cancel_tokens {
-                token.cancel();
-            }
+            foreground.cancel();
             let settle_deadline = tokio::time::Instant::now() + Duration::from_millis(500);
             while !pending.is_empty() {
                 match tokio::time::timeout_at(settle_deadline, pending.next()).await {
@@ -426,6 +428,7 @@ impl Tool for SubagentBatchTool {
             content.push('\n');
         }
         self.runtime.worker_handles.delivered(&snapshot.agent_ids);
+        foreground_guard.disarm();
         Ok(ToolResult {
             call_id: call_id.to_string(),
             content,

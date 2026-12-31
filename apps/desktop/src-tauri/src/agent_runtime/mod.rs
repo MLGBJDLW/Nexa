@@ -108,6 +108,97 @@ struct PreparedTurn {
 }
 
 impl PreparedTurn {
+    /// Authenticated native runtimes own sampling. Start assigned workers
+    /// through the host dispatcher before the first sample so the actor can
+    /// work concurrently and join the same handles at its answer boundary.
+    async fn prepare_first_prompt(
+        &mut self,
+        pending: &mut std::collections::VecDeque<AgentSteeringMessage>,
+        images: bool,
+        standalone: impl Fn(&str) -> bool,
+    ) -> Result<(), CoreError> {
+        if standalone(&self.prompt) {
+            return Ok(());
+        }
+        let tools = self.transcript.nexa_tools().clone();
+        let mut launches = Vec::new();
+        if pending.is_empty() && self.steering.is_empty() {
+            for call in tools.take_initial_worker_calls().await? {
+                if !self.steering.is_empty() || !pending.is_empty() {
+                    break;
+                }
+                let args: serde_json::Value = serde_json::from_str(&call.arguments)?;
+                let role = args["role_id"].as_str().unwrap_or("worker");
+                let dispatch = tools.execute(call);
+                tokio::pin!(dispatch);
+                let output = tokio::select! {
+                    biased;
+                    result = &mut dispatch => result?,
+                    Some(input) = self.steering.recv() => {
+                        pending.push_back(input);
+                        tools.interrupt_tools_for_steering();
+                        dispatch.await?
+                    }
+                };
+                let id = output
+                    .result
+                    .artifacts
+                    .as_ref()
+                    .filter(|a| !output.result.is_error && a["kind"] == "subagent_result")
+                    .and_then(|a| a["id"].as_str());
+                if let Some(id) = id {
+                    launches.push(format!("{role} accepted, agentId={id}"));
+                } else {
+                    launches.push(format!(
+                        "{role} was not confirmed. Continue locally without retrying this launch."
+                    ));
+                    break;
+                }
+            }
+        }
+        if !launches.is_empty() {
+            self.prompt.push_str("\n\nNexa worker launch receipts (not results). Do not duplicate these tasks. Continue independent work. Nexa will supply unread terminal results before final synthesis.\n");
+            self.prompt.push_str(&launches.join("\n"));
+        }
+        // Preserve the first user request and correct it before any actor
+        // action. Native slash commands keep their own prompt and FIFO order.
+        while let Some(item) = pending
+            .pop_front()
+            .or_else(|| self.steering.try_recv().ok())
+        {
+            let command = standalone(&item.content);
+            if !self.can_deliver_steering(&item, images && !command).await? {
+                continue;
+            }
+            pending.push_front(item);
+            if command {
+                break;
+            }
+            let item = self.persist_queued_steering(pending, None).await?;
+            self.prompt.push_str("\n\nUser correction:\n");
+            self.prompt
+                .push_str(&redact_user_text(&item.content, &self.privacy));
+            self.images
+                .extend(item.parts.into_iter().filter_map(|part| match part {
+                    ContentPart::Image { media_type, data } => Some((media_type, data)),
+                    _ => None,
+                }));
+            self.events
+                .send(AgentEvent::Steering {
+                    content: item.content,
+                })
+                .await
+                .map_err(protocol_error)?;
+        }
+        self.privacy_lease.ensure_current()?;
+        if self.cancellation.is_cancelled() {
+            return Err(CoreError::Cancelled(
+                "Stopped before the initial prompt".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn can_deliver_steering(
         &self,
         message: &AgentSteeringMessage,
@@ -130,6 +221,7 @@ impl PreparedTurn {
             }).await.map_err(protocol_error)?;
             return Ok(false);
         }
+        self.transcript.nexa_tools().interrupt_tools_for_steering();
         Ok(true)
     }
 
@@ -358,7 +450,19 @@ impl AgentRuntimeTurnRequest {
             if matches!(self.kind, AgentRuntimeKind::Codex) {
                 sections.push("Nexa executes its registered tools under the host workspace scope and approval policy. The native Codex executor has a separate sandbox. MCP resource listings describe attached data. If workspace access is in doubt, use a relevant read-only host tool from this turn's callable catalog and follow any denial or approval request returned by Nexa.".into());
             }
-            sections.push("The official runtime owns this agent. For independent work, use available Nexa spawn_subagent tools. Omitted routing inherits the parent provider and model through its official runtime. Set model or agent_config_id only when deliberately choosing another advertised route. Never invent credentials or treat a subscription as an API key. Child workers cannot recursively delegate.".into());
+        }
+        if self.config.max_iterations > 0 && self.dependencies.tools.contains("spawn_subagent") {
+            let host = if native_tools {
+                "nexa-host MCP"
+            } else {
+                "Nexa"
+            };
+            let route = if self.config.assigned_workers.any() {
+                "For assigned roles specify role_id only. Nexa applies the user's connection, model and effort. Omit provider, model, agent_config_id and reasoning overrides."
+            } else {
+                "Omit routing to inherit the current connection and model. Use an alternate route only at the user's request."
+            };
+            sections.push(format!("Use the {host} spawn_subagent tool for independent work. {route} Check launch receipts before delegating. Never count a launch or advisory suggestion as worker evidence. Child workers cannot recursively delegate."));
         }
         let images = self
             .user_parts
