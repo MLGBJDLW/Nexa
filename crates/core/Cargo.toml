@@ -122,7 +122,8 @@ desktop-control = [
 document-processing = ["dep:lopdf", "dep:calamine"]
 onnx-runtime = ["dep:ort", "dep:ndarray"]
 local-embeddings = ["onnx-runtime", "dep:tokenizers"]
-ocr = ["onnx-runtime", "document-processing", "dep:imageproc", "dep:hayro"]
+pdf-render = ["document-processing", "dep:hayro"]
+ocr = ["onnx-runtime", "pdf-render", "dep:imageproc"]
 video = ["candle-core", "candle-nn", "candle-transformers", "xz2", "dep:tokenizers"]
 
 [dev-dependencies]

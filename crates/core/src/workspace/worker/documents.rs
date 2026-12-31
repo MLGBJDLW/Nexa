@@ -44,6 +44,7 @@ fn block_text(block: &PreviewBlock, lines: &mut Vec<String>) {
             number,
             text,
             notes,
+            ..
         } => lines.push(format!("{number}. {text}\n{notes}")),
         _ => {}
     }

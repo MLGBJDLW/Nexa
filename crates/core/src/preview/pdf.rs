@@ -101,6 +101,7 @@ fn append_page_paragraphs(blocks: &mut Vec<PreviewBlock>, text: &str, page: u32)
 fn heading(text: String, level: u8) -> PreviewBlock {
     PreviewBlock::Heading {
         source_paragraph: None,
+        format: None,
         level,
         runs: vec![plain_run(text)],
         alignment: None,
@@ -120,6 +121,7 @@ fn paragraph_block(text: &str, first_line: u32) -> PreviewBlock {
     }
     PreviewBlock::Paragraph {
         source_paragraph: None,
+        format: None,
         extracted_lines: Some(crate::evidence::ExtractedLineRange {
             start: first_line,
             end: last_line,

@@ -105,7 +105,7 @@ pub mod package_host;
 pub mod parse;
 #[cfg(feature = "document-processing")]
 mod pdf_images;
-#[cfg(feature = "ocr")]
+#[cfg(feature = "pdf-render")]
 mod pdf_render;
 pub mod persona;
 pub mod personalization;
