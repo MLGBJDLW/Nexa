@@ -137,7 +137,7 @@ function TimelineAnswer({ item, streaming }: { item: Extract<RemoteTimelineItem,
   const reduceMotion = useReducedMotionPreference();
   return <article className="remote-answer" data-timeline-kind="answer">
     <p className="mb-3 text-xs font-semibold text-accent">Nexa</p>
-    <StreamingMarkdown content={stripFollowupBlocks(item.text)} isStreaming={streaming} partial={!!(item.onMore || item.truncated)} reduceMotion={reduceMotion} />
+    <StreamingMarkdown content={stripFollowupBlocks(item.text)} isStreaming={streaming} liveAnswer partial={!!(item.onMore || item.truncated)} reduceMotion={reduceMotion} />
     {item.onMore && <button onClick={item.onMore}>{t('remote.moreText')}</button>}
   </article>;
 }

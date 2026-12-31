@@ -21,7 +21,7 @@ function fixture(mode: StreamingMode, reduceMotion = false) {
   } };
 }
 
-for (const [mode, firstPaint] of [['chunked', 180], ['balanced', 50], ['smooth', 32]] as const) {
+for (const [mode, firstPaint] of [['chunked', 120], ['balanced', 32], ['smooth', 16]] as const) {
   const f = fixture(mode);
   f.projection.update('A'.repeat(200), true);
   f.advance(firstPaint - 1);
@@ -31,6 +31,12 @@ for (const [mode, firstPaint] of [['chunked', 180], ['balanced', 50], ['smooth',
   assert(mode === 'smooth' ? f.paints[0].length < 200 : f.paints[0].length === 200, `${mode} reveal behavior`);
   f.projection.dispose();
   assert(f.timers.size === 0, `${mode} disposes scheduled work`);
+}
+{
+  const f = fixture('smooth');
+  f.projection.update('你好🙂', true);
+  f.advance(16);
+  assert(f.paints[0] === '你好🙂' && f.timers.size === 0, 'a small burst does not queue per-character repaints');
 }
 {
   const f = fixture('smooth');

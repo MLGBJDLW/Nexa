@@ -1,6 +1,8 @@
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
-use nexa_core::agent::{AgentEvent, ToolRunStatus};
+use nexa_core::agent::{AgentEvent, StreamBlockChannel, ToolRunStatus};
 use nexa_core::agent_run::{AgentRunEvent, AgentRunEventPersistence, AgentRunPhase};
 use nexa_core::runtime::{AgentRunEventOutbox, TurnLaunchStage};
 use tokio::sync::mpsc;
@@ -11,10 +13,6 @@ use crate::agent_stream::{
 };
 use crate::agent_task_events::record_internal_agent_run_status_event;
 use crate::tool_preview_journal::ToolPreviewJournal;
-
-// Text rendering stays frame-responsive. Cumulative tool-input previews are
-// independently sampled by ToolPreviewJournal and never enter SQLite.
-const STREAM_FLUSH_INTERVAL_MS: u64 = 50;
 
 #[derive(Default)]
 struct ControlTimings {
@@ -124,19 +122,19 @@ impl AgentStreamForwarder {
         let mut first_sse_byte_recorded = false;
         let mut first_visible_token_recorded = false;
         let mut control_timings = ControlTimings::default();
-        let mut tick = tokio::time::interval(Duration::from_millis(STREAM_FLUSH_INTERVAL_MS));
+        let mut tick = tokio::time::interval(nexa_core::stream_projection::STREAM_FRAME);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tick.tick().await;
 
         loop {
-            if matches!(&pending_delta, Some(PendingStreamDelta::Text(text) | PendingStreamDelta::Thinking(text)) if text.len() >= 32 * 1024)
+            if matches!(&pending_delta, Some(PendingStreamDelta::Text(text) | PendingStreamDelta::Thinking(text) | PendingStreamDelta::Native { text, .. }) if text.len() >= 32 * 1024)
             {
                 self.flush_pending(&mut stream_emitter, &mut pending_delta)
                     .await;
             }
             tokio::select! {
                 biased;
-                _ = tick.tick() => {
+                _ = tick.tick(), if pending_delta.is_some() || pending_tool_updates.has_pending() => {
                     if !self.event_outbox.is_closed_for_submission() {
                         self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                         self.flush_tool_preview_events(
@@ -218,7 +216,7 @@ impl AgentStreamForwarder {
                                     }
                                     match &mut pending_delta {
                                         Some(PendingStreamDelta::Text(text)) => text.push_str(&delta),
-                                        Some(PendingStreamDelta::Thinking(_)) => {
+                                        Some(_) => {
                                             self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                             pending_delta = Some(PendingStreamDelta::Text(delta));
                                         }
@@ -245,7 +243,7 @@ impl AgentStreamForwarder {
                                         Some(PendingStreamDelta::Thinking(thinking)) => {
                                             thinking.push_str(&content)
                                         }
-                                        Some(PendingStreamDelta::Text(_)) => {
+                                        Some(_) => {
                                             self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                             pending_delta = Some(PendingStreamDelta::Thinking(content));
                                         }
@@ -253,6 +251,40 @@ impl AgentStreamForwarder {
                                     }
                                     if first_thinking {
                                         self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
+                                    }
+                                }
+                                AgentEvent::StreamBlockDelta { block_id, channel, offset, delta } => {
+                                    if delta.is_empty() || self.event_outbox.is_closed_for_submission() {
+                                        continue;
+                                    }
+                                    // Preserve native block identities and provider byte offsets.
+                                    // A discontinuity is an independent record for replay repair.
+                                    if channel == StreamBlockChannel::Answer && offset == 0 {
+                                        waiting_for_answer_text = true;
+                                    }
+                                    let first_answer = channel == StreamBlockChannel::Answer
+                                        && waiting_for_answer_text && !delta.trim().is_empty();
+                                    if let Some(PendingStreamDelta::Native { id, channel: prior, offset: begin, text }) = &mut pending_delta {
+                                        if *id == block_id && *prior == channel
+                                            && begin.checked_add(text.len()) == Some(offset)
+                                        {
+                                            text.push_str(&delta);
+                                            if !first_answer { continue; }
+                                        } else {
+                                            self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
+                                        }
+                                    } else if pending_delta.is_some() {
+                                        self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
+                                    }
+                                    pending_delta.get_or_insert(PendingStreamDelta::Native {
+                                        id: block_id, channel, offset, text: delta,
+                                    });
+                                    if offset == 0 || first_answer {
+                                        self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
+                                    }
+                                    if first_answer {
+                                        waiting_for_answer_text = false;
+                                        self.record_timing("first_answer_text_ms").await;
                                     }
                                 }
                                 AgentEvent::ToolCallPreparing { .. }
@@ -432,6 +464,8 @@ pub(crate) fn event_marks_provider_response_byte(event: &AgentEvent) -> bool {
     matches!(
         event,
         AgentEvent::TextDelta { .. }
+            | AgentEvent::StreamBlockDelta { .. }
+            | AgentEvent::StreamBlockSnapshot { .. }
             | AgentEvent::Thinking { .. }
             | AgentEvent::ToolCallPreparing { .. }
             | AgentEvent::ToolCallArgsDelta { .. }
@@ -446,7 +480,10 @@ pub(crate) fn event_marks_provider_response_byte(event: &AgentEvent) -> bool {
 
 pub(crate) fn event_has_visible_token(event: &AgentEvent) -> bool {
     match event {
-        AgentEvent::TextDelta { delta } => !delta.is_empty(),
+        AgentEvent::TextDelta { delta } | AgentEvent::StreamBlockDelta { delta, .. } => {
+            !delta.is_empty()
+        }
+        AgentEvent::StreamBlockSnapshot { text, .. } => !text.is_empty(),
         AgentEvent::Thinking { content } => !content.is_empty(),
         AgentEvent::ToolCallStart { .. } => true,
         AgentEvent::ToolRunStarted { .. } | AgentEvent::ToolRunCompleted { .. } => true,
@@ -466,7 +503,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_large_output_batch_flushes_before_the_timer_or_end_of_stream() {
-        assert_output_precedes_timers("x".repeat(32 * 1024), "seed", true).await;
+        assert_output_precedes_timers("x".repeat(32 * 1024), "seed", true, false).await;
     }
 
     #[test]
@@ -499,15 +536,22 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn first_output_is_committed_and_delivered_without_waiting_for_batch_timers() {
-        assert_output_precedes_timers("first".into(), "", false).await;
+        assert_output_precedes_timers("first".into(), "", false, false).await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn first_answer_after_whitespace_skips_both_timers_and_keeps_utf8_offsets() {
-        assert_output_precedes_timers("正文 🙂".into(), "\n\u{3000}    ", false).await;
+        for native in [false, true] {
+            assert_output_precedes_timers("正文 🙂".into(), "\n\u{3000}    ", false, native).await;
+        }
     }
 
-    async fn assert_output_precedes_timers(delta: String, prefix: &str, force_journal: bool) {
+    async fn assert_output_precedes_timers(
+        delta: String,
+        prefix: &str,
+        force_journal: bool,
+        native: bool,
+    ) {
         use nexa_core::{
             conversation::{ConversationMessage, CreateConversationInput},
             db::Database,
@@ -592,18 +636,26 @@ mod tests {
             )
             .run(rx),
         );
+        let fragment = |offset, delta| {
+            if native {
+                AgentEvent::StreamBlockDelta {
+                    block_id: "upstream".into(),
+                    channel: StreamBlockChannel::Answer,
+                    offset,
+                    delta,
+                }
+            } else {
+                AgentEvent::TextDelta { delta }
+            }
+        };
         let expected_delta = delta.clone();
         if !prefix.is_empty() {
-            tx.send(AgentEvent::TextDelta {
-                delta: prefix.into(),
-            })
-            .await
-            .unwrap();
+            tx.send(fragment(0, prefix.into())).await.unwrap();
             while tx.capacity() < 4 {
                 tokio::task::yield_now().await;
             }
         }
-        tx.send(AgentEvent::TextDelta { delta }).await.unwrap();
+        tx.send(fragment(prefix.len(), delta)).await.unwrap();
         while tx.capacity() < 4 {
             tokio::task::yield_now().await;
         }
@@ -631,6 +683,9 @@ mod tests {
         let mut offsets_valid = true;
         for event in db.list_agent_run_events(&run.id).unwrap() {
             if event.kind == nexa_core::agent_run::AgentRunEventKind::OutputDelta {
+                if native {
+                    assert_eq!(event.payload["blockId"], "upstream");
+                }
                 offsets_valid &= event.payload["offset"].as_u64() == Some(output.len() as u64);
                 output.push_str(event.payload["delta"].as_str().unwrap());
             }

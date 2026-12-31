@@ -24,10 +24,7 @@ import {
   clearToolPreparingTimers,
   type InternalStreamState,
 } from './state';
-import {
-  applyStreamResetProjection,
-  clearTransientControllerStatus,
-} from './terminalProjection';
+import { applyStreamResetProjection } from './terminalProjection';
 import {
   applyToolRunEvent,
   type ToolPreparingPayload,
@@ -211,7 +208,6 @@ export function applyAgentRunEvent(
       };
       if (channel === 'thinking') projectReasoning(state, apply);
       else {
-        clearTransientControllerStatus(state, 'model_planning_slow');
         apply();
         if (state.streamText) state.waitingForSubagents = false;
       }
@@ -255,6 +251,8 @@ export function applyAgentRunEvent(
         state.waitingForSubagents = false;
         return;
       }
+      // Filter retired telemetry at admission. Filtering the entire trace on
+      // each token would also rebuild every unrelated tool reference.
       if (code === 'model_planning_slow') return;
       if (code === 'waiting_for_subagents') {
         // The parent is still cancellable. Retain completed work in the
@@ -299,7 +297,6 @@ export function applyAgentRunEvent(
     }
 
     case 'toolPreparing': {
-      clearTransientControllerStatus(state, 'model_planning_slow');
       const run = toolRun(payload) ?? legacyToolRun(runEvent, payload);
       if (run) {
         clearToolPreparingTimer(state, run.callId.trim());
@@ -321,7 +318,6 @@ export function applyAgentRunEvent(
     case 'toolStarted':
     case 'toolProgress':
     case 'toolCompleted': {
-      clearTransientControllerStatus(state, 'model_planning_slow');
       const run = toolRun(payload) ?? legacyToolRun(runEvent, payload);
       if (run) {
         clearToolPreparingTimer(state, run.callId.trim());

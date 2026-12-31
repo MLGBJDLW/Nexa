@@ -6,7 +6,6 @@ use nexa_core::agent_run::{
 use nexa_core::llm::{ContentPart, Message};
 use nexa_core::runtime::AgentRunEventOutbox;
 pub(crate) use nexa_core::stream_projection::agent_event_rotates_stream_blocks;
-#[cfg(test)]
 pub(crate) use nexa_core::stream_projection::split_text_by_utf8_bytes;
 use nexa_core::stream_projection::StreamBlockProjector;
 use serde::Serialize;
@@ -69,6 +68,12 @@ pub(crate) fn emit_agent_run_frontend_event(
 pub(crate) enum PendingStreamDelta {
     Text(String),
     Thinking(String),
+    Native {
+        id: String,
+        channel: StreamBlockChannel,
+        offset: usize,
+        text: String,
+    },
 }
 
 pub(crate) const MAX_FRONTEND_TOOL_CONTENT_CHARS: usize = 128 * 1024;
@@ -358,6 +363,26 @@ impl StreamBlockEmitter {
                     content,
                 )
                 .await
+            }
+            PendingStreamDelta::Native {
+                id,
+                channel,
+                mut offset,
+                text,
+            } => {
+                for chunk in split_text_by_utf8_bytes(&text, 8 * 1024) {
+                    let event = AgentRunEvent::output_delta(
+                        task_run_id,
+                        turn_id,
+                        0,
+                        &id,
+                        channel,
+                        offset,
+                        chunk,
+                    );
+                    self.emit_event(conversation_id, event).await;
+                    offset += chunk.len();
+                }
             }
             _ => {}
         }

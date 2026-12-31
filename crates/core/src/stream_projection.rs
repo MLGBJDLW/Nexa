@@ -4,6 +4,10 @@ use crate::agent_run::AgentRunEvent;
 use crate::run_event_outbox::{AgentRunEventOutbox, AgentRunEventSubmitError};
 use uuid::Uuid;
 
+/// At most one frame of batching before the durable journal. A channel
+/// transition or first substantive fragment is always flushed immediately.
+pub const STREAM_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+
 #[derive(Default)]
 pub struct StreamBlockProjector {
     answer: Option<(String, usize)>,

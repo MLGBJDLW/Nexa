@@ -27,6 +27,7 @@ export interface StreamTerminalProjectionState {
   _traceSeq: number;
   _activeAnswerBlockId: string | null;
   _activeAnswerOffset: number;
+  _activeAnswerVisible?: boolean;
   _activeThinkingBlockId: string | null;
   _activeThinkingOffset: number;
   _pendingAnswerBlockDeltas: Map<string, Map<number, string>>;
@@ -84,15 +85,6 @@ export function appendStatusTraceEvent(
   }];
 }
 
-export function clearTransientControllerStatus(
-  state: StreamTerminalProjectionState,
-  code: string,
-): void {
-  state.traceEvents = state.traceEvents.filter(event => (
-    event.kind !== 'status' || event.code !== code
-  ));
-}
-
 export function syncTraceToolEvents(state: StreamTerminalProjectionState): void {
   if (state._tools) return; // ID projections already resolve the current entity.
   state.traceEvents = state.traceEvents.map(event => {
@@ -119,6 +111,7 @@ export function resetActiveStreamBlocks(state: StreamTerminalProjectionState): v
   state.waitingForSubagents = false;
   state._activeAnswerBlockId = null;
   state._activeAnswerOffset = 0;
+  state._activeAnswerVisible = false;
   state._activeThinkingBlockId = null;
   state._activeThinkingOffset = 0;
   state._pendingAnswerBlockDeltas.clear();
@@ -134,7 +127,6 @@ export function applyStreamResetProjection(
   state.streamText = '';
   state.thinkingText = '';
   state.isThinking = false;
-  clearTransientControllerStatus(state, 'model_planning_slow');
 
   if (options.discardSample) {
     const pendingToolIds = new Set(

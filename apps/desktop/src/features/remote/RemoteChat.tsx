@@ -51,6 +51,7 @@ import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
 import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './remoteHistory';
 import { useMobileChatProjects } from './useMobileChatProjects';
 import { recoveredDeltaSuffix, utf8ByteLength } from '../../lib/streaming/blockTrace';
+import { ConversationFrameBatcher } from '../../lib/streaming/frameBatcher';
 import { isRoutineScratchpad } from '../../lib/streaming/toolStatus';
 import { interactionOperation, isInteractionTool } from '../../lib/streaming/interactionPresentation';
 import { ComputerUseGlyph } from '../../components/ComputerUseGlyph';
@@ -68,6 +69,9 @@ function iconRoute(connection: Connection) {
 // that entire overlap even after the independently bounded visible prefix.
 const LIVE_TEXT_PREFIX_CHARS = 128_000;
 function replayTail(text: string): string {
+  // Keep slack so each new token does not flatten and slice the entire
+  // replay window. Only a full window requires code-point alignment.
+  if (text.length <= 81_920) return text;
   const tail = text.slice(-65_538);
   const first = tail.charCodeAt(0);
   return first >= 0xdc00 && first <= 0xdfff ? tail.slice(1) : tail;
@@ -152,6 +156,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     };
   }, [optionsOpen]);
   const contentScroll = useRef<HTMLDivElement>(null);
+  const transcriptContent = useRef<HTMLDivElement>(null);
   const [awayFromTail, setAwayFromTail] = useState(false);
   const composerInput = useRef<DraftEditorHandle>(null);
   // Keep memoized history rows stable while the current draft is edited.
@@ -536,17 +541,19 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   }, [currentReview, nativeChat, inactive, searchAnchor, archivePreview]);
   useLayoutEffect(() => {
     if (nativeChat && !searchAnchor && contentScroll.current && followOutput.current) contentScroll.current.scrollTop = contentScroll.current.scrollHeight;
-  }, [nativeChat, messages, timeline, searchAnchor]);
+  }, [nativeChat, messages, timeline.length, searchAnchor]);
   useLayoutEffect(() => {
     const view = contentScroll.current;
     if (!nativeChat || !view || searchAnchor) return;
-    // The keyboard and draft previews resize the viewport without new messages.
+    // Follow the rendered answer, including Markdown paints after a network
+    // frame. Reading scrollHeight on every token forces a layout too early.
     const observer = new ResizeObserver(() => {
       if (followOutput.current) view.scrollTop = view.scrollHeight;
     });
     observer.observe(view);
+    if (transcriptContent.current) observer.observe(transcriptContent.current);
     return () => observer.disconnect();
-  }, [nativeChat, archivePreview, searchAnchor]);
+  }, [nativeChat, archivePreview, searchAnchor, conversationId]);
   useLayoutEffect(() => {
     if (!searchAnchor?.messageId || hitToReveal.current !== searchAnchor || drawerOpen) return;
     const target = contentScroll.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(searchAnchor.messageId)}"]`);
@@ -700,10 +707,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const ordering: StreamEventOrderingState = {
       _orderedRunId: null, _lastEventSeq: 0, _pendingRunEvents: new Map(),
     };
-    const blocks = new Map<string, { text: string; bytes: number; tail: string; truncated?: boolean }>();
+    const blocks = new Map<string, { text: string; bytes: number; tail: string; truncated?: boolean; visible?: boolean }>();
     const items = new Map<string, RemoteTimelineItem>();
-    const encoder = new TextEncoder();
-    let paint: ReturnType<typeof setTimeout> | null = null;
     const retired = new Set<string>();
     let terminal = false;
     refreshRef.current = () => {};
@@ -713,15 +718,18 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     if (!conversationId) { setSyncingHistory(false); return; }
     if (!archivePreview) localStorage.setItem(`nexa.remote.chat.${client.paired.manifest.serverId}`, conversationId);
     const valid = () => !stopped && scope.current === generation && selectedConversation.current === conversationId;
-    const publish = () => {
-      if (paint) return;
-      paint = setTimeout(() => {
-        paint = null;
-        if (valid()) setTimeline([...items.values()].sort((a, b) => a.sequence - b.sequence));
-      }, 60);
+    // Both live and replay events enter in sequence order. Replacing an
+    // existing key retains its original position in the map.
+    const frames = new ConversationFrameBatcher(() => {
+      if (valid()) setTimeline([...items.values()]);
+    });
+    const publish = (urgent = false) => {
+      if (urgent) frames.flushNow(conversationId);
+      else frames.schedule(conversationId);
     };
     const changeRun = (id: string) => {
       if (runId === id) return;
+      frames.cancel(conversationId);
       if (runId) retired.add(runId);
       historyRevision.current++;
       setPendingSteers(current => current.filter(item => item.runId === id));
@@ -795,6 +803,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       }
     };
     const apply = (event: RunEvent, replaying = false) => {
+      let urgent = false;
       if (event.displayKind === 'steering') {
         // The accepted event can race the RPC reply. History owns the full
         // text and its position; the event label can be truncated to 280 chars.
@@ -835,7 +844,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if ((event.kind === 'outputDelta' || event.kind === 'outputSnapshot') &&
           ['answer', 'thinking'].includes(payload.channel) && typeof payload.blockId === 'string') {
         const id = `${payload.channel}:${payload.blockId}`;
-        const previous = blocks.get(id) ?? { text: '', bytes: 0, tail: '' };
+        const previous = blocks.get(id) ?? { text: '', bytes: 0, tail: '', visible: false, truncated: false };
         const delta = typeof payload.delta === 'string' ? payload.delta : '';
         const suffix = event.kind === 'outputSnapshot' ? String(payload.text ?? payload.content ?? '')
           : previous.bytes === payload.offset ? delta
@@ -844,17 +853,26 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         if (suffix !== null) {
           const text = suffix;
           const snapshot = event.kind === 'outputSnapshot';
-          const combined = snapshot ? text : previous.text + text;
+          const full = !snapshot && previous.truncated && previous.text.length >= LIVE_TEXT_PREFIX_CHARS - 1;
+          const combined = snapshot ? text : full ? previous.text : previous.text + text;
+          let end = Math.min(combined.length, LIVE_TEXT_PREFIX_CHARS);
+          if (end < combined.length && /[\ud800-\udbff]/.test(combined[end - 1])) end--;
           const next = {
-            text: combined.slice(0, LIVE_TEXT_PREFIX_CHARS),
-            bytes: (snapshot ? 0 : previous.bytes) + encoder.encode(text).byteLength,
+            text: combined.slice(0, end),
+            bytes: (snapshot ? 0 : previous.bytes) + utf8ByteLength(text),
             tail: replayTail(snapshot ? text : previous.tail + text),
-            truncated: combined.length > LIVE_TEXT_PREFIX_CHARS || (!snapshot && Boolean(previous.truncated)),
+            truncated: combined.length > end || (!snapshot && Boolean(previous.truncated)),
+            visible: (!snapshot && !!previous.visible) || /\S/.test(text),
           };
           blocks.set(id, next);
           const priorItem = items.get(id);
-          items.set(id, { id, kind: payload.channel, sequence: priorItem?.sequence ?? event.eventSeq, text: next.text, truncated: next.truncated });
-          publish();
+          // Continue validating byte offsets beyond the preview without
+          // repainting an identical prefix. A snapshot can still replace it.
+          if (!full || !priorItem) {
+            items.set(id, { id, kind: payload.channel, sequence: priorItem?.sequence ?? event.eventSeq, text: next.text, truncated: next.truncated });
+            urgent = !replaying && payload.channel === 'answer' && !previous.visible && next.visible;
+            if (!urgent) publish();
+          }
         } else if (textReplayAttempts++ === 0) {
           // A byte-offset mismatch needs a full replay; skipping it permanently
           // would make the phone look current while silently dropping text.
@@ -867,9 +885,11 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (event.kind === 'streamReset' && payload.discardSample) {
         blocks.clear();
         for (const [id, item] of items) if (item.kind === 'answer' || item.kind === 'thinking') items.delete(id);
-        publish();
+        urgent = !replaying;
+        if (!urgent) publish();
       }
       if (event.kind === 'done' || event.kind === 'error') {
+        urgent = true;
         if (typeof payload.assistantMessageId === 'string') {
           finalId = payload.assistantMessageId;
           setRunFinalId(finalId);
@@ -899,6 +919,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         const block = blocks.get(oldest);
         if (block) blocks.set(oldest, {bytes: block.bytes, text: '…', tail: '', truncated: true});
       }
+      if (urgent) publish(true);
     };
     const receive = (event: RunEvent) => {
       if (!valid() || retired.has(event.runId)) return;
@@ -1011,7 +1032,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     });
     return () => {
       stopped = true; refreshRef.current = () => {}; off();
-      if (paint) clearTimeout(paint);
+      frames.cancel(conversationId);
     };
   }, [archivePreview, client, conversationId, list, searchAnchor]);
   // Keep the event subscription and replay cursor while inspecting the screen.
@@ -1661,7 +1682,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (archivePreview) setArchivedHit(latest); else setSelectedHit(latest);
     }}>{t('chat.scrollToBottom')}</button>}
     {beforeOrder !== null && <button className={remoteButton} onClick={() => void older()}>{t('remote.older')}</button>}
-    <div className="remote-transcript" aria-live="polite" aria-busy={syncingHistory}>
+    <div ref={transcriptContent} className="remote-transcript" aria-live="polite" aria-busy={syncingHistory}>
       <RemoteTranscript readWhole={readWhole}
         onRetry={hostRetry || running || sending || preparing || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)}
         onReuse={archivePreview || running ? undefined : reuseMessage}

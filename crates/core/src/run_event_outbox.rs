@@ -18,7 +18,14 @@ use crate::task_run::{AgentRunFailClosedOutcome, AgentTaskRuntime};
 use crate::workflow_automation::TaskResumeCheckpoint;
 
 const RUN_EVENT_OUTBOX_CAPACITY: usize = 512;
-const LIVE_JOURNAL_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+// Coalesce two display frames per write on a responsive host. If a writer
+// slows down, back off to the original cadence instead of piling up writes.
+const LIVE_JOURNAL_FLUSH_INTERVAL: Duration = Duration::from_millis(32);
+fn journal_interval(commit_time: Duration) -> Duration {
+    commit_time
+        .saturating_mul(3)
+        .clamp(LIVE_JOURNAL_FLUSH_INTERVAL, Duration::from_millis(100))
+}
 const LIVE_JOURNAL_MAX_BATCH: usize = 32;
 const AGENT_STARTED_LABEL: &str = "Agent started";
 
@@ -1366,6 +1373,7 @@ fn spawn_outbox_actor(
                             let terminal = event.closes_run();
                             pending.push(event);
                             if !deferred || pending.len() >= LIVE_JOURNAL_MAX_BATCH {
+                                let started = std::time::Instant::now();
                                 if let Err(error) = commit_and_deliver(
                                     &actor.database,
                                     actor.delivery.as_ref(),
@@ -1383,6 +1391,7 @@ fn spawn_outbox_actor(
                                     ).await;
                                     break;
                                 }
+                                flush_tick.reset_after(journal_interval(started.elapsed()));
                                 actor.mark_processed(sequence, durable_sequence);
                             }
                             if terminal {
@@ -1455,6 +1464,7 @@ fn spawn_outbox_actor(
                     }
                 }
                 _ = flush_tick.tick(), if !pending.is_empty() => {
+                    let started = std::time::Instant::now();
                     if let Err(error) = commit_and_deliver(
                         &actor.database,
                         actor.delivery.as_ref(),
@@ -1472,6 +1482,7 @@ fn spawn_outbox_actor(
                         ).await;
                         break;
                     }
+                    flush_tick.reset_after(journal_interval(started.elapsed()));
                     actor.mark_processed(sequence, durable_sequence);
                 }
             }
@@ -1698,12 +1709,11 @@ fn coalesce_stream_deltas(events: Vec<AgentRunEvent>) -> Vec<AgentRunEvent> {
         });
         if merge {
             let previous = compacted.last_mut().expect("merge requires previous event");
-            let mut text = previous.payload["delta"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            text.push_str(event.payload["delta"].as_str().unwrap_or_default());
-            previous.payload["delta"] = serde_json::Value::String(text);
+            // The merge predicate verified both fragments and byte offsets.
+            // Grow the existing buffer instead of copying its entire prefix.
+            if let serde_json::Value::String(text) = &mut previous.payload["delta"] {
+                text.push_str(event.payload["delta"].as_str().unwrap_or_default());
+            }
             previous.event_seq = event.event_seq;
             previous.created_at = event.created_at;
         } else {

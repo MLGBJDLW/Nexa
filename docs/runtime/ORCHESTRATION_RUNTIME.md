@@ -287,8 +287,10 @@ tasks they start after the first useful result or on a final answer-only
 step. Discovery alone does not trigger a review. The original privacy
 filters still apply. The shared deadline is 20 seconds for these presets
 and 45 seconds for Milestone and Custom. It includes queued requests.
-Interactive review waits at most two more seconds after the first useful
-reply. The [LangGraph timeout policy](https://docs.langchain.com/oss/python/langgraph/fault-tolerance)
+The first useful reply appears immediately. The remaining advisors get up
+to two more seconds for Fast Review, twelve for Deep Research and eight
+for other presets, always within the shared deadline.
+The [LangGraph timeout policy](https://docs.langchain.com/oss/python/langgraph/fault-tolerance)
 illustrates how a fixed deadline can bound work independently of progress
 signals. The host applies the
 resolved parallelism, explicit call and per-step output limits, and soft token
@@ -1077,7 +1079,14 @@ Lifecycle settlement reports persistence failures as failures with no successful
 result; they cannot silently publish completion. Successfully persisted terminal
 results are immutable, while failed persistence remains retryable. Notifications
 are scoped per worker, and buffered output uses a timer only while there is a
-delta to flush. Long model requests do not wake idle collectors every 100 ms.
+delta to flush. The first visible text bypasses both batching timers. Later
+text collects for up to one 16 ms frame before entering the ordered journal.
+On a responsive host the journal groups writes over 32 ms. It can increase
+that window to 100 ms when commits slow down. These windows describe
+scheduling delays, not a guarantee about network, disk or rendering time.
+The host joins native text only across contiguous UTF-8 byte offsets with
+the same block and channel. Resets, revised snapshots and tool boundaries
+flush the preceding text first.
 
 The UI projects queued, running and cancelling phases separately. It deduplicates
 overlapping event replay by activity and sequence; late callbacks cannot revive

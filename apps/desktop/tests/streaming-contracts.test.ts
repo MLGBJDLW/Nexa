@@ -3600,6 +3600,9 @@ test('segmented snapshots correct UTF-8 text once and preserve a different activ
     applyStreamBlockDelta(state, channel, channel, 0, 'A');
     applyToolRunEvent(state, { callId: channel, toolName: 'browser_session', status: 'running', arguments: '{}' } as ToolRunItem);
     applyStreamBlockDelta(state, channel, channel, 1, '🙂B');
+    applyStreamBlockSnapshot(state, channel, channel, 'a\ufeffb');
+    assertEqual(state.traceEvents.filter(event => event.kind === (channel === 'answer' ? 'reply' : 'thinking') && event.blockId === channel)
+      .map(event => 'text' in event ? event.text : '').join(''), 'a\ufeffb', 'a segment boundary cannot strip U+FEFF');
     applyStreamBlockSnapshot(state, channel, channel, '你好🙂');
     const segments = state.traceEvents.filter(event => event.kind === (channel === 'answer' ? 'reply' : 'thinking') && event.blockId === channel);
     assertEqual(segments.map(event => 'text' in event ? event.text : '').join(''), '你好🙂', 'snapshot must not duplicate text or split a UTF-8 character');
@@ -3920,6 +3923,13 @@ test('ordinary stream notifications coalesce by frame while urgent state flushes
   assertEqual(flushed.join(','), 'conversation-a', 'urgent state is delivered immediately');
   queuedFrames[0]();
   assertEqual(flushed.join(','), 'conversation-a,conversation-b', 'urgent state is not duplicated');
+  batcher.schedule('retired');
+  batcher.cancel('retired');
+  batcher.schedule('replacement');
+  queuedFrames[1]();
+  assertEqual(flushed.length, 2, 'a stale frame cannot publish a retired or replacement stream');
+  queuedFrames[2]();
+  assertEqual(flushed[2], 'replacement', 'a replacement stream keeps its own scheduled paint');
 });
 
 test('timeline byte estimates reuse immutable rows across pages', () => {

@@ -85,10 +85,14 @@ function upsertBlockTraceEvent(
   offset: number,
   nextOffset: number,
   delta: string,
-): void {
+): string {
   const update = blockTraceDelta(state.traceEvents, kind, blockId, offset, nextOffset, delta,
     () => `trace-${kind}-${Date.now()}-${state._traceSeq++}`);
   if (update) setTextTrace(state, update.index, update.event);
+  // In the common single-segment case the block and the visible trace are
+  // identical. Share the string instead of building two growing copies.
+  if (update?.event.startOffset === 0) return update.event.text;
+  return (kind === 'reply' ? state.streamText : state.thinkingText) + delta;
 }
 
 export function applyStreamBlockDelta(
@@ -114,6 +118,7 @@ export function applyStreamBlockDelta(
       }
       state._activeAnswerBlockId = blockId;
       state._activeAnswerOffset = 0;
+      state._activeAnswerVisible = false;
       state.streamText = '';
     }
     if (normalizedOffset < state._activeAnswerOffset) {
@@ -140,9 +145,11 @@ export function applyStreamBlockDelta(
     let nextDelta: string | null = delta;
     while (nextDelta !== null) {
       const nextOffset = state._activeAnswerOffset;
-      state.streamText += nextDelta;
+      // Check only accepted new text. Testing a growing string every time
+      // forces the JS engine to flatten the entire answer on every token.
+      state._activeAnswerVisible ||= /\S/.test(nextDelta);
       state._activeAnswerOffset = nextOffset + utf8ByteLength(nextDelta);
-      upsertBlockTraceEvent(state, 'reply', blockId, nextOffset, state._activeAnswerOffset, nextDelta);
+      state.streamText = upsertBlockTraceEvent(state, 'reply', blockId, nextOffset, state._activeAnswerOffset, nextDelta);
       nextDelta = takeBufferedBlockDelta(
         state,
         channel,
@@ -179,9 +186,8 @@ export function applyStreamBlockDelta(
   let nextDelta: string | null = delta;
   while (nextDelta !== null) {
     const nextOffset = state._activeThinkingOffset;
-    state.thinkingText += nextDelta;
     state._activeThinkingOffset = nextOffset + utf8ByteLength(nextDelta);
-    upsertBlockTraceEvent(state, 'thinking', blockId, nextOffset, state._activeThinkingOffset, nextDelta);
+    state.thinkingText = upsertBlockTraceEvent(state, 'thinking', blockId, nextOffset, state._activeThinkingOffset, nextDelta);
     nextDelta = takeBufferedBlockDelta(
       state,
       channel,
@@ -204,7 +210,8 @@ export function applyStreamBlockSnapshot(
   const nextOffset = utf8ByteLength(text);
   pendingBlocks(state, channel).delete(blockId);
   if (index >= 0) {
-    state.traceEvents = replaceBlockTraceText(state.traceEvents, kind, blockId, text);
+    const updated = replaceBlockTraceText(state.traceEvents, kind, blockId, text, nextOffset);
+    if (updated !== state.traceEvents) state.traceEvents = updated;
   } else {
     state.traceEvents = [...state.traceEvents, {
       id: `trace-${kind}-${Date.now()}-${state._traceSeq++}`,
@@ -216,6 +223,7 @@ export function applyStreamBlockSnapshot(
     const retired = index >= 0 && state._activeAnswerOffset > 0 && !state.streamText;
     state._activeAnswerBlockId = blockId;
     state._activeAnswerOffset = nextOffset;
+    state._activeAnswerVisible = /\S/.test(text);
     if (retired) return;
     state.streamText = text;
     state.isThinking = false;

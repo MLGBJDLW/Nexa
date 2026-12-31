@@ -3,7 +3,10 @@ import type { TraceEvent, TraceReplyEvent, TraceThinkingEvent } from './protocol
 export type TextTraceEvent = TraceReplyEvent | TraceThinkingEvent;
 type TextTraceKind = TextTraceEvent['kind'];
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// A segment boundary is not the beginning of a new file. Preserve an
+// explicit U+FEFF, including one at the start of a repaired suffix.
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+const strictDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export function utf8ByteLength(text: string): number {
   return encoder.encode(text).length;
@@ -20,7 +23,7 @@ export function recoveredDeltaSuffix(text: string, offset: number, consumedThrou
   for (let index = 0; index < overlap; index++) {
     if (incoming[index] !== existing[offset - textStart + index]) return null;
   }
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(incoming.subarray(overlap)); }
+  try { return strictDecoder.decode(incoming.subarray(overlap)); }
   catch { return null; }
 }
 
@@ -61,7 +64,7 @@ function characterBoundary(bytes: Uint8Array, offset: number): number {
  * Old byte cutoffs can land inside a corrected Unicode character, so clamp
  * them to codepoint boundaries before projecting each non-overlapping slice. */
 export function replaceBlockTraceText(
-  events: TraceEvent[], kind: TextTraceKind, blockId: string, text: string,
+  events: TraceEvent[], kind: TextTraceKind, blockId: string, text: string, byteLength?: number,
 ): TraceEvent[] {
   const indices: number[] = [];
   for (let index = 0; index < events.length; index++) {
@@ -69,6 +72,14 @@ export function replaceBlockTraceText(
     if (event.kind === kind && event.blockId === blockId) indices.push(index);
   }
   if (indices.length === 0) return events;
+  if (indices.length === 1) {
+    const index = indices[0];
+    const previous = events[index] as TextTraceEvent;
+    if (previous.startOffset === 0 && previous.text === text) return events;
+    const next = events.slice();
+    next[index] = { ...previous, startOffset: 0, nextOffset: byteLength ?? utf8ByteLength(text), text };
+    return next;
+  }
   const bytes = encoder.encode(text);
   const next = [...events];
   let start = 0;

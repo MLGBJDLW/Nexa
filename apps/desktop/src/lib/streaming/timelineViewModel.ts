@@ -712,7 +712,8 @@ export function buildLiveTraceTimeline(input: {
     : -1;
   let renderedActiveStreamReply = false;
   const activeReplyEvent = visibleTraceEvents[lastReplyEventIndex];
-  const activeBlockText = activeReplyEvent?.kind === 'reply' && activeReplyEvent.blockId
+  // Only a block split around tools/steering requires rebuilding its prefix.
+  const activeBlockText = activeReplyEvent?.kind === 'reply' && activeReplyEvent.blockId && activeReplyEvent.text !== streamText
     ? blockTraceText(input.sourceTraceEvents ?? visibleTraceEvents, 'reply', activeReplyEvent.blockId) : '';
   const matchesActiveBlock = !!activeBlockText && activeBlockText === streamText;
 
@@ -739,12 +740,12 @@ export function buildLiveTraceTimeline(input: {
       return;
     }
 
-    activeSections = [...activeSections, ...traceEventToTimelineSections(event)];
+    activeSections.push(...traceEventToTimelineSections(event));
   });
 
   flushThinking('trace-thinking-tail');
 
-  const hasMatchingStreamReply = matchesActiveBlock || items.some(
+  const hasMatchingStreamReply = renderedActiveStreamReply || matchesActiveBlock || items.some(
     (item) => item.kind === 'reply' && item.content === activeStreamText,
   );
   if (activeStreamText && !renderedActiveStreamReply && !hasMatchingStreamReply) {

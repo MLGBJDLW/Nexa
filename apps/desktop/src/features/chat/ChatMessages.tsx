@@ -34,7 +34,7 @@ import { useTranslation } from "../../i18n";
 import { useDeveloperMode } from "../../lib/developerMode";
 import { useConversationFileChanges, useWorkspaceToolActivity } from '../../lib/useConversationFileChanges';
 import type { TimelineEntry } from '../../lib/conversationTimeline';
-import { observeScrollFollow } from '../../lib/scrollFollow';
+import { observeScrollFollow, type ScrollMetrics } from '../../lib/scrollFollow';
 import { observeAnswerPaint } from '../../lib/frontendPaintTelemetry';
 import { streamStore } from '../../lib/streamStore';
 import { hasInlineChatPreview } from '../../lib/markdownCodeProtection';
@@ -1782,22 +1782,12 @@ export function ChatMessages(props: ChatMessagesProps) {
     [],
   );
 
-  const handleScroll = useCallback(() => {
+  const handleScroll = useCallback(({ nearBottom, overflow }: ScrollMetrics) => {
     scheduleTurnNavigationUpdate();
-    const { nearBottom, overflow } = getScrollMetrics();
     setHasOverflow(overflow);
     setIsNearBottom(!overflow || nearBottom);
-
-    if (!overflow) {
-      setUnreadCount(0);
-      return;
-    }
-
-    if (nearBottom) {
-      setUnreadCount(0);
-      return;
-    }
-  }, [getScrollMetrics, scheduleTurnNavigationUpdate]);
+    if (!overflow || nearBottom) setUnreadCount(0);
+  }, [scheduleTurnNavigationUpdate]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -1825,13 +1815,13 @@ export function ChatMessages(props: ChatMessagesProps) {
     scrollToContainerBottom("auto");
     scheduleTurnNavigationUpdate();
   }, [
+    // Text, activity and tool progress can arrive faster than rendered
+    // geometry changes. The resize observer above owns those updates.
     messages,
-    displayedText,
-    displayedThinkingText,
-    streamRounds,
-    traceEvents,
-    toolCalls,
-    taskRun,
+    isStreaming,
+    streamRounds.length,
+    traceEvents.length,
+    toolCalls.length,
     isCompacting,
     compactCompleteVisible,
     getScrollMetrics,
