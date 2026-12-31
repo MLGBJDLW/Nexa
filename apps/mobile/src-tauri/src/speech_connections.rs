@@ -33,6 +33,8 @@ pub(crate) fn meeting_input(
                         | "dashscope_streaming_asr"
                 )
                 && (base_url == p.base_url
+                    || (p.api_style == "dashscope_streaming_asr"
+                        && nexa_core::dashscope_speech::is_asr_workspace_endpoint(base_url))
                     || (p.api_style == "deepgram_realtime_asr"
                         && base_url == "wss://api.eu.deepgram.com/v1/listen"))
         })

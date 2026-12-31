@@ -324,9 +324,13 @@ fn build_session_update(
             let mut parameters =
                 serde_json::json!({"format":"pcm", "sample_rate":16000, "heartbeat":true});
             let languages = crate::dashscope_speech::streaming_languages(model, language);
-            if model.trim() == "qwen-audio-3.1-asr-flash-message" {
+            let message = model.trim() == "qwen-audio-3.1-asr-flash-message";
+            // Audio 4 defaults to sentence finals only. The message model
+            // also needs this flag, but only Streaming accepts language hints.
+            if message || model.trim() == crate::dashscope_speech::QWEN_AUDIO_4_ASR {
                 parameters["intermediate_result_enabled"] = serde_json::json!(true);
-            } else if !languages.is_empty() {
+            }
+            if !message && !languages.is_empty() {
                 parameters["language_hints"] = serde_json::json!(languages);
             }
             crate::dashscope_speech::task_message(

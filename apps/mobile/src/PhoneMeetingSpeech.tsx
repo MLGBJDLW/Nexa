@@ -3,7 +3,7 @@ import { ChevronDown, ShieldCheck, UsersRound } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useTranslation } from '../../desktop/src/i18n';
-import { defaultSttItem, sttLanguageForModel } from '../../desktop/src/lib/sttProviderPresets';
+import { defaultSttItem, isAsrWorkspaceEndpoint, QWEN_ASR_WORKSPACE_EXAMPLE, sttLanguageForModel, sttModelsForEndpoint } from '../../desktop/src/lib/sttProviderPresets';
 import { phoneMeetingPresets } from './PhoneCloudSpeechFields';
 
 interface Status {
@@ -37,11 +37,13 @@ export function PhoneMeetingSpeech() {
   const nova = preset.apiStyle === 'deepgram_realtime_asr';
   const deepgram = nova || preset.apiStyle === 'deepgram_flux_realtime_asr';
   const tencent = preset.apiStyle === 'tencent_realtime_asr';
-  const models = preset.models.filter(model => model.descriptor.lifecycle !== 'removed');
+  const dashScope = preset.apiStyle === 'dashscope_streaming_asr';
+  const baseUrl = dashScope && region.trim() ? region.trim() : nova && region === europeanNova ? region : preset.baseUrl;
+  const allowed = !dashScope || baseUrl === preset.baseUrl || isAsrWorkspaceEndpoint(baseUrl);
+  const models = allowed ? sttModelsForEndpoint(preset, baseUrl).filter(model => model.descriptor.lifecycle !== 'removed') : [];
   const model = selection ?? defaultSttItem(models)?.id ?? '';
   const selectedModel = models.find(item => item.id === model);
   const selectedLanguage = sttLanguageForModel(selectedModel, language) ?? 'multi';
-  const baseUrl = nova && region === europeanNova ? region : preset.baseUrl;
   const reuse = saved?.configured && saved.presetId === preset.id && saved.baseUrl === baseUrl;
   const fields = tencent ? ['AppID', 'SecretId', 'SecretKey'] : [t('settings.apiKey')];
   const savedPreset = phoneMeetingPresets.find(item => item.id === saved?.presetId);
@@ -104,6 +106,11 @@ export function PhoneMeetingSpeech() {
           {phoneMeetingPresets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>
+      {dashScope && <label>{t('settings.baseUrl')}
+        <input type="url" value={region} placeholder={preset.baseUrl} autoCapitalize="none" spellCheck={false}
+          aria-invalid={!allowed} onChange={event => { setRegion(event.target.value); setCredentials([]); }}/>
+        <span className="block break-all text-xs text-text-secondary">{QWEN_ASR_WORKSPACE_EXAMPLE}</span>
+      </label>}
       <label>{t('remote.model')}
         <select value={model} onChange={event => setSelection(event.target.value)}>
           {!selectedModel && <option value={model} disabled>{model}</option>}

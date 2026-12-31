@@ -103,12 +103,42 @@ function dashScopeRegion(baseUrl: string): string | null {
   }
 }
 
+export const QWEN_ASR_WORKSPACE_EXAMPLE = 'https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference';
+
+/** The phone accepts dedicated keys only for an official workspace. Desktop
+ * also permits separately configured, compatible gateways. */
+export function isAsrWorkspaceEndpoint(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol === 'wss:') url.protocol = 'https:';
+    if (!['', '/api-ws/v1', '/api-ws/v1/inference'].includes(url.pathname.replace(/\/+$/, ''))) return false;
+    url.pathname = '/compatible-mode/v1';
+    return ['cn-beijing', 'ap-southeast-1', 'eu-central-1'].includes(alibabaWorkspaceRegion(url.href) ?? '');
+  } catch {
+    return false;
+  }
+}
+
+function qwen4Endpoint(baseUrl?: string | null): boolean {
+  if (!baseUrl) return false;
+  try {
+    const url = new URL(baseUrl);
+    const host = url.hostname.replace(/\.+$/, '');
+    if (host === 'maas.aliyuncs.com' || host.endsWith('.maas.aliyuncs.com') || host.endsWith('.dashscope.aliyuncs.com')
+      || (host.startsWith('dashscope') && host.endsWith('.aliyuncs.com'))) return isAsrWorkspaceEndpoint(baseUrl);
+    return ['https:', 'wss:', 'http:', 'ws:'].includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
 /** Match the official desktop / phone meeting routes, leaving custom gateways alone. */
 export function sttModelsForEndpoint(preset: SttProviderPreset, baseUrl?: string | null): SttCatalogItem[] {
-  if (!baseUrl || preset.apiStyle !== 'dashscope_streaming_asr') return preset.models;
-  const region = dashScopeRegion(baseUrl);
-  if (!region) return preset.models;
-  const available = preset.models.filter(item => item.descriptor.regions.includes(region));
+  if (preset.apiStyle !== 'dashscope_streaming_asr') return preset.models;
+  const region = baseUrl && dashScopeRegion(baseUrl);
+  const available = preset.models.filter(item =>
+    (item.id !== 'qwen-audio-4-asr-streaming' || qwen4Endpoint(baseUrl))
+    && (!region || item.descriptor.regions.includes(region)));
   // Frankfurt has one compatible streaming model. Bind its own default on
   // explicit selection without changing the shared Beijing preset.
   return available.length === 1 ? [{ ...available[0], recommended: true }] : available;

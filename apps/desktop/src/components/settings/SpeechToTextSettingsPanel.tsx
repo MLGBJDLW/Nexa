@@ -19,6 +19,7 @@ import {
   STT_PROVIDER_PRESETS,
   sttHasNativeDiarization,
   sttModelsForEndpoint,
+  QWEN_ASR_WORKSPACE_EXAMPLE,
   sttLanguageForModel,
   sttRuntimeCapabilities,
 } from '../../lib/sttProviderPresets';
@@ -256,7 +257,9 @@ export function SpeechToTextSettingsPanel({
                 </div>
                 <div className="space-y-2">
                   <SettingsRow label={t('settings.baseUrl')}>
-                    <Input aria-label={t('settings.baseUrl')} value={config.baseUrl ?? ''} onChange={(event) => update({ baseUrl: event.target.value || null })} />
+                    <Input aria-label={t('settings.baseUrl')} value={config.baseUrl ?? ''}
+                      placeholder={config.apiStyle === 'dashscope_streaming_asr' ? QWEN_ASR_WORKSPACE_EXAMPLE : undefined}
+                      onChange={(event) => update({ baseUrl: event.target.value || null })} />
                   </SettingsRow>
                 </div>
               </>

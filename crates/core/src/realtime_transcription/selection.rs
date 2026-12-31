@@ -168,4 +168,25 @@ fn speech_choices_only_resolve_exact_accounts_models_and_pcm_rates() {
     selection.connection_id = Some("b".into());
     assert!(catalog().resolve(Some(&selection), None).is_err());
     assert!(catalog().resolve(None, None).is_err());
+
+    let mut speech = MeetingAsrCatalog::default();
+    speech.account(
+        "workspace",
+        "Singapore",
+        "alibaba_model_studio",
+        Some("https://work.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"),
+        "workspace-key",
+    );
+    let qwen4 = MeetingAsrSelection {
+        connection_id: Some("workspace".into()),
+        preset_id: "alibaba-qwen-audio-streaming".into(),
+        model: crate::dashscope_speech::QWEN_AUDIO_4_ASR.into(),
+    };
+    let (config, _) = speech.resolve(Some(&qwen4), Some(16_000)).unwrap();
+    assert_eq!(
+        config.base_url.as_deref(),
+        Some("https://work.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference")
+    );
+    assert_eq!(config.api_key, "workspace-key");
+    assert!(!config.native_diarization());
 }
