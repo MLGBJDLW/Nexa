@@ -2,6 +2,17 @@
 
 ## [0.6.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.29...nexa-mobile-v0.6.30) (2026-12-31)
 
+### Highlights
+
+- Slide along the right edge of a long conversation to preview a prompt, then release to jump. The markers sit beside the conversation and stay above the composer.
+- Choose system, full or reduced motion. The interface picks up changes when the app returns to the foreground.
+- In paired chat, follow advisor progress, read individual suggestions and see when a reviewer times out.
+- Find active workers by name in Fleet and Tasks. Repeated names have numbers to distinguish them.
+- Steer an active task or dismiss a pending approval while another chat starts. Interrupted approvals clear from the screen.
+- Replies appear sooner after text arrives. Long tool histories reuse previous rows as new text streams in, with the existing reveal animation.
+- Chat prepares less data before the first reply. The model picker loads details for each provider as needed.
+- Inspect Word images and page sections, jump to a PowerPoint slide and open a distant Excel cell without rendering the entire workbook. Reopening a page checks the document version. CSV and TSV files use the same grid.
+- Configure Qwen Audio 4 transcription for an eligible workspace in Beijing or Singapore. Switching the saved service address clears the previous credential. Existing voice defaults stay in place.
 
 ### Features
 
