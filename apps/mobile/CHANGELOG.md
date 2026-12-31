@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.29...nexa-mobile-v0.6.30) (2026-12-31)
+
+
+### Features
+
+* **agent:** speed up first replies, show advisor feedback and interrupt active work ([#729](https://github.com/MLGBJDLW/Nexa/issues/729)) ([2d2e8ef](https://github.com/MLGBJDLW/Nexa/commit/2d2e8ef86e059db28a571f3e9f32049bbc0688ab))
+* **office:** preserve existing documents, isolate scratch files and improve previews ([#731](https://github.com/MLGBJDLW/Nexa/issues/731)) ([9b6748c](https://github.com/MLGBJDLW/Nexa/commit/9b6748cc9c71e2bce6a2eafb5b223768602b5ecf))
+* **speech:** support Qwen Audio 4 and retire expired OpenRouter speech routes ([#730](https://github.com/MLGBJDLW/Nexa/issues/730)) ([748e383](https://github.com/MLGBJDLW/Nexa/commit/748e3830adb405a802818183dfbb5ced8194abe3))
+
 ## [0.6.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.28...nexa-mobile-v0.6.29) (2026-12-30)
 
 ### Highlights
