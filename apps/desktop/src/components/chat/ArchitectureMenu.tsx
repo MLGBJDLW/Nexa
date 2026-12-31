@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowLeft, Blocks, Check, ChevronDown, ChevronRight, GitFork, Search, ShieldCheck, SlidersHorizontal, Sparkles, Clock3, X, Maximize2, UserRound, Users, Zap, Milestone, CodeXml, BookOpen } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { advisorTeams, presetProfiles, removeAdvisorTeam, saveAdvisorTeam, type OrchestrationSelection } from '../../lib/chatOrchestrationPolicy';
@@ -10,6 +10,7 @@ import { desktopModelChoices } from '../../features/models/desktopModelChoices';
 import type { ModelChoice } from '../../features/models/modelChoices';
 import { NexaPopover, NexaPopoverContent, NexaPopoverTrigger, NexaSelect } from '../ui/overlay';
 import { WorkerAssignments, useWorkerCatalog } from './WorkerAssignments';
+import { WindowedRows } from '../WindowedRows';
 
 const roles = [
   {id:'architect', icon:Blocks, title:'chat.architectRole', detail:'chat.architectDetail'},
@@ -68,29 +69,34 @@ function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
   const [id,setId] = useState(selected?.connectionId ?? mainId);
   const [query,setQuery] = useState('');
   const connection = choices.find(c=>c.id===id) ?? choices[0];
-  const [loaded,setLoaded] = useState<{id:string;models:ModelChoice[]}>();
+  const generation = useSyncExternalStore(desktopModelChoices.subscribe, desktopModelChoices.generation);
+  const [loaded,setLoaded] = useState<{id:string;generation:number;models:ModelChoice[]}>();
+  const connectionId = connection?.id;
   useEffect(()=>{
-    if (!connection) return;
+    if (!connectionId) return;
     let current=true;
-    void desktopModelChoices(connection.id).then(catalog=>{
-      if (current) setLoaded({id:connection.id,models:catalog.models});
-    }).catch(()=>{if(current) setLoaded({id:connection.id,models:[]});});
+    void desktopModelChoices(connectionId).then(catalog=>{
+      if (current) setLoaded({id:connectionId,generation,models:catalog.models});
+    }).catch(()=>{if(current) setLoaded({id:connectionId,generation,models:[]});});
     return ()=>{current=false;};
-  },[connection]);
+  },[connectionId,generation]);
   const models = useMemo(()=>{
     if (!connection) return [];
     const names=new Map<string,string>();
     if (connection.model) names.set(connection.model,connection.model);
     if (selected && sameConnection(connection,selected)) names.set(selected.model,selected.model);
-    if (loaded?.id===connection.id) {
-      for (const model of loaded.models) {
-        if (model.available===false) names.delete(model.id);
-        else names.set(model.id,model.name || model.id);
-      }
+    const rows = loaded?.id === connection.id && loaded.generation === generation
+      ? loaded.models : desktopModelChoices.peek(connection.id)?.models;
+    for (const model of rows ?? []) {
+      if (model.available===false) names.delete(model.id);
+      else names.set(model.id,model.name || model.id);
     }
-    const filter=query.trim().toLowerCase();
-    return [...names].filter(([model,name])=>(name+' '+model).toLowerCase().includes(filter));
-  },[connection,selected,loaded,query]);
+    return [...names];
+  },[connection,selected,loaded,generation]);
+  const filtered = useMemo(() => {
+    const filter = query.trim().toLowerCase();
+    return filter ? models.filter(([model,name])=>(name+' '+model).toLowerCase().includes(filter)) : models;
+  }, [models, query]);
   return <div className="space-y-2 p-3">
     <NexaSelect value={connection?.id ?? ''} data-testid="architecture-connection"
       aria-label={t('chat.architectureConnection')}
@@ -105,7 +111,8 @@ function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
         className="h-9 min-w-0 flex-1 bg-transparent text-sm text-text-primary outline-none"/>
     </label>
     <div className="max-h-60 overflow-y-auto overscroll-contain" data-testid="architecture-models">
-      {connection && models.map(([model,name])=>{
+      {connection && <WindowedRows rows={filtered} rowKey={([model]) => model} estimate={40}
+        pinnedIndex={filtered.findIndex(([model]) => model === selected?.model)}>{([model,name])=>{
         const checked=selected?.model===model && sameConnection(connection,selected);
         return <button type="button" key={model} data-model={model} aria-pressed={checked}
           className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-surface-2 aria-pressed:bg-accent/10"
@@ -114,8 +121,8 @@ function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
           <span className="min-w-0 truncate">{name}{name!==model && <span className="block truncate text-xs text-text-tertiary">{model}</span>}</span>
           {checked && <Check size={15} className="shrink-0 text-accent"/>}
         </button>;
-      })}
-      {!models.length && <p className="p-3 text-xs text-text-tertiary">{loaded?.id===connection?.id ? t('settings.modelSearchNoResults') : t('common.loading')}</p>}
+      }}</WindowedRows>}
+      {!filtered.length && <p className="p-3 text-xs text-text-tertiary">{loaded?.id===connection?.id ? t('settings.modelSearchNoResults') : t('common.loading')}</p>}
     </div>
     {allowOff && selected && <button type="button" className="w-full rounded-md border border-border py-2 text-xs hover:bg-surface-2" onClick={()=>onPick()}>{t('chat.roleOff')}</button>}
   </div>;

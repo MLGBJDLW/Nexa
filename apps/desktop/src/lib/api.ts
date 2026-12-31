@@ -38,6 +38,7 @@ export interface TurnFileChangeSummary {
 export const getConversationFileChanges = (conversationId: string, turnIds?: string[]) => invoke<TurnFileChangeSummary[]>('get_conversation_file_changes_cmd', { conversationId, turnIds });
 export const getTurnFileDiff = (conversationId: string, turnId: string, absolutePath: string) => invoke<import('../components/chat/FileDiffPreview').FileDiffArtifact>('get_turn_file_diff_cmd', { conversationId, turnId, absolutePath });
 import { invalidateExternalAgentCatalogs, invalidateSubscriptionModels, loadSubscriptionModels, reconcileSubscriptionAccount } from './subscriptionModelCatalog';
+import { desktopModelChoices } from '../features/models/desktopModelChoices';
 import type {
   Source,
   ScanError,
@@ -184,7 +185,7 @@ import type {
   UpdateDreamArtifactInput,
 } from "../types/dreaming";
 import type { ProviderPreset } from "./providerPresets";
-import type { ProviderModelCatalogSnapshot } from "./providerModelCatalog";
+import { invalidatePickerReads, type ProviderModelCatalogSnapshot } from "./providerModelCatalog";
 import {
   buildAgentChatRequest,
   type AgentChatRequestInput,
@@ -1163,22 +1164,61 @@ export const cancelCopilotAccountLogin = async () => {
   finally { invalidateAccountSnapshot('github_copilot'); }
 };
 
-export const listAgentConfigs = () => invoke<AgentConfig[]>('list_agent_configs_cmd');
+// Chat, Settings and Computer Use often mount together. Share only the read
+// in flight, never retain a list containing credentials after it settles.
+let configRead: Promise<AgentConfig[]> | undefined;
+export const listAgentConfigs = () => {
+  if (configRead) return configRead;
+  const request = invoke<AgentConfig[]>('list_agent_configs_cmd').finally(() => {
+    if (configRead === request) configRead = undefined;
+  });
+  configRead = request;
+  return request;
+};
 
-export const onAgentConfigsChanged = (changed: () => void) => connectEventSubscriptions([
-  active => listen('agent-configs-changed', () => { if (active()) changed(); }),
-], () => {}).stop;
+const configListeners = new Set<() => void>();
+let stopConfigEvents: (() => void) | undefined;
+export const onAgentConfigsChanged = (changed: () => void) => {
+  configListeners.add(changed);
+  stopConfigEvents ??= connectEventSubscriptions([
+    active => listen('agent-configs-changed', () => {
+      if (!active()) return;
+      configRead = undefined;
+      invalidatePickerReads();
+      desktopModelChoices.invalidate();
+      configListeners.forEach(listener => listener());
+    }),
+  ], () => {}).stop;
+  return () => {
+    configListeners.delete(changed);
+    if (!configListeners.size) {
+      stopConfigEvents?.();
+      stopConfigEvents = undefined;
+    }
+  };
+};
 
-export const saveAgentConfig = (config: SaveAgentConfigInput) =>
-  invoke<AgentConfig>('save_agent_config_cmd', { config });
+export const saveAgentConfig = async (config: SaveAgentConfigInput) => {
+  const generation = desktopModelChoices.generation();
+  const result = await invoke<AgentConfig>('save_agent_config_cmd', { config });
+  if (generation === desktopModelChoices.generation()) {
+    configRead = undefined;
+    invalidatePickerReads();
+    desktopModelChoices.invalidate();
+  }
+  return result;
+};
 
 export const deleteAgentConfig = async (id: string) => {
   await invoke<void>('delete_agent_config_cmd', { id });
+  configRead = undefined;
   invalidateExternalAgentCatalogs({ agentConfigId: id });
 };
 
-export const setDefaultAgentConfig = (id: string) =>
-  invoke<void>('set_default_agent_config_cmd', { id });
+export const setDefaultAgentConfig = async (id: string) => {
+  await invoke<void>('set_default_agent_config_cmd', { id });
+  configRead = undefined;
+};
 
 export const getSettingsSchemaStateV2 = () =>
   invoke<SettingsSchemaStateV2>('get_settings_schema_state_v2_cmd');
@@ -1245,8 +1285,11 @@ export const testAgentConnection = (config: SaveAgentConfigInput) =>
 export const importGithubCopilotApiToken = () =>
   invoke<string>('import_github_copilot_api_token_cmd');
 
-export const refreshProviderModelCatalog = (config: SaveAgentConfigInput) =>
-  invoke<ProviderModelCatalogSnapshot>('refresh_provider_model_catalog_cmd', { config });
+export const refreshProviderModelCatalog = async (config: SaveAgentConfigInput, manual = true) => {
+  const snapshot = await invoke<ProviderModelCatalogSnapshot>('refresh_provider_model_catalog_cmd', { config });
+  if (manual && snapshot?.liveDiscoverySucceeded) desktopModelChoices.invalidate();
+  return snapshot;
+};
 
 export const listProviderPresets = () =>
   invoke<ProviderPreset[]>('list_provider_presets_cmd');

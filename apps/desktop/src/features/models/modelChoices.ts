@@ -31,25 +31,68 @@ export interface ModelChoices {
   error: string | null;
 }
 interface ModelProbe { model?: string; externalAgent?: true }
-export type ModelChoicesLoader = (connectionId: string, refresh?: boolean, probe?: ModelProbe) => Promise<ModelChoices>;
+export interface ModelChoicesLoader {
+  (connectionId: string, refresh?: boolean, probe?: ModelProbe): Promise<ModelChoices>;
+  peek?: (connectionId: string, probe?: ModelProbe) => ModelChoices | undefined;
+  subscribe?: (listener: () => void) => () => void;
+  generation?: () => number;
+}
 
 /** Each transport owns its account/endpoint-scoped cache. Never share across paired hosts. */
-export function cachedModelChoices(load: (id: string, probe?: ModelProbe) => Promise<ModelChoices>): ModelChoicesLoader & { invalidate: () => void } {
-  const entries = new Map<string, { probe?: ModelProbe; at: number; value?: ModelChoices; pending?: Promise<ModelChoices> }>();
+export function cachedModelChoices(load: (id: string, probe?: ModelProbe) => Promise<ModelChoices>) {
+  type Entry = { id: string; order: number; until: number; value?: ModelChoices; pending?: Promise<ModelChoices> };
+  const entries = new Map<string, Entry>();
+  const listeners = new Set<() => void>();
+  let generation = 0;
+  let order = 0;
+  // An ACP probe selects a model inside a session. A second model must
+  // neither evict its pending request nor inherit its reasoning controls.
+  const keyFor = (id: string, probe?: ModelProbe) => JSON.stringify([id, probe?.model, !!probe?.externalAgent]);
+  const peek = (id: string, probe?: ModelProbe) => {
+    const entry = entries.get(keyFor(id, probe));
+    return entry && entry.until > Date.now() ? entry.value : undefined;
+  };
   const loader: ModelChoicesLoader = (id, refresh = false, probe) => {
-    const previous = entries.get(id);
-    const current = previous?.probe?.model === probe?.model && previous?.probe?.externalAgent === probe?.externalAgent ? previous : undefined;
+    const key = keyFor(id, probe);
+    const current = entries.get(key);
     if (current?.pending) return current.pending;
-    if (!refresh && current?.value && Date.now() - current.at < 120_000) return Promise.resolve(current.value);
-    const entry = { probe, at: Date.now(), value: current?.value, pending: undefined as Promise<ModelChoices> | undefined };
+    if (!refresh && current?.value && current.until > Date.now()) return Promise.resolve(current.value);
+    const entry: Entry = { id, order: ++order, until: current?.until ?? 0, value: current?.value };
     entry.pending = load(id, probe).then(value => {
+      if (entries.get(key) !== entry) throw new Error('Connection changed during model discovery');
       if (!value || !Array.isArray(value.models) || value.connectionId !== id) throw new Error('Invalid model catalog');
+      if (refresh && value.discoverySucceeded) {
+        // An authoritative refresh can revoke a model probed under another
+        // selection. Do not revive the old inventory when switching back.
+        for (const [candidate, record] of entries) {
+          if (record.id === id && record.order < entry.order) entries.delete(candidate);
+        }
+      }
       entry.value = value;
-      entry.at = Date.now();
+      entry.until = Date.now() + (value.discoverySucceeded ? 120_000 : 15_000);
       return value;
-    }).finally(() => { entry.pending = undefined; });
-    entries.set(id, entry);
+    }).finally(() => {
+      entry.pending = undefined;
+      // Drop only completed reads. A large catalog must not strand an open picker.
+      for (const [candidate, record] of entries) {
+        if (!record.pending && (record.until <= Date.now() || entries.size > 32)) entries.delete(candidate);
+      }
+    });
+    entries.delete(key);
+    entries.set(key, entry);
     return entry.pending;
   };
-  return Object.assign(loader, { invalidate: () => entries.clear() });
+  return Object.assign(loader, {
+    peek,
+    generation: () => generation,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    invalidate() {
+      entries.clear();
+      generation++;
+      listeners.forEach(listener => listener());
+    },
+  });
 }

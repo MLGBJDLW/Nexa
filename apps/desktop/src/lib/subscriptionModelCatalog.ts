@@ -13,6 +13,13 @@ const TTL_MS = 5 * 60_000;
 const RETRY_DELAY_MS = 30_000;
 
 const listeners = new Set<() => void>();
+const invalidations = new Set<() => void>();
+
+/** Model choices and worker bindings are derived from the same native accounts. */
+export function onRuntimeCatalogInvalidated(listener: () => void) {
+  invalidations.add(listener);
+  return () => { invalidations.delete(listener); };
+}
 let snapshots: Record<string, SubscriptionCatalogState> = {};
 interface ModelCheck { at: number; error?: string; efforts?: string[] }
 interface ProfileDiscovery {
@@ -77,12 +84,14 @@ function invalidate(matches: (profile: ProfileDiscovery, key: string) => boolean
 
 export function invalidateSubscriptionModels(key: string): void {
   invalidate((_, candidate) => candidate === key);
+  invalidations.forEach(listener => listener());
 }
 
 // Native accounts are shared, while every ACP launch owns a separate model list.
 export function invalidateExternalAgentCatalogs(scope: { provider: string } | { agentConfigId: string }): void {
   invalidate(profile => !!profile.agentConfigId && ('provider' in scope
     ? profile.provider === scope.provider : profile.agentConfigId === scope.agentConfigId));
+  invalidations.forEach(listener => listener());
 }
 
 export function runtimeCatalogKey(provider: string, agentConfigId?: string): string {
@@ -130,6 +139,7 @@ export function loadSubscriptionModels(provider: string, force = false, agentCon
     }) : catalog;
     publish(key, latest ? { provider, models: merged, loading: false, error: null, updatedAt: now }
       : { ...current, models: merged });
+    if (force && latest) invalidations.forEach(listener => listener());
     return latest ? merged : models;
   }).catch(error => {
     if (profiles.get(key) === profile) {

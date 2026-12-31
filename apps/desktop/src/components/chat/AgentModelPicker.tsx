@@ -42,7 +42,7 @@ import {
 import type { AgentConfig } from '../../types/conversation';
 import { useOverlayRoot } from '../ui/overlay';
 import { getSubscriptionCatalogs, loadSubscriptionModels, runtimeCatalogKey, subscribeSubscriptionCatalogs } from '../../lib/subscriptionModelCatalog';
-import { bindProviderModelCatalogCredential, isProviderModelCatalogStale, loadProviderModelCatalog, providerModelCatalogCacheKey, saveProviderModelCatalog, type ProviderModelCatalogSnapshot } from '../../lib/providerModelCatalog';
+import { loadProviderModelCatalog, providerModelCatalogCacheKey, readPickerCatalog, type ProviderModelCatalogSnapshot } from '../../lib/providerModelCatalog';
 import { refreshProviderModelCatalog } from '../../lib/api';
 import { compactModelSearch } from '../../lib/modelSearch';
 import { useAppCommand } from '../../lib/appCommands';
@@ -124,6 +124,20 @@ function chatCatalogModels(snapshot: ProviderModelCatalogSnapshot, models: Provi
     ?? (model.source === 'discovered' || model.lastVerifiedAt === snapshot.refreshedAt)));
 }
 
+// Catalogs are immutable snapshots. Connecting another account or editing a
+// chat's effort must not project hundreds of unchanged descriptors again.
+const projections = new WeakMap<ProviderModelCatalogSnapshot, {
+  day: string; value: ReturnType<typeof resolveProviderModelCatalog>;
+}>();
+function pickerProjection(snapshot: ProviderModelCatalogSnapshot) {
+  const day = new Date().toISOString().slice(0, 10);
+  const cached = projections.get(snapshot);
+  if (cached?.day === day) return cached.value;
+  const value = resolveProviderModelCatalog(snapshot);
+  projections.set(snapshot, {day, value});
+  return value;
+}
+
 function savedModelRow(rows: ModelRow[], config: AgentConfig | null) {
   if (!config) return null;
   return rows.find(row => row.providerRow.config.id === config.id && row.model.id === config.model) ?? null;
@@ -131,10 +145,12 @@ function savedModelRow(rows: ModelRow[], config: AgentConfig | null) {
 
 function makeModelRows(
   providerRow: ProviderRow,
+  savedOnly = false,
 ): ModelRow[] {
   const models = providerRow.preset?.models ?? [];
   const modelMap = new Map<string, ProviderModelPreset>();
   for (const model of models) {
+    if (savedOnly && model.id !== providerRow.config.model) continue;
     modelMap.set(model.id, model);
   }
   if (!providerRow.preset?.runtime && providerRow.canSuggestSavedModel && !modelMap.has(providerRow.config.model)
@@ -263,46 +279,31 @@ export function AgentModelPicker({
 
   const [discovered, setDiscovered] = useState<{ key: string; snapshot: ProviderModelCatalogSnapshot } | null>(null);
   const [catalogStatus, setCatalogStatus] = useState<{ key: string; failed: boolean } | null>(null);
-  const recentCatalogs = useRef(new Map<string, { at: number; snapshot: ProviderModelCatalogSnapshot }>());
+  const [refresh, setRefresh] = useState(0);
+  const requestedRefresh = useRef(0);
   const activeAccount = open && pickerStep !== 'providers' ? agentConfigs.find(config => config.id === activeConfigId) : undefined;
   const probeModel = activeAccount?.provider === 'ollama'
     ? (selectedConfig?.id === activeAccount.id ? selectedConfig.model : activeAccount.model) : '';
   useEffect(() => {
     if (!activeAccount || findPresetForConfig(activeAccount)?.runtime) return;
-    const { provider, baseUrl, apiKey } = activeAccount;
-    const key = providerModelCatalogCacheKey(provider, baseUrl, apiKey ?? '');
-    const probe = key + '\n' + probeModel;
-    const cached = loadProviderModelCatalog(provider, baseUrl, apiKey ?? '');
-    if (cached && provider !== 'strata' && provider !== 'ollama' && !isProviderModelCatalogStale(cached)) return;
-    const previous = recentCatalogs.current.get(probe);
-    if (previous && Date.now() - previous.at < (provider === 'strata' ? 10_000 : 120_000)) {
-      setCatalogStatus(null);
-      setDiscovered({ key, snapshot: previous.snapshot });
-      return;
-    }
+    const account = { ...activeAccount, apiKey: activeAccount.apiKey ?? '', model: probeModel || activeAccount.model };
+    const key = providerModelCatalogCacheKey(account.provider, account.baseUrl, account.apiKey);
+    const force = refresh !== requestedRefresh.current;
+    requestedRefresh.current = refresh;
     let cancelled = false;
-    setCatalogStatus({ key, failed: false });
-    void refreshProviderModelCatalog({ ...activeAccount, model: probeModel || activeAccount.model }).then(snapshot => {
+    void readPickerCatalog(account, () => {
+      setCatalogStatus({ key, failed: false });
+      return refreshProviderModelCatalog(account, force);
+    }, force).then(snapshot => {
       if (cancelled) return;
-      if (!snapshot?.liveDiscoverySucceeded || !Array.isArray(snapshot.models)) {
-        setCatalogStatus({ key, failed: true });
-        return;
-      }
-      const bound = bindProviderModelCatalogCredential(snapshot, apiKey ?? '');
-      saveProviderModelCatalog(bound, apiKey ?? '');
-      // Scoped probes include the selected model. Keep only recent results.
-      for (const [id, entry] of recentCatalogs.current) {
-        if (Date.now() - entry.at > 120_000) recentCatalogs.current.delete(id);
-      }
-      recentCatalogs.current.set(probe, { at: Date.now(), snapshot: bound });
-      setDiscovered({ key, snapshot: bound });
+      setDiscovered(previous => previous?.snapshot === snapshot ? previous : { key, snapshot });
       setCatalogStatus(null);
     }).catch(() => { if (!cancelled) setCatalogStatus({ key, failed: true }); });
     return () => { cancelled = true; };
-  }, [activeAccount, probeModel]);
+  }, [activeAccount, probeModel, refresh]);
   const providerRows = useMemo<ProviderRow[]>(
     () =>
-      agentConfigs.map((savedConfig) => {
+      agentConfigs.filter(config => open || config.id === selectedConfig?.id).map((savedConfig) => {
         const config = savedConfig.id === selectedConfig?.id ? selectedConfig : savedConfig;
         const originalPreset = findPresetForConfig(config);
         const catalogKey = runtimeCatalogKey(config.provider, originalPreset?.runtime === 'acp' ? config.id : undefined);
@@ -315,7 +316,7 @@ export function AgentModelPicker({
           const key = providerModelCatalogCacheKey(config.provider, config.baseUrl, config.apiKey ?? '');
           const cached = discovered?.key === key ? discovered.snapshot : loadProviderModelCatalog(config.provider, config.baseUrl, config.apiKey ?? '');
           if (cached) {
-            const catalog = resolveProviderModelCatalog(cached);
+            const catalog = pickerProjection(cached);
             savedModelRetired = catalog.isRemoved(config.model);
             canSuggestSavedModel = catalog.canSuggest(config.model);
             preset = { ...(preset ?? {
@@ -335,12 +336,15 @@ export function AgentModelPicker({
             : `${config.provider} / ${config.model}`,
         };
       }),
-    [agentConfigs, selectedConfig, subscriptionModels, discovered],
+    [agentConfigs, selectedConfig, subscriptionModels, discovered, open],
   );
 
   const allModelRows = useMemo(
-    () => providerRows.flatMap((row) => makeModelRows(row)),
-    [providerRows],
+    // Keep one saved row per provider for direct selection. Build the full
+    // search index only for the open account or a cross-provider search.
+    () => providerRows.flatMap(row => makeModelRows(row,
+      !searchProviders && (pickerStep !== 'models' || row.config.id !== catalogConfigId))),
+    [providerRows, searchProviders, catalogConfigId, pickerStep],
   );
 
   const normalizedQuery = normalizeSearch(query);
@@ -834,6 +838,13 @@ export function AgentModelPicker({
                     className="h-7 w-full rounded-md border border-border/60 bg-surface-1 pl-7 pr-2 text-xs text-text-primary outline-none transition-colors placeholder:text-text-tertiary focus:border-accent/60 focus:ring-1 focus:ring-accent/25"
                   />
                 </div>
+                {activeAccount && !activeProviderRow?.preset?.runtime &&
+                  <button type="button" data-testid="agent-model-catalog-refresh" disabled={discovery?.failed === false}
+                    title={t('settings.refreshModelCatalog')} aria-label={t('settings.refreshModelCatalog')}
+                    className="rounded p-1 text-text-tertiary hover:bg-surface-2 disabled:opacity-40"
+                    onClick={() => setRefresh(value => value + 1)}>
+                    <RefreshCw className={discovery?.failed === false ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'}/>
+                  </button>}
                 <span className="shrink-0 rounded-md border border-border/50 bg-surface-1 px-1.5 py-0.5 text-[10px] tabular-nums text-text-tertiary">
                   {activeCatalog?.loading && !activeCatalog.models ? '…' : visibleCount}
                 </span>

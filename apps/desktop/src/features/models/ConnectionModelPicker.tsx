@@ -1,6 +1,6 @@
 import { NexaSelect } from '../../components/ui/overlay';
 import { NexaCombobox } from '../../components/ui/overlay/Combobox';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import type { ModelChoices, ModelChoicesLoader, TurnModelSelection } from './modelChoices';
@@ -11,6 +11,8 @@ import { ProviderIcon } from '../../lib/providerIcons';
 import { hasVisibleContributorDisclosure } from '../../lib/modelCatalog';
 
 const field = 'w-full min-w-0 rounded-xl border border-border bg-surface-1 px-3 py-2.5 text-sm text-text-primary outline-none focus:ring-2 focus:ring-accent/40 disabled:opacity-50';
+const noSubscription = () => () => {};
+const noGeneration = () => 0;
 export function ConnectionModelPicker({ connectionId, provider, providerId, defaultModel, value, onChange, load, label, disabled = false, allowServiceTiers = false, externalAgent = false, forLive = false }: {
   connectionId: string;
   provider?: string;
@@ -26,7 +28,8 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
   forLive?: boolean;
 }) {
   const { t } = useTranslation();
-  const [catalog, setCatalog] = useState<ModelChoices | null>(null);
+  const generation = useSyncExternalStore(load.subscribe ?? noSubscription, load.generation ?? noGeneration);
+  const [loaded, setLoaded] = useState<{ load: ModelChoicesLoader; generation: number; value: ModelChoices; target?: string }>();
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -34,28 +37,33 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
   const [custom, setCustom] = useState(false);
   const [typing, setTyping] = useState<string | null>(null);
   const model = value?.model ?? defaultModel;
-  const choices = catalog?.connectionId === connectionId ? catalog.models : [];
-  const selected = choices.find(item => item.id === model);
+  const current = loaded?.load === load && loaded.generation === generation && loaded.value.connectionId === connectionId
+    ? loaded : undefined;
   // Only hosts advertising model-scoped options need another discovery.
   // Free-form typing must never spawn an external agent per keystroke.
-  const scoped = externalAgent || (catalog?.connectionId === connectionId && catalog.modelScopedOptions);
+  const scoped = externalAgent || current?.value.modelScopedOptions;
+  const probeModel = scoped && !custom && model !== defaultModel ? model : undefined;
+  const catalog = current?.target === probeModel && current ? current.value
+    : load.peek?.(connectionId, { model: probeModel, externalAgent: externalAgent || undefined });
+  const choices = catalog?.models ?? [];
+  const selected = choices.find(item => item.id === model);
   const nativeCatalog = (scoped || provider === 'openai_codex' || provider === 'github_copilot')
     && catalog?.connectionId === connectionId && catalog.discoverySucceeded;
   // Preserve the current label, but only the native runtime can offer a model.
   // Cursor can still negotiate older saved variant IDs during a turn.
   const unavailable = nativeCatalog && !selected && !!model && !custom && !loading && !failed && provider !== 'acp_cursor';
-  const probeModel = scoped && !custom && model !== defaultModel ? model : undefined;
   useEffect(() => {
     if (!connectionId) return;
     let cancelled = false;
-    setLoading(true); setFailed(false);
     const force = revision !== lastRefresh.current;
     lastRefresh.current = revision;
-    void load(connectionId, force, { model: probeModel, externalAgent: externalAgent || undefined }).then(next => {
-      if (!cancelled) { setCatalog(next); setFailed(Boolean(next.error)); }
+    const probe = { model: probeModel, externalAgent: externalAgent ? true as const : undefined };
+    setLoading(force || !load.peek?.(connectionId, probe)); setFailed(false);
+    void load(connectionId, force, probe).then(next => {
+      if (!cancelled) { setLoaded({ load, generation, value: next, target: probeModel }); setFailed(Boolean(next.error)); }
     }).catch(() => { if (!cancelled) setFailed(true); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [connectionId, load, revision, probeModel, externalAgent]);
+  }, [connectionId, load, revision, probeModel, externalAgent, generation]);
   const changeModel = (id: string) => {
     const capability = choices.find(item => item.id === id)?.reasoning;
     onChange({ model: id, reasoningEnabled: capability ? true : null,

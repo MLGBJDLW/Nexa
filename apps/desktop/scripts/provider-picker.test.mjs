@@ -10,6 +10,8 @@ const { build } = createRequire(import.meta.resolve('vite'))('esbuild');
 const compiled = await build({
   stdin: {
     contents: `export * from './providerPresets.ts';
+      export { readPickerCatalog, invalidatePickerReads } from './providerModelCatalog.ts';
+      export { cachedModelChoices } from '../features/models/modelChoices.ts';
       export { defaultReasoningEffort } from './reasoningControls.ts';
       export { modelSelectionForConfig, findConfigForConversation } from './conversationModelSelection.ts';
       export { EMBEDDING_PROVIDER_PRESETS, findEmbeddingProviderPreset, embeddingDimensionsValid } from './embeddingProviderPresets.ts';`,
@@ -24,7 +26,61 @@ const {
   modelSelectionForConfig, findConfigForConversation,
   catalogModelsForSnapshot, resolveProviderModelCatalog,
   EMBEDDING_PROVIDER_PRESETS, findEmbeddingProviderPreset, embeddingDimensionsValid,
+  readPickerCatalog, invalidatePickerReads, cachedModelChoices,
 } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+
+test('reopened pickers share discovery, including failures, and never reuse a changed credential', async () => {
+  const account = { provider: 'ollama', apiKey: 'alpha', baseUrl: 'http://localhost:11434', model: 'first' };
+  const result = { provider: account.provider, baseUrl: account.baseUrl, models: [], refreshedAt: new Date().toISOString(), liveDiscoverySucceeded: true };
+  let calls = 0;
+  const load = async () => { calls++; return result; };
+  const first = readPickerCatalog(account, load);
+  assert.equal(readPickerCatalog(account, load), first);
+  await first;
+  await readPickerCatalog(account, load);
+  assert.equal(calls, 1);
+  await readPickerCatalog({ ...account, model: 'second' }, load);
+  await readPickerCatalog({ ...account, apiKey: 'beta' }, load);
+  assert.equal(calls, 3);
+  const failed = async () => { calls++; throw new Error('Offline'); };
+  await assert.rejects(readPickerCatalog(account, failed, true));
+  await assert.rejects(readPickerCatalog(account, load));
+  assert.equal(calls, 4);
+  await readPickerCatalog(account, load, true);
+  assert.equal(calls, 5);
+  invalidatePickerReads();
+});
+
+test('interleaved model probes coalesce and stale results cannot repopulate an edited connection', async () => {
+  const read = cachedModelChoices(async (connectionId, probe) => ({
+    connectionId, models: [{id: probe.model}], discoverySucceeded: true,
+  }));
+  const a = { model: 'a', externalAgent: true };
+  const first = read('work', false, a);
+  const other = read('work', false, { ...a, model: 'b' });
+  assert.equal(read('work', false, a), first);
+  await Promise.all([first, other]);
+  assert.equal(read.peek('work', a).models[0].id, 'a');
+  const stale = read('work', true, a);
+  read.invalidate();
+  await assert.rejects(stale, /Connection changed/);
+  assert.equal(read.peek('work', a), undefined);
+
+  const pending = new Map();
+  const delayed = cachedModelChoices((connectionId, probe) => new Promise(resolve => {
+    pending.set(probe.model, () => resolve({ connectionId, models: [{id: probe.model}], discoverySucceeded: true }));
+  }));
+  const older = delayed('work', false, a);
+  const refresh = delayed('work', true, { ...a, model: 'b' });
+  const newer = delayed('work', false, { ...a, model: 'c' });
+  pending.get('b')();
+  await refresh;
+  pending.get('a')();
+  pending.get('c')();
+  await assert.rejects(older, /Connection changed/);
+  assert.equal((await newer).models[0].id, 'c');
+  assert.equal(delayed.peek('work', a), undefined);
+});
 
 test('Qwen4 Token Plan preserves the selected level across old catalogs and conversation overrides', () => {
   for (const region of ['cn-beijing', 'ap-southeast-1']) {
