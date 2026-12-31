@@ -256,6 +256,7 @@ impl FileContext {
                     params,
                     &self.terminal_cwd(cwd)?,
                     self.native_provider.as_deref(),
+                    &self.cancellation,
                 )
             }
             _ => {

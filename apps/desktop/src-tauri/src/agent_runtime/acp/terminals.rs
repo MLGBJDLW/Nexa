@@ -117,6 +117,7 @@ impl Terminals {
         params: &Value,
         cwd: &Path,
         provider: Option<&str>,
+        scope: &CancellationToken,
     ) -> Result<Value> {
         let command = params["command"]
             .as_str()
@@ -181,6 +182,13 @@ impl Terminals {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // A terminal belongs to the prompt that authorized it. Steering
+        // cancels that scope, while kill/release affects only this child.
+        // Keep the entry and its receipt available to the next prompt.
+        let kill = scope.child_token();
+        if kill.is_cancelled() {
+            return Err(error("ACP terminal creation cancelled before launch"));
+        }
         let (mut child, tree) = nexa_core::managed_process::spawn(&mut process).map_err(error)?;
         let stdout = child
             .stdout
@@ -196,7 +204,6 @@ impl Terminals {
             truncated: false,
         }));
         let (exit_tx, exit) = watch::channel(None);
-        let kill = CancellationToken::new();
         let kill_task = kill.clone();
         let capture_output = output.clone();
         let task = tokio::spawn(async move {
@@ -210,10 +217,17 @@ impl Terminals {
             };
             let process = async {
                 let status = tokio::select! {
-                    status = child.wait() => status.ok(),
-                    _ = kill_task.cancelled() => { let _ = child.kill().await; child.wait().await.ok() },
+                    status = child.wait() => {
+                        drop(tree);
+                        status.ok()
+                    }
+                    _ = kill_task.cancelled() => {
+                        // Stop descendants before awaiting the shell's exit.
+                        let _ = child.start_kill();
+                        drop(tree);
+                        child.wait().await.ok()
+                    }
                 };
-                drop(tree);
                 status.map(|status| {
                     #[cfg(unix)]
                     { use std::os::unix::process::ExitStatusExt; json!({"exitCode":status.code(),"signal":status.signal().map(|value| value.to_string())}) }
@@ -351,7 +365,7 @@ mod tests {
         } else {
             "printf '%s complete' \"$NEXA_ACP_TEST\""
         };
-        let created = terminals.create(&json!({"command":command,"env":[{"name":"NEXA_ACP_TEST","value":"goose-dialect"}]}), directory.path(), Some("goose")).unwrap();
+        let created = terminals.create(&json!({"command":command,"env":[{"name":"NEXA_ACP_TEST","value":"goose-dialect"}]}), directory.path(), Some("goose"), &CancellationToken::new()).unwrap();
         let id = created["terminalId"].as_str().unwrap();
         let status = tokio::time::timeout(
             std::time::Duration::from_secs(15),
@@ -378,7 +392,12 @@ mod tests {
             "printf 'native shell \\033[7m中文✓\\033[0m\\n' | cat"
         };
         let created = terminals
-            .create(&json!({"command":command}), directory.path(), None)
+            .create(
+                &json!({"command":command}),
+                directory.path(),
+                None,
+                &CancellationToken::new(),
+            )
             .unwrap();
         let id = created["terminalId"].as_str().unwrap();
         let status = tokio::time::timeout(

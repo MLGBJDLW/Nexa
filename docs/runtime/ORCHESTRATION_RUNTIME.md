@@ -233,6 +233,13 @@ before applying queued messages in order. A correction cannot retract input
 that already reached another application. Unconfirmed actions require a
 fresh observation before any repeat.
 
+An ACP terminal created by Nexa belongs to the request that authorized it.
+Steering cancels that request's host process tree, including commands with
+no active exit waiter. The same session can still inspect the output and
+exit status until it releases the terminal. The corrected prompt gets a
+fresh cancellation scope. Tools run by a separate service remain subject
+to that service's cancellation and acknowledgement support.
+
 The implementation draws on the queue boundaries in [Pi](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)
 and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent-loop/src/agent.ts),
 the input watch in [Codex](https://github.com/openai/codex/blob/main/codex-rs/core/src/session/turn.rs),

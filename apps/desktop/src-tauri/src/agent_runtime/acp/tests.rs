@@ -1960,11 +1960,30 @@ async fn steering_preempts_acp_review_before_the_actor_can_start_obsolete_work()
 
 #[tokio::test]
 async fn steering_during_streaming_reaches_the_same_session_once() {
-    for mode in ["steer_live", "steer_race", "steer_baseline"] {
+    let directory = tempfile::tempdir().unwrap();
+    for mode in [
+        "steer_live",
+        "steer_race",
+        "steer_baseline",
+        "steer_terminal",
+    ] {
+        let terminal = mode == "steer_terminal";
         let (mut request, mut rx, _, _) = super::super::tests::fixture(
             super::super::AgentRuntimeKind::Acp("opencode".into()),
-            "first",
+            if terminal { "native" } else { "first" },
         );
+        let (wire, cwd) =
+            if terminal {
+                let cwd = directory.path().to_string_lossy().into_owned();
+                request.dependencies.tools = request.dependencies.tools.with_workspace(Some(
+                    nexa_core::workspace::Workspace {
+                        roots: vec![cwd.clone()],
+                    },
+                ));
+                (client_wire(directory.path(), mode), cwd)
+            } else {
+                (wire(mode), "fixture".to_string())
+            };
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         request.steering = receiver;
         let db = request.db.clone();
@@ -1978,8 +1997,8 @@ async fn steering_during_streaming_reaches_the_same_session_once() {
                 match event {
                     AgentEvent::StreamBlockDelta { .. } if !sent => {
                         assert!(readiness.is_ready());
-                        sender
-                            .send(AgentSteeringMessage::text("corrected"))
+                        readiness
+                            .enqueue(&sender, AgentSteeringMessage::text("corrected"))
                             .unwrap();
                         sent = true;
                     }
@@ -1993,8 +2012,8 @@ async fn steering_during_streaming_reaches_the_same_session_once() {
             (acknowledged, speed.unwrap())
         });
         let answer = tokio::time::timeout(
-            Duration::from_secs(8),
-            run_connected("opencode", request, wire(mode), "fixture"),
+            Duration::from_secs(if terminal { 20 } else { 8 }),
+            run_connected("opencode", request, wire, &cwd),
         )
         .await
         .unwrap()
