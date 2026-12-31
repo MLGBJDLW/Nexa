@@ -12,12 +12,7 @@ const clock: PresentationClock = {
   cancel: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-const SHORT_MESSAGE_CHARS = 2048;
-
 export function presentationInterval(mode: StreamingMode, length: number): number {
-  // A short live message has only one small Markdown tree. Keep the lower
-  // refresh rate for long documents where parsing/highlighting costs grow.
-  if (length <= SHORT_MESSAGE_CHARS) return mode === 'smooth' ? 16 : mode === 'balanced' ? 32 : 120;
   if (mode === 'chunked') return length >= LONG_STREAM_THRESHOLD_CHARS ? 400 : 180;
   if (mode === 'smooth') return length >= LONG_STREAM_THRESHOLD_CHARS ? 80 : 32;
   return markdownPresentationInterval(length);
@@ -48,7 +43,7 @@ export class TextPresentation {
       return;
     }
     if (text === this.presented || this.timer !== null) return;
-    if (!this.deadline) this.deadline = this.timerClock.now() + (text.length <= SHORT_MESSAGE_CHARS ? 144 : 240);
+    if (!this.deadline) this.deadline = this.timerClock.now() + 240;
     this.schedule();
   }
 
@@ -61,9 +56,7 @@ export class TextPresentation {
       let end = this.target.length;
       if (this.mode === 'smooth' && !this.reduceMotion && now < this.deadline) {
         const ticksLeft = Math.max(1, Math.ceil((this.deadline - now) / interval));
-        // Paint a typical token or two in one pass. Large bursts still
-        // advance progressively, with no per-character timer backlog.
-        end = Math.min(end, this.presented.length + Math.max(12, Math.ceil((end - this.presented.length) / ticksLeft)));
+        end = Math.min(end, this.presented.length + Math.max(1, Math.ceil((end - this.presented.length) / ticksLeft)));
         // Never reveal half of a UTF-16 surrogate pair.
         const previous = this.target.charCodeAt(end - 1);
         if (previous >= 0xd800 && previous <= 0xdbff && end < this.target.length) end++;

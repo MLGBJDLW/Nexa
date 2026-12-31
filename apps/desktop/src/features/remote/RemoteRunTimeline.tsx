@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, CircleAlert, Loader2, Terminal } from 'lucide-react';
 import { StreamingMarkdown } from '../../components/chat/StreamingMarkdown';
 import { AdvisorReviewRow } from '../../components/chat/AdvisorReviewRow';
@@ -44,12 +44,20 @@ function mergeActivity(saved: RemoteTimelineItem[], live: RemoteTimelineItem[]) 
   const merged: RemoteTimelineItem[] = [];
   // The phone history page attaches reviews to the prompt. The run journal
   // knows their position relative to tools, so retain its order during replay.
-  const replayed = new Set(live.flatMap(item => item.kind === 'advisorReview' ? [item.review.reviewId] : []));
+  const replayed = new Set<string>();
+  const tools = new Map<string, number>();
+  live.forEach((item, index) => {
+    if (item.kind === 'advisorReview') replayed.add(item.review.reviewId);
+    if (item.kind === 'tool') tools.set(item.id, index);
+  });
   let cursor = 0;
   for (const item of saved) {
     if (item.kind === 'advisorReview' && replayed.has(item.review.reviewId)) continue;
-    const match = live.findIndex((candidate, index) => index >= cursor && sameItem(item, candidate));
-    if (match < 0) {
+    // The live projection owns one item per call ID. Thousands of saved
+    // calls can precede the bounded live suffix on a long task.
+    const match = item.kind === 'tool' ? tools.get(item.id) ?? -1
+      : live.findIndex((candidate, index) => index >= cursor && sameItem(item, candidate));
+    if (match < cursor) {
       merged.push(item);
     } else {
       const replay = live[match];
@@ -137,20 +145,13 @@ function TimelineAnswer({ item, streaming }: { item: Extract<RemoteTimelineItem,
   const reduceMotion = useReducedMotionPreference();
   return <article className="remote-answer" data-timeline-kind="answer">
     <p className="mb-3 text-xs font-semibold text-accent">Nexa</p>
-    <StreamingMarkdown content={stripFollowupBlocks(item.text)} isStreaming={streaming} liveAnswer partial={!!(item.onMore || item.truncated)} reduceMotion={reduceMotion} />
+    <StreamingMarkdown content={stripFollowupBlocks(item.text)} isStreaming={streaming} partial={!!(item.onMore || item.truncated)} reduceMotion={reduceMotion} />
     {item.onMore && <button onClick={item.onMore}>{t('remote.moreText')}</button>}
   </article>;
 }
 
-export function RemoteRunTimeline({ saved, live, running, finalText, children }: {
-  saved: RemoteTimelineItem[]; live: RemoteTimelineItem[]; running: boolean;
-  finalText?: string; children?: ReactNode;
-}) {
-  const last = live[live.length - 1];
-  const hasStreamAnswer = last?.kind === 'answer' && finalText === undefined && !saved.some(item => sameItem(item, last));
-  const canonicalReplacesLast = last?.kind === 'answer' && finalText !== undefined
-    && (last.text.startsWith(finalText) || finalText.startsWith(last.text));
-  const activity = mergeActivity(saved, hasStreamAnswer || canonicalReplacesLast ? live.slice(0, -1) : live);
+function activityRows(saved: RemoteTimelineItem[], prior: RemoteTimelineItem[], running: boolean, latestId?: string) {
+  const activity = mergeActivity(saved, prior);
   const rows: ReactNode[] = [];
   let group: ActivityItem[] = [];
   let latestPlan: Extract<RemoteTimelineItem, { kind: 'tool' }>['tool'] | undefined;
@@ -163,7 +164,7 @@ export function RemoteRunTimeline({ saved, live, running, finalText, children }:
     if (item.kind === 'advisorReview') {
       flushGroup();
       rows.push(<AdvisorReviewRow key={item.id} receipts={item.review.receipts}
-        timeoutSecs={item.review.timeoutSecs} active={running && last?.id === item.id} />);
+        timeoutSecs={item.review.timeoutSecs} active={running && latestId === item.id} />);
       continue;
     }
     if (item.kind === 'tool') {
@@ -179,14 +180,34 @@ export function RemoteRunTimeline({ saved, live, running, finalText, children }:
     }
     if (item.kind === 'answer' && hasInlineChatPreview(item)) {
       flushGroup();
-      rows.push(<TimelineAnswer key={item.id} item={item} streaming={running && last?.id === item.id} />);
+      rows.push(<TimelineAnswer key={item.id} item={item} streaming={running && latestId === item.id} />);
     } else {
       group.push(item);
     }
   }
   flushGroup();
   if (latestPlan) rows.push(<ToolStep key="plan" tool={latestPlan} running={false} />);
-  rows.push(<Fragment key="messages">{children}</Fragment>);
+  return rows;
+}
+
+export function RemoteRunTimeline({ saved, live, running, finalText, children }: {
+  saved: RemoteTimelineItem[]; live: RemoteTimelineItem[]; running: boolean;
+  finalText?: string; children?: ReactNode;
+}) {
+  const last = live[live.length - 1];
+  const savedAnswers = useMemo(() => saved.filter(item => item.kind === 'answer'), [saved]);
+  const hasStreamAnswer = last?.kind === 'answer' && finalText === undefined && !savedAnswers.some(item => sameItem(item, last));
+  const canonicalReplacesLast = last?.kind === 'answer' && finalText !== undefined
+    && (last.text.startsWith(finalText) || finalText.startsWith(last.text));
+  // Answer tokens replace only the tail object. Reuse the preceding items
+  // and their disclosure/preview elements until an actual activity changes.
+  const previous = useRef<RemoteTimelineItem[]>([]);
+  const length = live.length - (hasStreamAnswer || canonicalReplacesLast ? 1 : 0);
+  const prior = previous.current.length === length && previous.current.every((item, i) => item === live[i])
+    ? previous.current : live.slice(0, length);
+  useLayoutEffect(() => { previous.current = prior; }, [prior]);
+  const activity = useMemo(() => activityRows(saved, prior, running, last?.id), [saved, prior, running, last?.id]);
+  const rows = [...activity, <Fragment key="messages">{children}</Fragment>];
   if (hasStreamAnswer) rows.push(<TimelineAnswer key={last.id} item={last} streaming={running} />);
   return <div className="remote-run-timeline" data-testid={live.length ? 'remote-run-timeline' : undefined}>{rows}</div>;
 }

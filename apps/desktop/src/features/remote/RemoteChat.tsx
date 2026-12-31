@@ -522,11 +522,12 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   });
   const nativeChat = !!mobile;
   const latestActivity = timeline[timeline.length - 1];
-  const currentReview = running && activeRunId === timelineRunId && latestActivity?.kind === 'advisorReview' ? latestActivity.id : null;
+  const currentReview = running && activeRunId === timelineRunId && latestActivity?.kind === 'advisorReview' ? latestActivity.review : null;
   useLayoutEffect(() => {
     // In the browser companion the composer sticks to the viewport. Reveal a
-    // newly arrived row when it is covered, without pulling a reader away
-    // from an earlier part of a long conversation or disturbing the editor.
+    // newly arrived row when it is covered. A reply can grow the same row
+    // and a late history page can move it down. Recheck those updates, but
+    // leave earlier history and the focused editor alone.
     if (!currentReview || nativeChat || inactive || searchAnchor || archivePreview) return;
     const area = contentScroll.current;
     const reviews = area?.querySelectorAll<HTMLElement>('[data-advisor-review]');
@@ -538,7 +539,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     if (bounds.bottom > top && bounds.top < window.innerHeight && bounds.top > 0) {
       review.scrollIntoView({ block: 'start' });
     }
-  }, [currentReview, nativeChat, inactive, searchAnchor, archivePreview]);
+  }, [currentReview, messages, nativeChat, inactive, searchAnchor, archivePreview]);
   useLayoutEffect(() => {
     if (nativeChat && !searchAnchor && contentScroll.current && followOutput.current) contentScroll.current.scrollTop = contentScroll.current.scrollHeight;
   }, [nativeChat, messages, timeline.length, searchAnchor]);

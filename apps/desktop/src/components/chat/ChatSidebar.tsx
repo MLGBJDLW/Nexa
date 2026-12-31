@@ -89,20 +89,14 @@ function getPinnedIds(): Set<string> {
   return new Set();
 }
 
-function getTimeGroup(iso: string): TimeGroup {
-  const now = new Date();
-  const date = parseAppDate(iso);
-  if (Number.isNaN(date.getTime())) return 'older';
+const conversationKey = (conversation: Conversation) => conversation.id;
 
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfYesterday = new Date(startOfToday.getTime() - 86_400_000);
-  const startOf7Days = new Date(startOfToday.getTime() - 7 * 86_400_000);
-  const startOf30Days = new Date(startOfToday.getTime() - 30 * 86_400_000);
-
-  if (date >= startOfToday) return 'today';
-  if (date >= startOfYesterday) return 'yesterday';
-  if (date >= startOf7Days) return 'last7Days';
-  if (date >= startOf30Days) return 'last30Days';
+function getTimeGroup(iso: string, midnight: number): TimeGroup {
+  const date = parseAppDate(iso).getTime();
+  if (date >= midnight) return 'today';
+  if (date >= midnight - 86_400_000) return 'yesterday';
+  if (date >= midnight - 7 * 86_400_000) return 'last7Days';
+  if (date >= midnight - 30 * 86_400_000) return 'last30Days';
   return 'older';
 }
 
@@ -130,11 +124,12 @@ function groupConversations(
     older: [],
   };
 
+  const midnight = new Date().setHours(0, 0, 0, 0);
   for (const conv of conversations) {
     if (pinnedIds.has(conv.id)) {
       buckets.pinned.push(conv);
     } else {
-      buckets[getTimeGroup(conv.updatedAt)].push(conv);
+      buckets[getTimeGroup(conv.updatedAt, midnight)].push(conv);
     }
   }
 
@@ -752,7 +747,9 @@ function ChatSidebarComponent({
               description={t('chat.noArchivedConversationsDesc')}
             />
           ) : (
-            archivedConversations.map((conversation) => (
+            <WindowedRows rows={archivedConversations} estimate={44} rowKey={conversationKey}
+              pinnedIndex={activeConversationArchived ? archivedConversations.findIndex(item => item.id === activeId) : undefined}
+            >{conversation => (
               <div
                 key={conversation.id}
                 data-testid={`archived-conversation-${conversation.id}`}
@@ -813,7 +810,7 @@ function ChatSidebarComponent({
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
-            ))
+            )}</WindowedRows>
           )}
         </div>
         </ConversationHistorySearch>
@@ -928,7 +925,7 @@ function ChatSidebarComponent({
                     {t(group.label)}
                   </span>
                 </div>
-                <WindowedRows rows={groupItems} estimate={40} rowKey={conv => conv.id}>
+                <WindowedRows rows={groupItems} estimate={40} rowKey={conversationKey}>
                   {(conv, idx) => (
                     <div key={conv.id} onContextMenu={(e) => handleConvContextMenu(e, conv.id)}>
                       <ConversationItem

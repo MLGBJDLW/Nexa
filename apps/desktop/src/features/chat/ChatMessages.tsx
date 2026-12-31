@@ -200,7 +200,7 @@ function turnNavigationPreview(content: string): string {
   return compact.length > 72 ? `${compact.slice(0, 69).trimEnd()}…` : compact;
 }
 
-function TurnNavigator({
+const TurnNavigator = memo(function TurnNavigator({
   items,
   activeId,
   onSelect,
@@ -328,7 +328,7 @@ function TurnNavigator({
       </div>
     </nav>
   );
-}
+});
 
 const INSTANT_TRANSITION = { duration: 0 };
 const NEAR_BOTTOM_THRESHOLD = 96;
@@ -1549,17 +1549,19 @@ export function ChatMessages(props: ChatMessagesProps) {
     return traceGroup?.type === "member" ? [] : [index];
   }), [messageTraceGroups, messages, turnRenderMap.members]);
 
+  // A new key resolver invalidates the virtualizer's measurements. Answer
+  // deltas leave the durable message list and its row identities untouched.
+  const historyRowKey = useCallback((virtualIndex: number) => {
+    const messageIndex = renderableMessageIndexes[virtualIndex];
+    const turn = turnRenderMap.anchors.get(messageIndex);
+    return turn ? `turn-${turn.turn.id}` : messages[messageIndex]?.id ?? virtualIndex;
+  }, [renderableMessageIndexes, turnRenderMap.anchors, messages]);
   const rowVirtualizer = useVirtualizer({
     count: renderableMessageIndexes.length,
     getScrollElement: () => scrollContainerRef.current,
     estimateSize: () => 280,
     overscan: 8,
-    getItemKey: virtualIndex => {
-      const messageIndex = renderableMessageIndexes[virtualIndex];
-      const message = messages[messageIndex];
-      const turn = turnRenderMap.anchors.get(messageIndex);
-      return turn ? `turn-${turn.turn.id}` : message?.id ?? virtualIndex;
-    },
+    getItemKey: historyRowKey,
   });
   const visibleFileChangeTurnIds = [...new Set([
     ...(taskRun?.turnId ? [taskRun.turnId] : turns.length ? [turns[turns.length - 1].id] : []),
@@ -1571,9 +1573,16 @@ export function ChatMessages(props: ChatMessagesProps) {
   const recordedFileChanges = useConversationFileChanges(
     props.conversationId, isStreaming && fileTools.active, `${isStreaming}:${fileTools.revision}`, visibleFileChangeTurnIds,
   );
-  const dockedFileChanges = (taskRun?.turnId ? recordedFileChanges.get(taskRun.turnId) : undefined)
-    ?? [...turns].reverse().map(turn => recordedFileChanges.get(turn.id)).find(Boolean)
-    ?? [...recordedFileChanges.values()].slice(-1)[0];
+  const dockedFileChanges = useMemo(() => {
+    if (!recordedFileChanges.size) return;
+    const current = taskRun?.turnId && recordedFileChanges.get(taskRun.turnId);
+    if (current) return current;
+    for (let index = turns.length - 1; index >= 0; index--) {
+      const previous = recordedFileChanges.get(turns[index].id);
+      if (previous) return previous;
+    }
+    return [...recordedFileChanges.values()].pop();
+  }, [turns, recordedFileChanges, taskRun?.turnId]);
 
   const pendingPrependAnchor = useRef<{ key: string; top: number } | null>(null);
   const loadOlderMessages = useCallback(async () => {
@@ -1906,7 +1915,8 @@ export function ChatMessages(props: ChatMessagesProps) {
   const renderDeferredActivity = (anchorId: string) => {
     const entry = detailEntries.get(anchorId);
     if (!entry?.hasDetails || entry.detailsLoaded || !props.onLoadTurnDetails) return null;
-    const turn = entry.turnId ? turns.find(turn => turn.id === entry.turnId) : null;
+    const owner = turnByUserMessageId.get(anchorId);
+    const turn = owner?.id === entry.turnId ? owner : null;
     const current = taskRun?.userMessageId === anchorId;
     const summary = turn && !turn.trace && turn.userMessageId === anchorId && !(current && (isStreaming || traceEvents.length))
       ? props.recentAdvisorReviews?.get(turn.id) ?? (current ? retainedReview : undefined)
