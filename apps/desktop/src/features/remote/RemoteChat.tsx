@@ -1721,7 +1721,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       <RemoteTranscript readWhole={readWhole}
         onRetry={hostRetry || running || sending || preparing || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)}
         onReuse={archivePreview || running ? undefined : reuseMessage}
-        messages={messages} focusMessageId={turnJump ?? searchAnchor?.messageId} timeline={transcriptTimeline}
+        messages={messages} pinnedPromptId={turnJump} focusMessageId={searchAnchor?.messageId} timeline={transcriptTimeline}
         running={!archivePreview && !searchAnchor && running} finalMessageId={searchAnchor || archivePreview ? null : finalMessageId}
         runUserId={searchAnchor || archivePreview ? null : runUserId} runId={timelineRunId} answerRef={markReplyRead ? setRenderedReply : undefined}
         more={more} speak={client.nativeSpeech && !duplexActive ? speak : undefined} speakingId={speakingId} loadAttachment={loadAttachment}/>

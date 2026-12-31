@@ -91,6 +91,7 @@ interface RemoteTranscriptProps {
   onRetry?: (text: string) => void;
   onReuse?: (text: string) => void;
   focusMessageId?: string | null;
+  pinnedPromptId?: string | null;
   messages: ChatMessage[]; timeline: RemoteTimelineItem[]; running: boolean; finalMessageId: string | null;
   runId: string | null; runUserId: string | null; more: (message: ChatMessage, channel?: 'content' | 'thinking') => void;
   speak?: (message: ChatMessage) => void; speakingId: string | null; answerRef?: (node: HTMLElement | null) => void;
@@ -128,7 +129,7 @@ const RemoteTranscriptTurn = memo(function RemoteTranscriptTurn({ readWhole, onR
   </div>;
 });
 
-export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRetry, onReuse, messages, focusMessageId, timeline, running, finalMessageId, runUserId, runId, more, speak, speakingId, answerRef, loadAttachment }: RemoteTranscriptProps) {
+export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRetry, onReuse, messages, focusMessageId, pinnedPromptId, timeline, running, finalMessageId, runUserId, runId, more, speak, speakingId, answerRef, loadAttachment }: RemoteTranscriptProps) {
   // Streaming updates only invalidate the live turn. Loaded history keeps its
   // grouping, pagination callbacks and rendered subtrees until history changes.
   const turns = useMemo(() => {
@@ -189,7 +190,10 @@ export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRe
       : liveTurn ? displayedTurns.indexOf(liveTurn) : undefined;
     return { displayedTurns, liveTurn, anchorIndex };
   }, [turns, lastTurn, finalMessageId, runUserId, hasTimeline, focusMessageId]);
-  return <WindowedRows rows={displayedTurns} rowKey={turnKey} estimate={240} gap={16} pinnedIndex={anchorIndex}>{item => {
+  // A ruler jump only needs its prompt mounted. Unlike a search hit, it never
+  // promotes an intermediate answer or invalidates every measured history row.
+  const pinnedIndex = pinnedPromptId ? displayedTurns.findIndex(turn => turn.promptId === pinnedPromptId) : anchorIndex;
+  return <WindowedRows rows={displayedTurns} rowKey={turnKey} estimate={240} gap={16} pinnedIndex={pinnedIndex}>{item => {
     const live = item === liveTurn;
     return <RemoteTranscriptTurn readWhole={readWhole} onRetry={item === lastTurn && !running ? onRetry : undefined} onReuse={onReuse} key={item.key} turn={item} timeline={live ? timeline : EMPTY_TIMELINE}
       runId={live ? runId : null} running={live && running} finalMessageId={finalMessageId}

@@ -167,9 +167,6 @@
   .native-chat-empty, .mobile-target-list .selected > svg:last-child { animation: mobile-composer-enter 220ms cubic-bezier(.16,1,.3,1); }
 }
 @keyframes mobile-composer-enter { from { opacity: 0; transform: translateY(8px) scale(.98); } }
-.mobile-app .remote-followups { min-width: 0; max-width: 100%; overflow-x: auto; }
-.mobile-app .remote-followups button { min-height: 44px; max-width: 90%; white-space: normal; overflow-wrap: anywhere; }
-.mobile-app .remote-followups button:active { background: var(--color-surface-1); }
 .native-composer-actions { display: flex; align-items: center; gap: 3px; }
 .native-composer-actions .mobile-icon-button { width: 44px; height: 44px; }
 .mobile-model-chip { min-height: 44px; display: inline-flex; align-items: center; gap: 5px; max-width: 200px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; line-height: 18px; border-radius: 14px; padding: 7px 9px; color: var(--color-text-secondary); }
@@ -277,8 +274,6 @@
 .mobile-app .mobile-approval-chip select { position: absolute; inset: 0; opacity: 0; cursor: pointer; padding: 0; min-height: 44px; }
 .mobile-app .mobile-approval-chip:focus-within { outline: 2px solid var(--color-accent); border-radius: 8px; }
 .mobile-app .mobile-approval-chip[data-mode="allow_all"] { color: var(--color-accent); background: var(--color-surface-1); border-radius: 10px; }
-.remote-followups { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 10px; }
-.remote-followups button { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--color-border); border-radius: 12px; min-height: 38px; padding: 7px 10px; flex: 0 0 auto; max-width: 85%; font-size: 12px; text-align: left; }
 .native-dictation { flex: none; }
 .native-dictation-error { position: absolute; inset: auto 0 calc(100% + 8px); padding: 12px; border: 1px solid var(--color-border); background: var(--color-surface-0); border-radius: 12px; font-size: 12px; line-height: 1.6; box-shadow: 0 5px 24px #0001; }
 .native-dictation-error button { float: right; padding: 0 6px; }
