@@ -426,9 +426,9 @@ fn score_skill(
         .max(similarity(&surface))
         * 3.0;
 
-    // Common English output instructions alone are not evidence for loading
-    // a bundled workflow. Preserve every original weight and the denominator
-    // if any other token matched, including a resource, alias or partial hit.
+    // Common editing verbs and output instructions occur in many unrelated
+    // workflow manuals. Require a topical hit before loading a built-in body.
+    // Preserve weights for topical matches, explicit choices and user skills.
     if skill.builtin
         && !requested
         && fuzzy == 0.0
@@ -455,11 +455,25 @@ fn score_skill(
                     | "is"
                     | "are"
                     | "please"
+                    | "change"
+                    | "changes"
+                    | "keep"
+                    | "leave"
+                    | "same"
+                    | "rest"
+                    | "item"
+                    | "items"
+                    | "names"
+                    | "order"
+                    | "answer"
+                    | "reply"
+                    | "just"
+                    | "give"
+                    | "me"
             ) && (desc_tokens.contains(token)
                 || name_tokens.contains(token)
                 || content_tokens.contains(token)
-                || resource_tokens.contains(token)
-                || surface.contains(token.as_str()))
+                || resource_tokens.contains(token))
         })
     {
         return 0.0;
@@ -930,6 +944,9 @@ mod tests {
         );
         let words = "Return only the output";
         assert!(select_active_skills(std::slice::from_ref(&skill), words, 3).is_empty());
+        let followup = "Change the quantity of pears to 7 and leave the rest the same. Return only the item names in descending order.";
+        let builtins = super::super::registry::load_builtin_skills();
+        assert!(select_active_skills(&builtins, followup, 3).is_empty());
         assert!(select_available_skills_from_pool(vec![skill.clone()], words).is_empty());
         let score = |skill: &Skill, query: &str, protected| {
             let text = normalize_text(query);
