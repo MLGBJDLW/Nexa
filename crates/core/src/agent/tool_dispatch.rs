@@ -1401,7 +1401,13 @@ impl ToolDispatchRuntime<'_> {
 
         let mut dispatch_action_reconciliation = pending_action_reconciliation;
         let mut desktop_target_bindings = std::collections::HashMap::new();
-        for tool_batch in tool_batches {
+        for (batch_index, tool_batch) in tool_batches.into_iter().enumerate() {
+            if batch_index != 0 {
+                // Give the previous batch's receivers and a pending correction
+                // a turn before admitting a conflicting or dependent action.
+                // This is a scheduler yield, with no per-tool timer.
+                tokio::task::yield_now().await;
+            }
             // Resource-conflicting interactive actions are placed in later
             // batches. If an earlier batch crossed an uncertain commit boundary,
             // those later actions must see the fence before they can start.
