@@ -83,7 +83,9 @@ test('free Decider routes stay unique and opt-in on the Decisions provider', () 
     const [item] = matches;
     assert.equal(item.recommended, false);
     assert.equal(item.contextTokens, 262144);
-    assert.equal(item.status, 'active');
+    assert.equal(item.status, 'deprecated');
+    assert.equal(item.deprecationDate, '2027-01-08');
+    assert.equal(item.replacementModelId, undefined);
     assert.equal(item.resolvedModel, undefined);
     assert.deepEqual(item.inputModalities, ['text', 'image']);
     assert.deepEqual(item.outputModalities, ['decisions']);
@@ -231,6 +233,7 @@ test('retired embedding IDs retain their own dimensions and stay isolated from s
   for (const [id, date] of [
     ['nvidia/llama-nemotron-embed-vl-1b-v2:free', '2026-11-16'],
     ['nvidia/nemotron-3-embed-1b:free', '2026-12-08'],
+    ['nvidia/nemotron-3.5-embed-8b:free', '2026-12-30'],
   ]) {
     const old = embeddings.find(row => row.id === id);
     assert.equal(old.status, 'removed', id);
@@ -244,6 +247,7 @@ test('retired embedding IDs retain their own dimensions and stay isolated from s
 });
 
 test('image retirements and output controls stay on the correct provider', () => {
+  assert.equal(image.models.find(row => row.id === 'recraft/recraft-v2').status, 'removed');
   const openai = imagePresets.find(row => row.id === 'openai').models;
   for (const id of ['gpt-image-1', 'gpt-image-1-mini', 'gpt-image-1.5', 'gpt-image-1.5-2025-12-16', 'chatgpt-image-latest']) {
     assert.equal(openai.find(row => row.id === id).status, 'removed', id);

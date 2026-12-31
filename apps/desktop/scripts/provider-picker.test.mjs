@@ -105,6 +105,13 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   const economy = { provider: 'open_ai', model: 'deepseek-v4.1-flash-economy' };
   for (const baseUrl of ['https://tokenhub.tencentmaas.com/v1', 'https://tokenhub-intl.tencentmaas.com/v1']) {
     assert.equal(find({ ...economy, baseUrl }).descriptor.limits.maxOutputTokens, 393_216);
+    const kimi = find({ ...economy, baseUrl, model: 'kimi-k3.2-flash' });
+    assert.equal(kimi.descriptor.access, 'account_enablement');
+    assert.equal(kimi.descriptor.limits.maxOutputTokens, 1_000_000);
+    assert.ok(kimi.descriptor.capabilities.vision && kimi.descriptor.capabilities.toolCalling);
+  }
+  for (const baseUrl of ['https://tokenhub-intl.tencentcloudmaas.com/v1', 'https://tokenhub.tencentmaas.com/plan/v3']) {
+    assert.equal(find({ ...economy, baseUrl, model: 'kimi-k3.2-flash' }), null);
   }
   assert.equal(find({ ...economy, baseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1' }), null);
   const router = { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1' };
@@ -145,7 +152,7 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   const vercel = { provider: 'open_ai', baseUrl: 'https://ai-gateway.vercel.sh/v1' };
   for (const [endpoint, model, limit, video] of [
     [router, flash.id, 943_718, true],
-    [vercel, flash.id, 1_048_576, false],
+    [vercel, flash.id, 943_718, false],
     [router, 'tencent/hy4.1-flash', 65_536, false],
     [vercel, 'tencent/hy4.1-flash', 131_072, true],
   ]) {
@@ -545,7 +552,7 @@ test('retired native Sonnet 4.5 filters both saved spellings without redirecting
   const openRouter = PROVIDER_PRESETS.find(preset => preset.id === 'openrouter');
   const managed = openRouter.models.find(row => row.id === 'anthropic/claude-sonnet-4.5');
   assert.equal(managed?.descriptor.lifecycle, 'deprecated');
-  assert.equal(managed?.descriptor.deprecationDate, null);
+  assert.equal(managed?.descriptor.deprecationDate, '2027-03-30');
   const vertex = PROVIDER_PRESETS.find(preset => preset.id === 'vertex-anthropic');
   assert.equal(vertex.models.some(row => row.id === 'claude-sonnet-4-5@20250929'), false);
   assert.equal(removedProviderModel(vertex.id, 'claude-sonnet-4-5@20250929')?.deprecationDate, '2026-11-30');
@@ -644,4 +651,19 @@ test('Baidu Qwen3 fixed dimensions are enforced at the picker boundary', () => {
     assert.equal(embeddingDimensionsValid(model, dimensions - 1), false);
     assert.equal(model.recommended, false);
   }
+});
+
+test('TokenHub embeddings match the selected account and fixed output size', () => {
+  for (const baseUrl of ['https://tokenhub.tencentmaas.com/v1', 'https://tokenhub-intl.tencentcloudmaas.com/v1']) {
+    const preset = findEmbeddingProviderPreset(baseUrl);
+    assert.ok(preset);
+    for (const [id, dimensions] of [['kinfra-text-embedding-0.6b', 1024], ['kinfra-text-embedding-4b', 2560]]) {
+      const model = preset.models.find(row => row.id === id);
+      assert.ok(model);
+      assert.equal(model.maxInputCharacters, 2000);
+      assert.equal(embeddingDimensionsValid(model, dimensions), true);
+      assert.equal(embeddingDimensionsValid(model, dimensions - 1), false);
+    }
+  }
+  assert.equal(findEmbeddingProviderPreset('https://tokenhub-intl.tencentmaas.com/v1'), null);
 });

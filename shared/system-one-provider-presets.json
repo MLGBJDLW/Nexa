@@ -26,6 +26,32 @@
     ]
   },
   {
+    "id": "tencent-tokenhub-cn",
+    "name": "Tencent TokenHub Decisions (China)",
+    "baseUrl": "https://tokenhub.tencentmaas.com/v1",
+    "requiresListedModel": true,
+    "documentationRef": "https://cloud.tencent.com/document/product/1823/143067",
+    "lastVerifiedAt": "2026-12-31",
+    "models": [
+      {"id":"hy-decision-v0.1-flash","name":"Hy Decision Flash","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","contextTokens":262144,"inputModalities":["text"],"outputModalities":["decisions"]}
+    ]
+  },
+  {
+    "id": "baseten",
+    "name": "Baseten Decisions",
+    "baseUrl": "https://inference.baseten.co/v1",
+    "requiresListedModel": true,
+    "documentationRef": "https://docs.baseten.co/inference/model-apis/decision-models",
+    "lastVerifiedAt": "2026-12-31",
+    "models": [
+      {"id":"decision-models/baseten-bison-latest","name":"Bison 1","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","contextTokens":131072,"inputModalities":["text","image"],"outputModalities":["decisions"]},
+      {"id":"decision-models/baseten-groundhog-latest","name":"Groundhog 1","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","contextTokens":131072,"inputModalities":["text","image"],"outputModalities":["decisions"]},
+      {"id":"decision-models/baseten-elephant-9b-latest","name":"Elephant 1 (9B)","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","contextTokens":16000,"inputModalities":["text","image"],"outputModalities":["decisions"]},
+      {"id":"decision-models/baseten-mammoth-27b-latest","name":"Mammoth 1 (27B)","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","contextTokens":16000,"inputModalities":["text","image"],"outputModalities":["decisions"]},
+      {"id":"decision-models/baseten-joey-2b-latest","name":"Joey 1 (2B)","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","contextTokens":16000,"inputModalities":["text","image"],"outputModalities":["decisions"]}
+    ]
+  },
+  {
     "id": "openrouter",
     "name": "OpenRouter Decisions",
     "baseUrl": "https://openrouter.ai/api/v1",
@@ -55,10 +81,10 @@
       {"id":"baseten/elephant-1","name":"Baseten: Elephant 1","status":"active","access":"public","source":"official","lastVerifiedAt":"2026-11-14","documentationRef":"https://openrouter.ai/api/v1/models?output_modalities=decisions","contextTokens":16384,"inputModalities":["text","image"],"outputModalities":["decisions"]},
       {"id":"nace-ai/drex-max","name":"Nace.AI: Drex Max","status":"removed","access":"public","source":"official","lastVerifiedAt":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/nace-ai/drex-max/endpoints","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"],"deprecationDate":"2026-12-19","recommended":false},
       {"id":"~typesafe/jev-latest","name":"TypeSafe: Jev Latest","status":"active","access":"public","source":"official","lastVerifiedAt":"2026-10-24","documentationRef":"https://openrouter.ai/api/v1/models?output_modalities=decisions","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
-      {"id":"perplexity/pplx-decider-flash-v1.3:free","name":"Perplexity: Decider Flash V1.3 (free)","status":"active","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-11-13","documentationRef":"https://openrouter.ai/api/v1/models/perplexity/pplx-decider-flash-v1.3:free/endpoints","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
-      {"id":"~perplexity/pplx-decider-flash-latest:free","name":"Perplexity: Decider Flash Latest (free)","status":"active","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-03","documentationRef":"https://openrouter.ai/api/v1/models?output_modalities=decisions","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
-      {"id":"perplexity/pplx-decider-v1.3:free","name":"Perplexity: Decider V1.3 (free)","status":"active","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-11-13","documentationRef":"https://openrouter.ai/api/v1/models/perplexity/pplx-decider-v1.3:free/endpoints","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
-      {"id":"~perplexity/pplx-decider-latest:free","name":"Perplexity: Decider Latest (free)","status":"active","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-03","documentationRef":"https://openrouter.ai/api/v1/models?output_modalities=decisions","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
+      {"id":"perplexity/pplx-decider-flash-v1.3:free","name":"Perplexity: Decider Flash V1.3 (free)","status":"deprecated","deprecationDate":"2027-01-08","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","documentationRef":"https://openrouter.ai/api/v1/models/perplexity/pplx-decider-flash-v1.3:free/endpoints","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
+      {"id":"~perplexity/pplx-decider-flash-latest:free","name":"Perplexity: Decider Flash Latest (free)","status":"deprecated","deprecationDate":"2027-01-08","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","documentationRef":"https://openrouter.ai/api/v1/models?output_modalities=decisions","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
+      {"id":"perplexity/pplx-decider-v1.3:free","name":"Perplexity: Decider V1.3 (free)","status":"deprecated","deprecationDate":"2027-01-08","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","documentationRef":"https://openrouter.ai/api/v1/models/perplexity/pplx-decider-v1.3:free/endpoints","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
+      {"id":"~perplexity/pplx-decider-latest:free","name":"Perplexity: Decider Latest (free)","status":"deprecated","deprecationDate":"2027-01-08","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-31","documentationRef":"https://openrouter.ai/api/v1/models?output_modalities=decisions","contextTokens":262144,"inputModalities":["text","image"],"outputModalities":["decisions"]},
       {"id":"morph/reflex","name":"morph/reflex","status":"active","access":"public","source":"official","productReadiness":"known","lastVerifiedAt":"2026-11-14","documentationRef":"https://openrouter.ai/docs/guides/community/multimodal-decisions","contextTokens":65536,"inputModalities":["text","image"],"outputModalities":["decisions"]},
       {"id":"baseten/groundhog-1","name":"Baseten: Groundhog 1","status":"active","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/baseten/groundhog-1/endpoints","contextTokens":131072,"inputModalities":["text","image"],"outputModalities":["decisions"]},
       {"id":"baseten/bison-1","name":"Baseten: Bison 1","status":"active","access":"public","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-01","documentationRef":"https://openrouter.ai/baseten/bison-1","contextTokens":135168,"inputModalities":["text","image"],"outputModalities":["decisions"]},
