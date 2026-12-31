@@ -21,7 +21,7 @@ pub(super) struct PreparedSubagentWorker {
     pub(super) effective_model: Option<String>,
     pub(super) model_route_fallback: bool,
     pub(super) delegation_limits: DelegationLimitsV2,
-    pub(super) context_snapshot: Arc<DelegationContextSnapshot>,
+    pub(super) context_snapshot: DelegationContextSnapshot,
     pub(super) run_deadline_ms: Option<u64>,
     pub(super) effective_allowed_tools: Vec<String>,
     pub(super) effective_source_scope: Vec<String>,
@@ -327,17 +327,12 @@ pub(super) async fn prepare_subagent_worker(
     }
     // A handoff restricted to specific sources cannot carry an older parent
     // transcript containing summaries from a wider set of sources.
+    ensure_worker_not_cancelled(&worker_cancel_token, call_label)?;
     let restricted_context = changed_route || args.source_ids.is_some();
     let context_snapshot = if restricted_context || is_judge {
         // Do not load the parent transcript, including compacted private
         // context, just to discard it before dispatch.
-        Arc::new(load_delegation_context_snapshot(
-            db,
-            None,
-            &effective_model_id,
-            model_context_limit,
-            0,
-        ))
+        load_delegation_context_snapshot(db, None, &effective_model_id, model_context_limit, 0)
     } else {
         runtime.context_snapshot(
             db,
@@ -503,27 +498,28 @@ pub(super) async fn prepare_subagent_worker(
             .then_some(effective_source_scope.as_slice()),
     )?;
     let skill_select_started = Instant::now();
-    let selected_skill_query = format!(
-        "{}\n{}",
-        args.task,
-        args.context.as_deref().unwrap_or_default()
-    );
-    let skill_index = runtime
-        .skill_index
-        .get_or_init(|| load_skill_index_snapshot(db));
-    let enabled_skills = if is_judge {
-        Vec::new()
-    } else {
-        let allowed =
-            filter_enabled_skills(&skill_index.skills, runtime.allowed_skill_ids.as_deref());
-        if native_runtime.is_some() {
-            // Isolated workers cannot activate a catalog entry with manage_skill.
-            // Rank before the handoff packet lists skill names as metadata.
-            nexa_core::skills::select_skills_from_pool(allowed, &selected_skill_query, 3)
-        } else {
-            nexa_core::skills::select_available_skills_from_pool(allowed, &selected_skill_query)
-        }
-    };
+    ensure_worker_not_cancelled(&worker_cancel_token, call_label)?;
+    let allowed = runtime.allowed_skill_ids.as_deref();
+    let skill_index = (!is_judge && !allowed.is_some_and(<[String]>::is_empty)).then(|| {
+        runtime
+            .skill_index
+            .get_or_init(|| load_skill_index_snapshot(db))
+    });
+    // Another sibling may have owned the OnceLock while a correction arrived.
+    ensure_worker_not_cancelled(&worker_cancel_token, call_label)?;
+    let enabled_skills = skill_index.map_or_else(Vec::new, |index| {
+        let selected_skill_query = format!(
+            "{}\n{}",
+            args.task,
+            args.context.as_deref().unwrap_or_default()
+        );
+        nexa_core::skills::select_worker_skills(
+            &index.skills,
+            &selected_skill_query,
+            allowed,
+            native_runtime.is_some().then_some(3),
+        )
+    });
     let applied_skill_refs = applied_skills(&enabled_skills);
     // Reuse a task only within its original route and access scope. A
     // narration can retain old file contents even after tools are removed.
@@ -551,15 +547,8 @@ pub(super) async fn prepare_subagent_worker(
         .filter(|session| session.route_fingerprint.as_deref() == Some(route_fingerprint.as_str()));
     let skill_select_ms = instant_elapsed_ms(skill_select_started);
     let tool_registry_started = Instant::now();
-    let tools =
-        build_subagent_executor_tools(runtime, &effective_allowed_tools).map_err(|error| {
-            subagent_preflight_failure(
-                SubagentPreflightStage::Policy,
-                "tool_registry_construction_failed",
-                false,
-                error.to_string(),
-            )
-        })?;
+    // Filter the same immutable registry used for authorization above.
+    let tools = build_subagent_executor_tools(&parent_registry, &effective_allowed_tools);
     let tools = if inherit {
         tools.read_only_worker()
     } else {
@@ -628,7 +617,9 @@ pub(super) async fn prepare_subagent_worker(
     }
     subtask_input["initialOutputCredit"] = serde_json::json!(initial_output_credit);
     subtask_input["inheritedSkillTokens"] = serde_json::json!(inherited_skill_tokens);
-    subtask_input["skillIndexGeneration"] = serde_json::json!(&skill_index.generation);
+    if let Some(index) = skill_index {
+        subtask_input["skillIndexGeneration"] = serde_json::json!(&index.generation);
+    }
     subtask_input["preflight"] =
         serde_json::to_value(&preflight).unwrap_or_else(|_| serde_json::json!({}));
     let context_snapshot_artifact = serde_json::json!({
@@ -982,11 +973,17 @@ pub(super) async fn execute_subagent_worker(
             ));
     // Mutation attribution uses the parent's durable run identity while the
     // child still owns an isolated message stream and conversation context.
-    let tools = if let Some(run_id) = parent_task_run_id.as_deref() {
-        let parent = db.get_agent_task_run(run_id)?;
+    let parent_owner = parent_task_run_id
+        .as_deref()
+        .map(|id| {
+            db.get_agent_task_run(id)
+                .map(|run| (run.conversation_id, run.turn_id))
+        })
+        .transpose()?;
+    let tools = if let Some((conversation, turn)) = &parent_owner {
         tools.with_file_change_owner(nexa_core::turn_file_changes::FileChangeOwner {
-            conversation_id: parent.conversation_id,
-            turn_id: parent.turn_id,
+            conversation_id: conversation.clone(),
+            turn_id: turn.clone(),
             mutation_namespace: Some(subtask_run_id.as_deref().unwrap_or(&session_id).to_string()),
         })
     } else {
@@ -1046,10 +1043,7 @@ pub(super) async fn execute_subagent_worker(
                     .with_tool_visual_interpreter(visual);
             }
             if let Some(conversation) = runtime.parent_conversation_id.clone() {
-                let turn = parent_task_run_id
-                    .as_deref()
-                    .map(|id| db.get_agent_task_run(id).map(|run| run.turn_id))
-                    .transpose()?;
+                let turn = parent_owner.map(|(_, turn)| turn);
                 executor = executor.with_tool_scope(conversation, turn);
             }
             if let Some(steering) = steering_rx {
@@ -1124,13 +1118,7 @@ pub(super) async fn execute_subagent_worker(
                         db: Arc::new(db.clone()),
                         conversation_id: child.id,
                         turn_id: child_turn.id.clone(),
-                        tool_scope: Some((
-                            parent.to_string(),
-                            parent_task_run_id
-                                .as_deref()
-                                .map(|id| db.get_agent_task_run(id).map(|run| run.turn_id))
-                                .transpose()?,
-                        )),
+                        tool_scope: Some((parent.to_string(), parent_owner.map(|(_, turn)| turn))),
                         usage_owner: parent_task_run_id.clone().zip(subtask_run_id.clone()),
                         next_sort_order: order + 1,
                         history: context_messages,

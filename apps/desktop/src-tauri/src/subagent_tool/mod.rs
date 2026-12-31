@@ -149,7 +149,7 @@ pub struct DelegationRuntime {
     allowed_skill_ids: Option<Vec<String>>,
     parent_task_run_id: Option<String>,
     parent_conversation_id: Option<String>,
-    tool_registry: Arc<StdMutex<Option<ToolRegistry>>>,
+    tool_registry: Arc<StdMutex<Option<Arc<ToolRegistry>>>>,
     sessions: Arc<StdMutex<HashMap<String, SubagentSessionSnapshot>>>,
     skill_index: Arc<OnceLock<SkillIndexSnapshot>>,
     batches: Arc<StdMutex<HashMap<String, DelegationBatchState>>>,
@@ -330,8 +330,9 @@ impl DelegationRuntime {
             .into_iter()
             .filter(|name| can_delegate(name))
             .collect();
+        let filtered = Arc::new(registry.filtered(&worker_tools));
         if let Ok(mut slot) = self.tool_registry.lock() {
-            *slot = Some(registry.filtered(&worker_tools));
+            *slot = Some(filtered);
         }
     }
 
@@ -381,7 +382,7 @@ impl DelegationRuntime {
         });
     }
 
-    fn get_tool_registry(&self) -> Result<ToolRegistry, CoreError> {
+    fn get_tool_registry(&self) -> Result<Arc<ToolRegistry>, CoreError> {
         self.tool_registry
             .lock()
             .map_err(|_| {
@@ -393,28 +394,9 @@ impl DelegationRuntime {
             })
     }
 
-    fn scoped_to_worker(&self, cancel_token: CancellationToken) -> Self {
-        Self {
-            provider_config: self.provider_config.clone(),
-            base_config: self.base_config.clone(),
-            allowed_tools: self.allowed_tools.clone(),
-            allowed_skill_ids: self.allowed_skill_ids.clone(),
-            parent_task_run_id: self.parent_task_run_id.clone(),
-            parent_conversation_id: self.parent_conversation_id.clone(),
-            tool_registry: Arc::clone(&self.tool_registry),
-            sessions: Arc::clone(&self.sessions),
-            skill_index: Arc::clone(&self.skill_index),
-            batches: Arc::clone(&self.batches),
-            lifecycle: self.lifecycle.clone(),
-            worker_handles: Arc::clone(&self.worker_handles),
-            budget: self.budget.clone(),
-            cancel_token,
-            parent_runtime: self.parent_runtime.clone(),
-            parent_connection_id: self.parent_connection_id.clone(),
-            worker_routes: self.worker_routes.clone(),
-            worker_lane: self.worker_lane,
-            execution_services: Arc::clone(&self.execution_services),
-        }
+    fn scoped_to_worker(mut self, cancel_token: CancellationToken) -> Self {
+        self.cancel_token = cancel_token;
+        self
     }
 
     fn get_session_snapshot(&self, task_id: &str) -> Option<SubagentSessionSnapshot> {
@@ -635,16 +617,16 @@ impl DelegationRuntime {
         model: &str,
         context_limit: Option<u32>,
         handoff_token_budget: u32,
-    ) -> Arc<DelegationContextSnapshot> {
+    ) -> DelegationContextSnapshot {
         // The core projection owns fork generation and source validation. A
         // second cache keyed only by model/budget resurrected pre-fork history.
-        Arc::new(load_delegation_context_snapshot(
+        load_delegation_context_snapshot(
             db,
             self.parent_conversation_id.as_deref(),
             model,
             context_limit,
             handoff_token_budget,
-        ))
+        )
     }
 }
 
@@ -906,11 +888,10 @@ struct SkillIndexSnapshot {
     skills: Arc<[Skill]>,
 }
 
-#[derive(Clone)]
 struct DelegationContextSnapshot {
     id: String,
-    selected_message_ids: Arc<[String]>,
-    messages: Arc<[Message]>,
+    selected_message_ids: Vec<String>,
+    messages: Vec<Message>,
     token_estimate: u32,
     context_limit: Option<u32>,
     handoff_token_budget: u32,

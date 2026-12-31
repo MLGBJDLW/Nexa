@@ -57,7 +57,7 @@ pub use selector::{
     get_active_skills_for_query, get_active_skills_for_query_with_pinned,
     get_available_skills_for_query, get_available_skills_for_query_with_pinned, get_turn_skills,
     select_available_skills_from_pool, select_available_skills_from_pool_with_pinned,
-    select_skills_from_pool, select_skills_from_pool_with_pinned,
+    select_skills_from_pool, select_skills_from_pool_with_pinned, select_worker_skills,
 };
 pub use spec::{
     validate_skill_spec, SkillSpecIssue, SkillSpecReport, MAX_SKILL_DESCRIPTION_CHARS,

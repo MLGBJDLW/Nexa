@@ -105,7 +105,9 @@ async fn worker_assignments_bind_structured_roles_across_batch_and_single_dispat
         .push("parent-private-data".into());
     runtime.set_worker_routes("parent-id".into(), Some(pins.clone()));
     runtime.set_tool_registry(ToolRegistry::new());
-    let scoped = runtime.scoped_to_worker(runtime.cancel_token.child_token());
+    let scoped = runtime
+        .clone()
+        .scoped_to_worker(runtime.cancel_token.child_token());
     for (role, policy, expected, job) in [
         (Some("verifier"), "fast", "reviewer", "review"),
         (Some("critic"), "strong", "reviewer", "review"),
@@ -852,6 +854,11 @@ fn model_tool_schema_advertises_only_effective_delegated_permissions() {
     registry.register(Box::new(nexa_core::tools::run_shell_tool::RunShellTool));
     runtime.set_tool_registry(registry);
     let tool = SubagentTool::from_runtime(runtime.clone());
+    let snapshot = runtime.get_tool_registry().unwrap();
+    assert!(Arc::ptr_eq(
+        &snapshot,
+        &runtime.get_tool_registry().unwrap()
+    ));
     let unavailable = tool.parameters_schema();
     assert_eq!(unavailable["properties"]["allowed_tools"]["maxItems"], 0);
     assert_eq!(
@@ -861,7 +868,7 @@ fn model_tool_schema_advertises_only_effective_delegated_permissions() {
     let root = tempfile::tempdir().unwrap();
     runtime.parent_conversation_id = Some("test-parent".into());
     runtime.set_tool_registry(
-        runtime.get_tool_registry().unwrap().with_workspace(Some(
+        snapshot.as_ref().clone().with_workspace(Some(
             nexa_core::workspace::Workspace::validate(&[root
                 .path()
                 .to_string_lossy()
@@ -869,6 +876,11 @@ fn model_tool_schema_advertises_only_effective_delegated_permissions() {
             .unwrap(),
         )),
     );
+    assert!(snapshot.workspace().is_none());
+    assert!(!Arc::ptr_eq(
+        &snapshot,
+        &runtime.get_tool_registry().unwrap()
+    ));
     let tool = SubagentTool::from_runtime(runtime.clone());
     assert_eq!(
         tool.parameters_schema()["properties"]["allowed_tools"]["items"]["enum"],
@@ -3135,8 +3147,8 @@ fn test_preflight_rejects_tools_outside_parent_capabilities() {
     };
     let snapshot = DelegationContextSnapshot {
         id: "snapshot".into(),
-        selected_message_ids: Arc::from(Vec::<String>::new()),
-        messages: Arc::from(Vec::<Message>::new()),
+        selected_message_ids: Vec::new(),
+        messages: Vec::new(),
         token_estimate: 0,
         context_limit: Some(128_000),
         handoff_token_budget: 64_000,
@@ -3179,8 +3191,8 @@ fn unified_control_allowlist_expands_only_inherited_adapters_and_keeps_parent_pr
     .unwrap();
     let snapshot = DelegationContextSnapshot {
         id: "snapshot".into(),
-        selected_message_ids: Arc::from(Vec::<String>::new()),
-        messages: Arc::from(Vec::<Message>::new()),
+        selected_message_ids: Vec::new(),
+        messages: Vec::new(),
         token_estimate: 0,
         context_limit: Some(128_000),
         handoff_token_budget: 64_000,
@@ -3229,8 +3241,8 @@ fn test_preflight_rejects_interactive_surface_tools_even_when_parent_has_them() 
     };
     let snapshot = DelegationContextSnapshot {
         id: "snapshot".into(),
-        selected_message_ids: Arc::from(Vec::<String>::new()),
-        messages: Arc::from(Vec::<Message>::new()),
+        selected_message_ids: Vec::new(),
+        messages: Vec::new(),
         token_estimate: 0,
         context_limit: Some(128_000),
         handoff_token_budget: 64_000,
@@ -3287,8 +3299,8 @@ fn test_preflight_classifies_invalid_inherited_history() {
     });
     let snapshot = DelegationContextSnapshot {
         id: "snapshot".into(),
-        selected_message_ids: Arc::from(vec!["message-1".to_string()]),
-        messages: Arc::from(vec![invalid_assistant]),
+        selected_message_ids: vec!["message-1".to_string()],
+        messages: vec![invalid_assistant],
         token_estimate: 1,
         context_limit: Some(128_000),
         handoff_token_budget: 64_000,
@@ -3421,10 +3433,9 @@ fn worker_registry_blocks_recursion_even_when_requested_explicitly() {
     registry.register(Box::new(SubagentBatchTool::from_runtime(runtime.clone())));
     runtime.set_tool_registry(registry);
     let tools = build_subagent_executor_tools(
-        &runtime,
+        &runtime.get_tool_registry().unwrap(),
         &["spawn_subagent".into(), "spawn_subagent_batch".into()],
-    )
-    .unwrap();
+    );
     assert!(tools.tool_names().is_empty());
 }
 
@@ -4285,7 +4296,7 @@ fn test_context_snapshot_reuses_authorized_parent_history() {
     );
 
     assert_eq!(first.id, second.id);
-    assert_eq!(first.selected_message_ids.as_ref(), &["parent-message"]);
+    assert_eq!(first.selected_message_ids, ["parent-message"]);
     assert_eq!(
         first.messages[0].text_content(),
         "Parent context that the delegated worker needs"

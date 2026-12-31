@@ -7,7 +7,7 @@ pub(super) struct WorkerExecutionSlots {
 }
 
 struct WorkerLifecycleOwner {
-    runtime: DelegationRuntime,
+    handles: Arc<WorkerHandleOwner>,
     agent_id: String,
     cancellation: CancellationToken,
     settled: bool,
@@ -19,7 +19,7 @@ impl WorkerLifecycleOwner {
         outcome: Result<&SubagentRunArtifact, &CoreError>,
     ) -> Result<(), CoreError> {
         settle_worker_lifecycle(
-            &self.runtime.lifecycle,
+            &self.handles.lifecycle,
             &self.agent_id,
             &self.cancellation,
             outcome,
@@ -41,7 +41,7 @@ impl Drop for WorkerLifecycleOwner {
             SubagentLifecycleStatus::Failed
         };
         self.cancellation.cancel();
-        if let Err(error) = self.runtime.lifecycle.finish_blocking(
+        if let Err(error) = self.handles.lifecycle.finish_blocking(
             &self.agent_id,
             status,
             None,
@@ -102,7 +102,7 @@ pub(super) async fn acquire_worker_execution_slots(
     })
 }
 
-fn ensure_worker_not_cancelled(
+pub(super) fn ensure_worker_not_cancelled(
     cancellation: &CancellationToken,
     call_label: &str,
 ) -> Result<(), CoreError> {
@@ -174,6 +174,7 @@ pub(super) async fn run_subagent_once(
         worker_id.as_deref(),
     )
     .await?;
+    ensure_worker_not_cancelled(&runtime.cancel_token, &call_label)?;
     if let Some(events) = lifecycle_events.as_ref() {
         prepared.subtask_input["agentId"] = serde_json::json!(events.agent_id());
     }
@@ -372,7 +373,7 @@ pub(super) async fn run_subagent_once(
                 .max_actual_tokens_per_worker
                 .and_then(|limit| u32::try_from(limit).ok()),
             run_deadline_ms,
-            context_messages: context_snapshot.messages.as_ref().to_vec(),
+            context_messages: context_snapshot.messages,
             effective_source_scope: effective_source_scope.clone(),
             provider,
             tools,
@@ -506,7 +507,7 @@ pub(super) async fn settle_worker_lifecycle(
 }
 #[allow(clippy::too_many_arguments)]
 async fn run_admitted_worker(
-    runtime: DelegationRuntime,
+    mut runtime: DelegationRuntime,
     db: Database,
     inherited_source_scope: Vec<String>,
     call_label: String,
@@ -515,8 +516,12 @@ async fn run_admitted_worker(
     execution_slots: WorkerExecutionSlots,
     registration: crate::subagent_lifecycle::SubagentWorkerRegistration,
 ) -> Result<SubagentRunArtifact, CoreError> {
+    // Folder grants can change while waiting for dependencies. Refresh at
+    // execution time on the worker thread, away from the parent's event loop.
+    ensure_worker_not_cancelled(&runtime.cancel_token, &call_label)?;
+    runtime.refresh_worker_workspace(&db)?;
     run_subagent_once(
-        runtime.scoped_to_worker(registration.cancel_token),
+        runtime,
         db,
         inherited_source_scope,
         call_label,
@@ -556,7 +561,8 @@ impl DelegationRuntime {
         {
             return Err(changed());
         }
-        self.tool_registry = Arc::new(StdMutex::new(Some(registry.with_workspace(Some(current)))));
+        let refreshed = registry.as_ref().clone().with_workspace(Some(current));
+        self.tool_registry = Arc::new(StdMutex::new(Some(Arc::new(refreshed))));
         Ok(())
     }
 }
@@ -574,9 +580,9 @@ pub(super) async fn run_registered_subagent_isolated(
 ) -> Result<SubagentRunArtifact, CoreError> {
     let agent_id = registration.agent_id.clone();
     let cancellation = registration.cancel_token.clone();
-    let mut runtime = runtime.scoped_to_worker(cancellation.clone());
+    let runtime = runtime.scoped_to_worker(cancellation.clone());
     let mut owner = Some(WorkerLifecycleOwner {
-        runtime: runtime.clone(),
+        handles: Arc::clone(&runtime.worker_handles),
         agent_id,
         cancellation: cancellation.clone(),
         settled: false,
@@ -597,9 +603,6 @@ pub(super) async fn run_registered_subagent_isolated(
         let execution_slots =
             acquire_worker_execution_slots(&runtime, &call_label, &args, batch_slots).await?;
         ensure_worker_not_cancelled(&cancellation, &call_label)?;
-        // Dependencies can wait across an approval. Refresh only this worker's
-        // projection after admission, without mutating sibling registries.
-        runtime.refresh_worker_workspace(&db)?;
         // Provider/executor futures are kept on an isolated current-thread
         // runtime. Only admitted workers allocate this thread and reactor.
         let isolated_runtime = isolated_subagent_runtime()?;
