@@ -2,6 +2,10 @@ import { createStreamArtifactSelector, indexMessageTools } from './messageToolIn
 import { WindowedRows } from '../../components/WindowedRows';
 import { FlipStatusText } from '../../components/ui/FlipNumber';
 import { WorkspaceErrorRecovery } from '../../components/chat/WorkspaceErrorRecovery';
+import { AdvisorReviewRow } from '../../components/chat/AdvisorReviewRow';
+import { readMoaRoles } from '../../lib/agentChatRequest';
+import { useRunAdvisorReview } from '../../lib/useStreamSelector';
+import type { AdvisorReview } from '../../lib/streaming/taskTimeline';
 import {
   Fragment,
   memo,
@@ -126,6 +130,7 @@ interface ChatMessagesProps {
   waitingForSubagents?: boolean;
   toolCalls: ToolCallEvent[];
   taskRun?: AgentTaskRun | null;
+  recentAdvisorReviews?: ReadonlyMap<string, AdvisorReview>;
   turnTiming?: TurnTiming | null;
   isStreaming: boolean;
   error?: string | null;
@@ -714,6 +719,10 @@ function collectQuestionResponses(
   Object.values(record).forEach((item) => collectQuestionResponses(item, output, depth + 1));
 }
 
+function advisorNames(launch: ArtifactPayload | null | undefined) {
+  if (launch && !Array.isArray(launch)) return readMoaRoles(launch.moaRoles)?.advisors?.map(item => item.name);
+}
+
 export function ChatMessages(props: ChatMessagesProps) {
   const [rewindStep, setRewindStep] = useState<ToolStep | null>(null);
   useEffect(() => setRewindStep(null), [props.conversationId]);
@@ -765,6 +774,11 @@ export function ChatMessages(props: ChatMessagesProps) {
     [isStreaming, props.messages],
   );
   const messages = messageVisibility.historyMessages;
+  const retainedReview = useRunAdvisorReview(conversationId, taskRun?.id);
+  const liveAdvisorNames = useMemo(() => {
+    if (!taskRun?.userMessageId) return;
+    return advisorNames(messages.find(message => message.id === taskRun.userMessageId)?.artifacts);
+  }, [messages, taskRun?.userMessageId]);
   const streamRounds = streamingVisibility.streamRounds;
   const traceEvents = streamingVisibility.traceEvents;
   const displayedGoal = useMemo(() => props.goalSnapshot === undefined
@@ -1052,6 +1066,7 @@ export function ChatMessages(props: ChatMessagesProps) {
         | { kind: 'trace'; id: string; sections: TimelineSection[] }
         | { kind: 'steering'; id: string; text: string }
         | Extract<TimelineSection, { kind: 'reply' }>
+        | Extract<TimelineSection, { kind: 'advisorReview' }>
         | { kind: 'image'; id: string; section: Extract<TimelineSection, { kind: 'tool' }> }
         | {
             kind: 'answeredQuestion';
@@ -1090,7 +1105,9 @@ export function ChatMessages(props: ChatMessagesProps) {
           ordered.push({ kind: 'image', id: section.id, section });
           continue;
         }
-        if (section.kind === 'steering') {
+        // A collapsed reasoning block must not hide the people working on
+        // this turn or leave a previous tool looking like the current step.
+        if (section.kind === 'steering' || section.kind === 'advisorReview') {
           flushTrace();
           ordered.push(section);
           continue;
@@ -1131,6 +1148,7 @@ export function ChatMessages(props: ChatMessagesProps) {
       let lastTraceIndex = -1;
       ordered.forEach((item, index) => {
         if (item.kind === 'trace') lastTraceIndex = index;
+        if (item.kind === 'advisorReview') lastTraceIndex = -1;
       });
 
       return (
@@ -1142,6 +1160,10 @@ export function ChatMessages(props: ChatMessagesProps) {
                 isStreaming && index === lastTraceIndex,
                 forceExpanded,
               )
+            : item.kind === 'advisorReview'
+              ? <AdvisorReviewRow key={item.id} receipts={item.review.receipts} timeoutSecs={item.review.timeoutSecs}
+                  active={parentRunActive && index === ordered.length - 1 && isStreaming}
+                  names={parentRunActive ? liveAdvisorNames : item.names} />
             : item.kind === 'reply'
               ? <div key={item.id} data-chat-message-id={item.messageId}>{renderTraceReplyNode(item.id, item.text)}</div>
               : item.kind === 'image' ? (
@@ -1168,7 +1190,7 @@ export function ChatMessages(props: ChatMessagesProps) {
         </Fragment>
       );
     },
-    [props.focusMessageId, questionResponses, renderThinkingTraceNode, renderTimelineSection, renderTimelineSections, renderTraceReplyNode, t],
+    [props.focusMessageId, questionResponses, renderThinkingTraceNode, renderTimelineSection, renderTimelineSections, renderTraceReplyNode, t, liveAdvisorNames],
   );
 
   const messageThinkingText = useMemo(() => {
@@ -1333,6 +1355,11 @@ export function ChatMessages(props: ChatMessagesProps) {
           includeDeveloper: developerMode,
         });
         if (item.kind === "status") {
+          if (item.advisorReview) {
+            const userIdx = messageIndexById.get(turn.userMessageId);
+            const names = userIdx == null ? undefined : advisorNames(messages[userIdx]?.artifacts);
+            for (const section of itemSections) if (section.kind === 'advisorReview') section.names = names;
+          }
           sections.push(...itemSections);
           continue;
         }
@@ -1890,7 +1917,14 @@ export function ChatMessages(props: ChatMessagesProps) {
     const entry = detailEntries.get(anchorId);
     if (!entry?.hasDetails || entry.detailsLoaded || !props.onLoadTurnDetails) return null;
     const turn = entry.turnId ? turns.find(turn => turn.id === entry.turnId) : null;
+    const current = taskRun?.userMessageId === anchorId;
+    const summary = turn && !turn.trace && turn.userMessageId === anchorId && !(current && (isStreaming || traceEvents.length))
+      ? props.recentAdvisorReviews?.get(turn.id) ?? (current ? retainedReview : undefined)
+      : undefined;
+    const userIdx = messageIndexById.get(anchorId);
     return <div className="mb-3" data-testid={`deferred-activity-${anchorId}`}>
+      {summary && <AdvisorReviewRow receipts={summary.receipts} active={false}
+        names={userIdx == null ? undefined : advisorNames(messages[userIdx]?.artifacts)} />}
       <button type="button" disabled={entry.detailsLoading} className="flex items-center gap-2 rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-surface-2 disabled:opacity-60"
         onClick={() => {
           setExpandedDetailAnchors(previous => new Set([...previous, anchorId]));

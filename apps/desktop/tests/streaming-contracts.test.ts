@@ -3459,6 +3459,29 @@ test('a new tool round can think again and ignores replay of the previous reply'
   assertEqual(state.isThinking, false, 'the current reply ends the new thinking phase');
 });
 
+test('public advisor snapshots replace one row per review and leave timed-out turns live', () => {
+  const receipt = {slot:'architect', status:'completed', tokens:14, model:'design-model', provider:'example',
+    summary:'Check the event order.', brief:'private brief', reasoning:'private scratchpad'};
+  const review = {reviewId:'a', receipts:[receipt, {slot:'analyst', status:'timedOut', tokens:0, summary:'private late output'}]};
+  const events = [
+    runEvent({eventSeq:1, kind:'status', payload:{code:'moa_review_started',
+      advisorReview:{reviewId:'a', receipts:[{slot:'architect', status:'running', tokens:0}]}}}),
+    runEvent({eventSeq:2, kind:'status', payload:{code:'moa_review_finished', advisorReview:review}}),
+    runEvent({eventSeq:3, kind:'status', visibility:'developer', payload:{code:'moa_review_finished',
+      advisorReview:{...review, reviewId:'hidden'}}}),
+    runEvent({eventSeq:4, kind:'outputDelta', payload:{blockId:'after', channel:'answer', offset:0, delta:'Verified.'}}),
+  ];
+  const state = projectRunEventsToStreamState(taskRun('running'), events);
+  const view = projectLiveConversationTimeline({...state, displayedText:state.streamText});
+  assertEqual(view.currentTimelineSections.length, 1, 'one user-visible row outside tool counts');
+  const row = view.currentTimelineSections[0];
+  assert(row.kind === 'advisorReview' && row.review.receipts[0].summary === receipt.summary, 'the public opinion remains available');
+  assertEqual(row.review.receipts[1].status, 'timedOut', 'show the missed deadline');
+  assert(!JSON.stringify(row).includes('private'), 'do not render private fields');
+  assertEqual(state.toolCalls.length, 0, 'a review is not an execution worker');
+  assert(state.isStreaming && state.streamText === 'Verified.', 'the actor continues after timeout');
+});
+
 test('waiting for delegated results is a live, non-generating phase until the next request', () => {
   const events = [
     runEvent({ eventSeq: 1, kind: 'outputDelta', payload: { blockId: 'r', channel: 'thinking', offset: 0, delta: 'Checking work' } }),
@@ -3561,7 +3584,8 @@ test('continued wire blocks retain chronological segments in the actual chat tim
     const timeline = projectLiveConversationTimeline({ ...state, ...visibility, displayedText: state.streamText });
     const rendered = timeline.liveTraceTimeline.flatMap(item => item.kind === 'reply'
       ? [`reply:${item.content}`]
-      : item.sections.map(section => section.kind === 'tool' ? `tool:${section.toolCall.callId}` : `${section.kind}:${section.text}`));
+      : item.sections.map(section => section.kind === 'tool' ? `tool:${section.toolCall.callId}`
+        : section.kind === 'advisorReview' ? `review:${section.review.reviewId}` : `${section.kind}:${section.text}`));
     const kind = channel === 'answer' ? 'reply' : 'thinking';
     assertEqual(rendered.join('|'), `${kind}:${pieces[0]}|tool:browser-a|${kind}:${pieces[1]}|tool:browser-b|${kind}:${pieces[2]}`,
       `${channel} must remain on the correct side of each active tool without a cumulative fallback duplicate`);

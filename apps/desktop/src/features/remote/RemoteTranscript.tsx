@@ -8,6 +8,7 @@ import { stripFollowupBlocks } from '../../lib/followupSuggestions';
 import { remoteButton } from './remoteUi';
 import { RemoteRunTimeline, type RemoteTimelineItem } from './RemoteRunTimeline';
 import { completeReplayText, remoteCharacterCount } from './remoteHistory';
+import { readAdvisorReview } from '../../lib/streaming/taskTimeline';
 import { MessageImage, type MessageAttachmentSummary, type LoadMessageAttachment } from '../../components/chat/MessageImage';
 
 export interface ChatMessage {
@@ -20,6 +21,7 @@ export interface ChatMessage {
   continuesTurn?: boolean;
   steering?: boolean;
   precedingUserId?: string;
+  advisorReviews?: unknown[];
   toolCalls?: Array<{ id: string; name: string }>;
   thinking?: string;
   thinkingTotalChars?: number;
@@ -135,6 +137,15 @@ export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRe
       }
       if (message.role === 'user') {
         turn.visible.push(message);
+        if (turn.promptId === message.id && !message.steering && Array.isArray(message.advisorReviews)) {
+          const seen = new Set<string>();
+          for (const snapshot of message.advisorReviews) {
+            const review = readAdvisorReview(snapshot);
+            if (!review || seen.has(review.reviewId)) continue;
+            seen.add(review.reviewId);
+            turn.activity.push({ id: 'review:' + review.reviewId, kind: 'advisorReview', review, sequence: message.sortOrder });
+          }
+        }
         continue;
       }
       const intermediate = message.intermediate && message.id !== finalMessageId && message.id !== focusMessageId;

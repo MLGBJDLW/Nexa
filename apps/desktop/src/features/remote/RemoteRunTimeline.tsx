@@ -1,6 +1,8 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, CircleAlert, Loader2, Terminal } from 'lucide-react';
 import { StreamingMarkdown } from '../../components/chat/StreamingMarkdown';
+import { AdvisorReviewRow } from '../../components/chat/AdvisorReviewRow';
+import type { AdvisorReview } from '../../lib/streaming/taskTimeline';
 import { useTranslation } from '../../i18n';
 import { stripFollowupBlocks } from '../../lib/followupSuggestions';
 import { hasInlineChatPreview } from '../../lib/markdownCodeProtection';
@@ -22,13 +24,16 @@ export type RemoteTimelineItem = {
   kind: 'thinking';
   text: string;
 } | {
+  kind: 'advisorReview';
+  review: AdvisorReview;
+} | {
   kind: 'tool';
   tool: { toolName: string; status: string; arguments?: string; content?: string; progressNote?: string; isError?: boolean };
 });
 
 function sameItem(a: RemoteTimelineItem, b: RemoteTimelineItem) {
   if (a.kind !== b.kind) return false;
-  if (a.kind === 'tool' || b.kind === 'tool') return a.id === b.id;
+  if (!('text' in a) || !('text' in b)) return a.id === b.id;
   return a.text === b.text || Boolean(a.onMore && b.text.startsWith(a.text))
     || Boolean(b.truncated && a.text.startsWith(b.text));
 }
@@ -37,16 +42,20 @@ function sameItem(a: RemoteTimelineItem, b: RemoteTimelineItem) {
 // text still have separate owners). The live tool carries its latest details.
 function mergeActivity(saved: RemoteTimelineItem[], live: RemoteTimelineItem[]) {
   const merged: RemoteTimelineItem[] = [];
+  // The phone history page attaches reviews to the prompt. The run journal
+  // knows their position relative to tools, so retain its order during replay.
+  const replayed = new Set(live.flatMap(item => item.kind === 'advisorReview' ? [item.review.reviewId] : []));
   let cursor = 0;
   for (const item of saved) {
+    if (item.kind === 'advisorReview' && replayed.has(item.review.reviewId)) continue;
     const match = live.findIndex((candidate, index) => index >= cursor && sameItem(item, candidate));
     if (match < 0) {
       merged.push(item);
     } else {
       const replay = live[match];
-      const whole = item.onMore && item.kind !== 'tool' && replay.kind !== 'tool' && item.totalChars !== undefined
+      const whole = item.onMore && 'text' in item && 'text' in replay && item.totalChars !== undefined
         && completeReplayText(item.text, item.totalChars, replay.text);
-      const longerPage = replay.truncated && item.kind !== 'tool' && replay.kind !== 'tool' && item.text.length >= replay.text.length;
+      const longerPage = replay.truncated && 'text' in item && 'text' in replay && item.text.length >= replay.text.length;
       const current = longerPage ? { ...item, id: replay.id } : item.onMore && !whole ? { ...replay, onMore: item.onMore } : replay;
       merged.push(...live.slice(cursor, match), current);
       cursor = match + 1;
@@ -96,7 +105,8 @@ function activitySummary(items: RemoteTimelineItem[]): string {
   return '';
 }
 
-function ActivityGroup({ items, running }: { items: RemoteTimelineItem[]; running: boolean }) {
+type ActivityItem = Exclude<RemoteTimelineItem, { kind: 'advisorReview' }>;
+function ActivityGroup({ items, running }: { items: ActivityItem[]; running: boolean }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const summary = !expanded && activitySummary(items);
@@ -142,7 +152,7 @@ export function RemoteRunTimeline({ saved, live, running, finalText, children }:
     && (last.text.startsWith(finalText) || finalText.startsWith(last.text));
   const activity = mergeActivity(saved, hasStreamAnswer || canonicalReplacesLast ? live.slice(0, -1) : live);
   const rows: ReactNode[] = [];
-  let group: RemoteTimelineItem[] = [];
+  let group: ActivityItem[] = [];
   let latestPlan: Extract<RemoteTimelineItem, { kind: 'tool' }>['tool'] | undefined;
   function flushGroup() {
     if (!group.length) return;
@@ -150,9 +160,16 @@ export function RemoteRunTimeline({ saved, live, running, finalText, children }:
     group = [];
   }
   for (const item of activity) {
+    if (item.kind === 'advisorReview') {
+      flushGroup();
+      rows.push(<AdvisorReviewRow key={item.id} receipts={item.review.receipts}
+        timeoutSecs={item.review.timeoutSecs} active={running && last?.id === item.id} />);
+      continue;
+    }
     if (item.kind === 'tool') {
       const { tool } = item;
       if (isRoutineScratchpad(tool.toolName, tool.status, tool.isError)) continue;
+      if (tool.toolName === 'tool_search' && !tool.isError && !isUnsuccessfulToolCallStatus(tool.status)) continue;
       // Phones receive the canonical result text without desktop artifacts.
       // Keep only the latest successful checklist outside the activity fold.
       if (tool.toolName === 'update_plan' && !tool.isError && tool.status === 'completed' && tool.content) {

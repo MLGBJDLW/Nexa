@@ -8,6 +8,7 @@ import type {
   ToolRunCapabilities,
 } from '../../types/conversation';
 import type { ToolCallEvent } from './protocol';
+import { readAdvisorReview, type AdvisorReview } from './taskTimeline';
 import {
   defaultArgsStatusForToolCall,
   normalizePersistedToolCallStatus,
@@ -24,6 +25,7 @@ export type PersistedTraceItem =
       tone?: 'muted' | 'success' | 'error';
       visibility?: 'user' | 'developer' | 'internal';
       displayKind?: AgentRunDisplayKind;
+      advisorReview?: AdvisorReview;
     };
 
 export interface PersistedTraceSkillRef {
@@ -181,9 +183,11 @@ export function extractPersistedTraceItems(
     }
 
     if (item.kind === 'status' && typeof item.text === 'string') {
+      const advisorReview = item.visibility === 'user' ? readAdvisorReview(item.advisorReview) : undefined;
       items.push({
         kind: 'status',
         text: item.text,
+        ...(advisorReview && { advisorReview }),
         tone: traceTone(item.tone),
         visibility:
           item.visibility === 'developer' || item.visibility === 'internal'

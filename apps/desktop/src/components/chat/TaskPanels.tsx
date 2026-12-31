@@ -1,6 +1,7 @@
 import type { WorkflowAutomation } from "../../types/workflows";
 import { ConversationScheduleBadge, ConversationSchedules } from "./ConversationSchedules";
 import { AlertTriangle, CheckCircle2, ChevronDown, Circle, ClipboardList, GitBranch, Loader2, ShieldCheck, Target, XCircle } from 'lucide-react';
+import { advisorPending, type AdvisorReceipt } from '../../lib/streaming/taskTimeline';
 import {
   useCallback,
   useEffect,
@@ -258,6 +259,7 @@ export function PlanProgressPanel({
   plan,
   goal = null,
   subtasks = [],
+  advisors,
   git,
   conversationId,
   onOpenSubagent,
@@ -271,6 +273,7 @@ export function PlanProgressPanel({
   plan?: PlanArtifact | null;
   goal?: ActiveGoalContext | null;
   subtasks?: SubtaskRunArtifact[];
+  advisors?: AdvisorReceipt[];
   git?: ReturnType<typeof useGitWorkspace>;
   conversationId?: string | null;
   onOpenSubagent?: (subtask: SubtaskRunArtifact) => void;
@@ -289,12 +292,16 @@ export function PlanProgressPanel({
   const percent = counts.total > 0 ? Math.round((counts.completed / counts.total) * 100) : 0;
   const subtaskCounts = getSubtaskCounts(subtasks);
   const activeWorker = subtasks.find(task => task.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(task.status));
-  const panelLabel = activeWorker ? t('chat.subtasksLabel') : goal
+  const consulting = advisors?.some(advisorPending);
+  const showAdvisors = advisors && !activeWorker && (consulting || (!goal && !plan && !subtasks.length && !schedules.length));
+  const panelLabel = activeWorker || showAdvisors ? t('chat.subtasksLabel') : goal
     ? `${t(goal.status === 'active' ? 'chat.goalStatusTitle' : goalStatusKeys[goal.status])}${goal.continuationLimit ? ` · ${goal.continuations ?? 0}/${goal.continuationLimit}` : ''}`
     : plan
       ? t('chat.taskBoardDetails')
       : subtasks.length ? t('chat.subtasksLabel') : schedules.length ? t('chat.scheduledTasks') : 'Git';
-  const panelTitle = compactTaskLabel(activeWorker?.label ?? goal?.objective
+  const panelTitle = showAdvisors
+    ? `${t('chat.advisorTab')} · ${advisors.filter(row => row.status === 'completed').length}/${advisors.length}`
+    : compactTaskLabel(activeWorker?.label ?? goal?.objective
     ?? current?.title
     ?? plan?.title
     ?? (subtasks.length ? t('chat.subtasksDefaultSummary') : schedules[0]?.name ?? git?.repos[0]?.branch ?? 'Git'));
@@ -303,7 +310,10 @@ export function PlanProgressPanel({
     : plan
       ? <Circle className="h-3 w-3 text-text-tertiary" />
       : <GitBranch className="h-3 w-3 text-accent" />;
-  if (goal?.status === 'blocked') {
+  if (showAdvisors) {
+    currentIcon = consulting ? <Loader2 className="h-3 w-3 animate-spin text-accent motion-reduce:animate-none" />
+      : <GitBranch className="h-3 w-3 text-accent" />;
+  } else if (goal?.status === 'blocked') {
     currentIcon = <AlertTriangle className="h-3 w-3 text-warning" />;
   } else if (goal?.status === 'active') {
     currentIcon = <Loader2 className="h-3 w-3 animate-spin text-accent motion-reduce:animate-none" />;

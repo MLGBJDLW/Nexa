@@ -33,6 +33,7 @@ import {
   type ToolPreparingPayload,
 } from './toolProjection';
 import { clearStreamWatchdog } from './watchdog';
+import { advisorReviewFromEvent } from './taskTimeline';
 import {
   classifyAgentRunEventLifecycle,
   suspendAgentRunProjection,
@@ -239,6 +240,21 @@ export function applyAgentRunEvent(
 
     case 'status': {
       const code = stringValue(payload.code);
+      const advisorReview = advisorReviewFromEvent(runEvent);
+      if (advisorReview) {
+        // A review can span several model replies. Replace only its own
+        // snapshot, in place, without inventing a tool call or worker ID.
+        const id = `review:${runEvent.runId}:${advisorReview.reviewId}`;
+        state.latestAdvisorReview = { ...advisorReview, runId: runEvent.runId };
+        const next = state.traceEvents.slice();
+        const index = next.findIndex(event => event.id === id);
+        next[index < 0 ? next.length : index] = {
+          id, kind: 'status', text: runEvent.label, visibility: 'user', code, advisorReview: state.latestAdvisorReview,
+        };
+        state.traceEvents = next;
+        state.waitingForSubagents = false;
+        return;
+      }
       if (code === 'model_planning_slow') return;
       if (code === 'waiting_for_subagents') {
         // The parent is still cancellable. Retain completed work in the

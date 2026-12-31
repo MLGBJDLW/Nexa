@@ -10,6 +10,11 @@ export function useStreamSelector<T>(conversationId: string, selector: (state: S
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+export function useRunAdvisorReview(conversationId: string | null | undefined, runId?: string) {
+  return useStreamSelector(conversationId ?? '', state =>
+    runId && state?.latestAdvisorReview?.runId === runId ? state.latestAdvisorReview : undefined);
+}
+
 export function useStreamTool(conversationId: string, callId: string, occurrence?: import('./streaming/protocol').ToolCallEvent) {
   const subscribe = useCallback((listener: () => void) => streamStore.subscribe(changedId => {
     if (changedId === conversationId) listener();

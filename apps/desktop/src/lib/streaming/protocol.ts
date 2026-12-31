@@ -11,6 +11,7 @@ import type {
   ToolRunCapabilities,
 } from '../../types/conversation';
 import type { AgentRunDisplayKind } from '../../types/conversation';
+import type { AdvisorReview } from './taskTimeline';
 
 export interface ToolCallEvent {
   callId: string;
@@ -83,6 +84,7 @@ export interface TraceStatusEvent {
   displayKind?: AgentRunDisplayKind;
   /** Semantic controller code used for live, actionable status presentation. */
   code?: string;
+  advisorReview?: AdvisorReview;
 }
 
 export type TraceEvent = TraceThinkingEvent | TraceReplyEvent | TraceToolEvent | TraceStatusEvent;
@@ -127,6 +129,8 @@ export interface TurnTiming {
 
 export interface StreamState {
   fastAnswerOnly?: boolean;
+  /** Retain the latest receipt across clearPreview until deferred turn details load. */
+  latestAdvisorReview?: AdvisorReview & { runId: string };
   /** Private control-bar launches await a confirmed final answer. Other streams omit this. */
   controlReply?: string | null;
   waitingForSubagents?: boolean;

@@ -177,6 +177,7 @@ class StreamStoreImpl {
       turnHandle: s.turnHandle,
       isStreaming: s.isStreaming,
       waitingForSubagents: s.waitingForSubagents === true,
+      latestAdvisorReview: s.latestAdvisorReview,
       streamText: s.streamText,
       streamRounds: s.streamRounds,
       traceEvents: s.traceEvents,

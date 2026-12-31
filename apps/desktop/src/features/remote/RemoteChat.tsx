@@ -46,6 +46,7 @@ import { RemoteComposerOptions, RemoteCollaborationOptions, defaultComposerSetti
 import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment, InteractionAnswers, InteractionRequest } from '../../types/conversation';
 import { enqueueStreamRunEvent, takeNextStreamRunEvent, takeAuthoritativeRunEventSuffix, type StreamEventOrderingState } from '../../lib/streaming/ordering';
 import type { RemoteTimelineItem } from './RemoteRunTimeline';
+import { advisorPending, advisorReviewFromEvent } from '../../lib/streaming/taskTimeline';
 import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
 import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './remoteHistory';
 import { useMobileChatProjects } from './useMobileChatProjects';
@@ -515,6 +516,24 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     onCancel: () => { heldControls.current?.cancel(); heldControls.current = null; },
   });
   const nativeChat = !!mobile;
+  const latestActivity = timeline[timeline.length - 1];
+  const currentReview = running && activeRunId === timelineRunId && latestActivity?.kind === 'advisorReview' ? latestActivity.id : null;
+  useLayoutEffect(() => {
+    // In the browser companion the composer sticks to the viewport. Reveal a
+    // newly arrived row when it is covered, without pulling a reader away
+    // from an earlier part of a long conversation or disturbing the editor.
+    if (!currentReview || nativeChat || inactive || searchAnchor || archivePreview) return;
+    const area = contentScroll.current;
+    const reviews = area?.querySelectorAll<HTMLElement>('[data-advisor-review]');
+    const review = reviews?.[reviews.length - 1];
+    const composer = area?.parentElement?.querySelector<HTMLElement>('.remote-composer');
+    if (!review || !composer || composer.contains(document.activeElement)) return;
+    const bounds = review.getBoundingClientRect();
+    const top = composer.getBoundingClientRect().top;
+    if (bounds.bottom > top && bounds.top < window.innerHeight && bounds.top > 0) {
+      review.scrollIntoView({ block: 'start' });
+    }
+  }, [currentReview, nativeChat, inactive, searchAnchor, archivePreview]);
   useLayoutEffect(() => {
     if (nativeChat && !searchAnchor && contentScroll.current && followOutput.current) contentScroll.current.scrollTop = contentScroll.current.scrollHeight;
   }, [nativeChat, messages, timeline, searchAnchor]);
@@ -791,7 +810,13 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         readNeeded = true;
       }
       const payload = (event.payload ?? {}) as Record<string, any>;
-      if (event.visibility === 'user' && event.label) {
+      const review = advisorReviewFromEvent(event);
+      if (review) {
+        const id = `review:${event.runId}:${review.reviewId}`;
+        items.set(id, { id, sequence: items.get(id)?.sequence ?? event.eventSeq, kind: 'advisorReview', review });
+        setProgress(t(review.receipts.some(advisorPending) ? 'chat.taskPhaseReviewing' : 'chat.taskPhaseWaitingModel'));
+        publish();
+      } else if (event.visibility === 'user' && event.label) {
         const tool = event.kind.startsWith('tool') ? payload.run : undefined;
         setProgress(isInteractionTool(tool?.toolName) || isRoutineScratchpad(tool?.toolName, tool?.status, tool?.isError)
           || tool?.toolName === 'update_plan' ? '' : event.label);
@@ -841,7 +866,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       }
       if (event.kind === 'streamReset' && payload.discardSample) {
         blocks.clear();
-        for (const [id, item] of items) if (item.kind !== 'tool') items.delete(id);
+        for (const [id, item] of items) if (item.kind === 'answer' || item.kind === 'thinking') items.delete(id);
         publish();
       }
       if (event.kind === 'done' || event.kind === 'error') {

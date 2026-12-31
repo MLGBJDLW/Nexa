@@ -54,6 +54,13 @@ test('worker-only teams round-trip through reload and retry without enabling ext
   const prepared=selectOrchestration(loaded,{preset:'deepResearch'});
   assert.deepEqual(prepared.workerRoutes,{review:worker});
   assert.equal(prepared.orchestrationProfile,'researchUltra');
+  const copilot = {...worker,provider:'github_copilot',model:'claude-opus-5.6'};
+  const original = {workerRoutes:{general:copilot}};
+  for (const policy of [readChatArchitecture('teams', original, true), readChatArchitecture('reopened', original)]) {
+    const options = architectureForSend('subscription', policy);
+    assert.equal(options.collaborationMode,'direct');
+    assert.deepEqual(buildAgentChatRequest({conversationId:'c',message:'retry', retryFromMessageId:'u', ...options}).workerRoutes, original.workerRoutes);
+  }
   const restored=readTurnArchitecture({workerRoutes});
   const input={conversationId:'r',message:'repeat',retryFromMessageId:'u',...restored};
   assert.deepEqual(buildAgentChatRequest(input,()=> 'repeat').workerRoutes,{review:worker});

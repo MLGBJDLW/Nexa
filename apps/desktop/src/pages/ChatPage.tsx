@@ -2109,6 +2109,7 @@ export function ChatPage() {
               focusNavigationKey={location.key}
               toolCalls={chat.toolCalls}
               taskRun={chat.taskRun}
+              recentAdvisorReviews={chat.recentAdvisorReviews}
               turnTiming={chat.turnTiming}
               isStreaming={chat.isStreaming}
               error={chat.error}
@@ -2143,6 +2144,7 @@ export function ChatPage() {
               messages={chat.messages}
               toolCalls={chat.toolCalls}
               taskRun={chat.taskRun}
+              savedReview={chat.taskRun ? chat.recentAdvisorReviews.get(chat.taskRun.turnId) : undefined}
               taskEvents={chat.taskEvents}
               goal={activeGoalContext}
               onOpenSubagent={task => { if (chat.activeId) { setWorkspacePane(null); setFleetConversation(null); setBrowserOpen(false);

@@ -226,6 +226,17 @@ test.beforeEach(async ({ page }) => {
           (window as Window & { __waitForSubagents?: () => void }).__waitForSubagents = () => emitEvent('agent://run-event', {
             conversationId, type: 'controllerStatus', code: 'waiting_for_subagents', content: 'Controller telemetry', tone: 'muted',
           });
+          (window as Window & { __advisor?: (done: boolean) => void }).__advisor = done => {
+            if (!done) emitEvent('agent://run-event', {conversationId, type:'toolCallResult', toolName:'tool_search', callId:'search'});
+            emitEvent('agent://run-event', {
+              conversationId, type:'controllerStatus', code: done ? 'moa_review_finished' : 'moa_review_started',
+              advisorReview: {reviewId:'first', timeoutSecs:15, receipts:[
+                {slot:'architect', model:'claude-opus-5.6', provider:'copilot', status:done ? 'completed' : 'running',
+                  tokens:done ? 37 : 0, summary:done ? 'Check recovery. ![untrusted](https://example.invalid/image)' : undefined},
+                {slot:'analyst', model:'deepseek-flash', provider:'deepseek', status:done ? 'timedOut' : 'queued', tokens:0},
+              ]},
+            });
+          };
           (window as Window & { __emitPresentationBurst?: () => void }).__emitPresentationBurst = () => emitEvent('agent://run-event', {
             conversationId, type: 'textDelta', delta: 'Fluid example '.repeat(120),
           });
@@ -398,6 +409,29 @@ test('keeps timing above the composer, animates the brain and smoothly reveals p
   await expect(page.getByText(/Fluid example/)).toHaveCount(0);
   await expect(page.getByTestId('chat-turn-elapsed')).not.toContainText(/Thinking|Reasoning|Generating/);
   await expect(page.locator('[data-testid="thinking-trace-toggle"][data-trace-state="active"]')).toHaveCount(0);
+});
+
+test('one visible advisor row survives a partial timeout and yields to the main answer', async ({page}) => {
+  await page.goto('/chat?display=1');
+  await expect(page.getByTestId('thinking-trace-toggle').first()).toBeVisible();
+  const row = page.getByTestId('advisor-review');
+  await page.evaluate(() => (window as any).__advisor(false));
+  await expect(row).toContainText('Up to 15s');
+  await expect(row).toContainText('Queued');
+  await expect(row).toContainText('deepseek-flash');
+  await expect(page.getByTestId('chat-turn-elapsed')).toContainText('Consulting advisors');
+  await page.evaluate(() => (window as any).__advisor(true));
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Timed out');
+  await expect(row).toContainText('The main model is continuing');
+  await expect(page.getByTestId('chat-turn-elapsed')).toContainText('Waiting for the model');
+  await row.locator('[data-advisor="architect"] summary').click();
+  await expect(row.locator('p[dir="auto"]')).toContainText('Check recovery.');
+  await expect(row.locator('img')).toHaveCount(0);
+  await page.evaluate(() => (window as any).__emitPresentationBurst());
+  await expect(page.getByTestId('chat-turn-elapsed')).toContainText('Generating');
+  await expect(page.getByText(/Fluid example/).first()).toBeVisible();
+  await expect(row).not.toContainText('The main model is continuing');
 });
 
 test('keeps a live stream active when keepalive events arrive during a long silent phase', async ({ page }) => {

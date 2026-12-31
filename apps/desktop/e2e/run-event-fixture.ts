@@ -114,6 +114,7 @@ export const RUN_EVENT_FIXTURE_INIT_SCRIPT = String.raw`
     } else if (type === 'controllerStatus') {
       kind = 'status'; label = String(input.content || input.code || 'Controller status');
       payload = { content: input.content, tone: input.tone, code: input.code };
+      if (input.advisorReview) payload.advisorReview = input.advisorReview;
     } else if (type === 'usageUpdate') {
       kind = 'usageUpdated'; phase = 'accounting'; label = 'Token usage updated';
     } else if (type === 'autoCompacted') {
@@ -130,6 +131,7 @@ export const RUN_EVENT_FIXTURE_INIT_SCRIPT = String.raw`
           version: 2, runId, turnId, eventSeq, kind, phase, label, status, payload,
           ...presentation(kind), createdAt: new Date().toISOString(),
           ...(type === 'steering' ? { displayKind: 'steering', visibility: 'user' } : {}),
+          ...(payload.advisorReview ? { visibility: 'user' } : {}),
         },
       },
     };

@@ -257,11 +257,12 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
     || c.provider === 'openai_codex' || c.provider === 'github_copilot'), [props.connections]);
   const invalid = routes.some(v => !choices.some(c => sameConnection(c, v)));
   const selectedRole = roles.find(role => role.id === editing);
-  const [showRoles, setShowRoles] = useState(!!pending || props.customPreset || props.runtime === 'acp');
+  const [showRoles, setShowRoles] = useState(!!pending || props.customPreset || props.runtime !== 'api');
   const [workerTab, setWorkerTab] = useState(!!props.pendingWorkers);
   const workers = workerTab || props.runtime === 'subscription';
   const workerCount = Object.keys(props.pendingWorkers ?? props.workerRoutes ?? {}).length;
-  const [advanced, setAdvanced] = useState(props.runtime === 'subscription' || props.qualityOpen);
+  const roleHintShown = !count && (props.runtime === 'acp' || selected === 'custom');
+  const [advanced, setAdvanced] = useState(props.qualityOpen);
   useEffect(() => { if (props.qualityOpen) setAdvanced(true); }, [props.qualityOpen]);
   useEffect(() => { if (props.customPreset || pending) setShowRoles(true); }, [props.customPreset, pending]);
 
@@ -341,9 +342,10 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
           </div>
           {!(showRoles && workers) && selected !== 'direct' && <p data-testid="architecture-cadence" className="px-2 pt-1 text-xs leading-4 text-text-secondary">
             {t(`chat.cadence.${selected}` as const)}
+            {(selected === 'deepResearch' || selected === 'crossModelCodeReview') && <> {t('chat.advisorTiming')}</>}
           </p>}
           {!(showRoles && workers) && <p className="px-2 py-1 text-[11px] leading-4 text-text-tertiary">{!choices.length ? t('chat.acpAdvisorSetup') : invalid ? t('chat.roleUnavailable')
-            : count ? t('chat.roleCost',{count}) : props.runtime === 'acp' || selected === 'custom' ? t('chat.roleHint') : t('chat.advisorDefault')}</p>}
+            : count ? t('chat.roleCost',{count}) : roleHintShown ? t('chat.roleHint') : t('chat.advisorDefault')}</p>}
         </>}
           <div className="border-t border-border/70 pt-1">
             <button type="button" data-testid="architecture-roles" className={disclosure} aria-expanded={showRoles}
@@ -363,6 +365,7 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
               {workers ? <WorkerAssignments connections={props.connections} applied={props.workerRoutes}
                 draft={props.pendingWorkers} setDraft={props.setPendingWorkers} disabled={props.disabled}
                 onApply={routes=>{props.onWorkers(routes);if(!pending)props.close?.();else setWorkerTab(false);}}/> : <>
+              {!roleHintShown && <p className="px-2 py-1 text-[11px] leading-4 text-text-secondary">{t('chat.roleHint')}</p>}
               {roles.map(({id,title,detail,icon:Icon})=>{
                 const pick=draft[id];
                 const account=pick && choices.find(c=>sameConnection(c,pick));

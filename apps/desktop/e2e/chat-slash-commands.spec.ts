@@ -142,11 +142,16 @@ test.beforeEach(async ({ page }) => {
     const nowIso = new Date().toISOString();
     const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
     const agentChatCalls: Array<Record<string, unknown>> = [];
+    const copilot = new URLSearchParams(location.search).has('copilot');
+    const advisorReview = {reviewId:'team-review',receipts:[
+      {slot:'custom-1',status:'completed',tokens:37,model:'analysis-model',provider:'open_ai',summary:'Check keyboard navigation.'},
+      {slot:'reviewer',status:'timedOut',tokens:0},
+    ]};
 
     const conversation = {
       id: 'conv-slash',
       title: 'Slash commands',
-      provider: 'open_ai',
+      provider: copilot ? 'github_copilot' : 'open_ai',
       model: 'gpt-4.1',
       systemPrompt: '',
       collectionContext: null,
@@ -159,7 +164,7 @@ test.beforeEach(async ({ page }) => {
     const defaultAgentConfig = {
       id: 'cfg-slash',
       name: 'Slash Config',
-      provider: 'open_ai',
+      provider: conversation.provider,
       apiKey: '',
       baseUrl: null,
       model: 'gpt-4.1',
@@ -247,7 +252,7 @@ test.beforeEach(async ({ page }) => {
           return localStorage.getItem('e2e-worker-isolation') || 'ok';
         case 'worker_route_catalog_cmd':
           return [
-            {connectionId:'cfg-slash',provider:'open_ai',runtime:'api',binding:'a'.repeat(64)},
+            {connectionId:'cfg-slash',provider:conversation.provider,runtime:copilot ? 'subscription' : 'api',binding:'a'.repeat(64)},
             {connectionId:'acp-ready',provider:'hermes',runtime:'acp',binding:'b'.repeat(64),models:['review-v2','review-v3']},
             {connectionId:'acp-locked',provider:'hermes',runtime:'acp',reason:'sandbox',models:[]},
           ];
@@ -266,6 +271,9 @@ test.beforeEach(async ({ page }) => {
               moaRoles:{advisors:[{name:'Interaction specialist',brief:'Check controls',route:{
                 model:'analysis-model',provider:'open_ai',connectionId:'cfg-slash'}}]}},
             toolCallId:null,toolCalls:[],thinking:null,sortOrder:0,tokenCount:0,createdAt:nowIso,
+          },{
+            id:'team-answer',conversationId:conversation.id,role:'assistant',content:'Tested the changes.',
+            toolCallId:null,toolCalls:[],thinking:null,sortOrder:1,tokenCount:0,createdAt:nowIso,
           }]];
           const content = '# A long request\n\n**Keep this text**\n\n' + Array.from({ length: 18 }, (_, index) => '- Task ' + index + ': 这是原始需求。').join('\n') + '\n\n![remote](https://example.invalid/track.png)\n<script>window.__unsafe = true</script>';
           return [clone(conversation), new URLSearchParams(location.search).has('longMessage') ? [{ id: 'long-user', conversationId: conversation.id, role: 'user', content, toolCallId: null, toolCalls: [], artifacts: null, thinking: null, sortOrder: 0, tokenCount: 0, createdAt: nowIso }] : []];
@@ -273,9 +281,7 @@ test.beforeEach(async ({ page }) => {
         case 'get_agent_task_run_events_cmd':
           return location.search.includes('advisorRun') ? [{
             id:'receipt',runId:'team-run',eventType:'advisorReview',label:'Advisor review',createdAt:nowIso,
-            payload:{taskTimeline:{kind:'advisorReview',version:1,visibility:'user',payload:{
-              receipts:[{slot:'custom-1',status:'completed',tokens:37},{slot:'reviewer',status:'timedOut',tokens:0}]
-            }}}
+            payload:{taskTimeline:{kind:'advisorReview',version:1,visibility:'user',payload:advisorReview}}
           }] : [];
         case 'get_agent_task_runs_cmd':
           return location.search.includes('advisorRun') ? [{
@@ -283,6 +289,10 @@ test.beforeEach(async ({ page }) => {
             status:'completed',phase:'completed',createdAt:nowIso,updatedAt:nowIso,
           }] : [];
         case 'get_conversation_turns_cmd':
+          return location.search.includes('advisorRun') ? [{
+            id:'team-turn',userMessageId:'team-user',assistantMessageId:'team-answer',status:'success',createdAt:nowIso,
+            trace:{kind:'turnTrace',items:[{kind:'status',visibility:'user',text:'Advisor review',advisorReview}]}
+          }] : [];
         case 'list_sources':
         case 'get_conversation_sources_cmd':
         case 'list_checkpoints_cmd':
@@ -1104,12 +1114,38 @@ test('Worker routing keeps checked ACP, advisor review and actor separate across
   expect(await page.evaluate(()=>(window as any).__slashAgentChatCalls__[0].moaRoles)).toBeUndefined();
 });
 
+test('Copilot keeps a pinned worker model when the host profile changes and the chat reopens', async ({page}) => {
+  await page.goto('/chat/conv-slash?copilot=1');
+  const trigger = page.getByTestId('chat-architecture');
+  const menu = page.getByTestId('architecture-menu');
+  await trigger.click();
+  await menu.getByTestId('worker-general').click();
+  await menu.getByTestId('worker-connection-cfg-slash').click();
+  await menu.locator('[data-model="analysis-model"]').click();
+  await menu.getByTestId('worker-apply').click();
+  await trigger.click();
+  await menu.getByTestId('architecture-advanced').click();
+  await selectNexaOption(menu.getByTestId('chat-quality-profile'), 'deep');
+  await page.reload();
+  await page.getByTestId('chat-input-textarea').fill('Delegate the independent checks.');
+  await page.getByTestId('chat-send').click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__slashAgentChatCalls__[0])).toMatchObject({
+    agentConfigId:'cfg-slash',collaborationMode:'direct',orchestrationProfile:'deep',
+    workerRoutes:{general:{provider:'github_copilot',connectionId:'cfg-slash',model:'analysis-model',binding:'a'.repeat(64)}},
+  });
+});
+
 test('Architecture reopens the latest advisor receipts in the fleet alongside worker activity',async({page})=>{
   await page.goto('/chat/conv-slash?advisorRun=1');
+  const history = page.getByTestId('advisor-review');
+  await expect(history).toContainText('Interaction specialist');
+  await expect(history).toContainText('Check keyboard navigation.');
+  await expect(history).not.toContainText('Check controls');
   await page.getByTestId('fleet-pill').click();
   const panel=page.getByTestId('team-review');
   await expect(panel).toContainText('Interaction specialist');
   await expect(panel).toContainText('37 tokens');
+  await expect(panel).toContainText('Check keyboard navigation.');
   await expect(panel).toContainText('Timed out');
   await expect(panel).not.toContainText('Check controls');
 });

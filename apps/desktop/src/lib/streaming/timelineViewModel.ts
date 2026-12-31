@@ -11,6 +11,7 @@ import type {
   TraceEvent,
 } from './protocol';
 import { formatElapsedDuration } from '../useElapsedTime';
+import type { AdvisorReview } from './taskTimeline';
 import {
   isPendingToolCallStatus,
   isRoutineScratchpad,
@@ -31,6 +32,7 @@ export interface TimelineSkillRef extends PersistedTraceSkillRef {
 export type TimelineSection =
   | { kind: 'thinking'; id: string; text: string }
   | { kind: 'status'; id: string; text: string; tone?: TraceTone; code?: string }
+  | { kind: 'advisorReview'; id: string; review: AdvisorReview; names?: string[] }
   | { kind: 'steering'; id: string; text: string }
   | { kind: 'tool'; id: string; toolCall: ToolCallEvent; trace: boolean }
   | { kind: 'reply'; id: string; text: string; messageId?: string };
@@ -449,6 +451,9 @@ export function persistedTraceItemToTimelineSections(input: {
       }
       if (item.visibility === 'internal') return [];
       if (item.visibility === 'developer' && !includeDeveloper) return [];
+      if (item.advisorReview && item.visibility === 'user') {
+        return [{ kind: 'advisorReview', id, review: item.advisorReview }];
+      }
       if (isRoutineRunStatus(item.text, item.tone)) return [];
       return [{
         kind: 'status',
@@ -521,6 +526,9 @@ export function traceEventToTimelineSections(event: TraceEvent): TimelineSection
     });
   }
   if (event.code === 'model_planning_slow') return [];
+  if (event.advisorReview && event.visibility === 'user') {
+    return [{ kind: 'advisorReview', id: event.id, review: event.advisorReview }];
+  }
   if (isRoutineRunStatus(event.text, event.tone)) return [];
   {
     if (event.displayKind === 'steering') {
@@ -627,7 +635,7 @@ export function isCurrentTraceActive(input: {
   // is still open. Only new work can start another live trace after it.
   for (let index = visibleTraceEvents.length - 1; index >= 0; index--) {
     const event = visibleTraceEvents[index];
-    if (event.kind === 'status' && event.displayKind !== 'steering') continue;
+    if (event.kind === 'status' && !event.advisorReview && event.displayKind !== 'steering') continue;
     if (event.kind === 'thinking' && !event.text.trim()) continue;
     return event.kind !== 'reply';
   }
