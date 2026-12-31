@@ -23,44 +23,41 @@ export function observeScrollFollow(
   let previousHeight = container.scrollHeight;
   let previousViewport = container.clientHeight;
   let touchY: number | null = null;
-  const measure = () => {
-    onMetrics({
-      nearBottom: container.scrollHeight - container.scrollTop - container.clientHeight <= threshold,
-      overflow: container.scrollHeight > container.clientHeight + 8,
-    });
-  };
-  const remember = () => {
-    previousTop = container.scrollTop;
-    previousHeight = container.scrollHeight;
-    previousViewport = container.clientHeight;
-  };
-  const reconcile = () => {
-    const layoutChanged = previousHeight !== container.scrollHeight || previousViewport !== container.clientHeight;
-    if (!layoutChanged && container.scrollTop < previousTop - 1) {
+  const reconcile = (afterResize: boolean) => {
+    // Reuse one layout snapshot for the latch, the next event and the UI.
+    const height = container.scrollHeight;
+    const viewport = container.clientHeight;
+    let top = container.scrollTop;
+    const layoutChanged = previousHeight !== height || previousViewport !== viewport;
+    if (!layoutChanged && top < previousTop - 1) {
       following.current = false;
-    } else if (container.scrollTop > previousTop + 1 && (
-      container.scrollHeight - container.scrollTop - container.clientHeight <= threshold
-      || previousHeight - container.scrollTop - previousViewport <= threshold
+    } else if (top > previousTop + 1 && (
+      height - top - viewport <= threshold
+      || previousHeight - top - previousViewport <= threshold
     )) {
       // The user may reach the old bottom just before the next layout is painted.
       following.current = true;
     }
+    if (afterResize && following.current) {
+      container.scrollTop = height;
+      top = container.scrollTop; // The browser may clamp or round the target.
+    }
+    previousTop = top;
+    previousHeight = height;
+    previousViewport = viewport;
+    onMetrics({
+      nearBottom: height - top - viewport <= threshold,
+      overflow: height > viewport + 8,
+    });
   };
   const schedule = () => {
     if (frame != null) return;
     frame = requestAnimationFrame(() => {
       frame = null;
-      reconcile();
-      if (following.current) container.scrollTop = container.scrollHeight;
-      remember();
-      measure();
+      reconcile(true);
     });
   };
-  const scroll = () => {
-    reconcile();
-    remember();
-    measure();
-  };
+  const scroll = () => reconcile(false);
   // Nested trace/code panels own their input; do not pause the outer timeline.
   const ownsInput = (target: EventTarget | null) => {
     for (let node = target instanceof Element ? target : null; node && node !== container; node = node.parentElement) {

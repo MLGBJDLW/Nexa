@@ -246,7 +246,7 @@ function mergeAdjacentThinkingSections(sections: TimelineSection[]): TimelineSec
 
 export function hasRenderableTimelineSection(section: TimelineSection): boolean {
   if (section.kind === 'thinking') {
-    return compactThinkingText(section.text).length > 0;
+    return normalizeThinking(section.text).length > 0;
   }
   if (section.kind === 'reply') {
     return section.text.trim().length > 0;
@@ -263,10 +263,10 @@ export function isLowSignalTimelineSection(section: TimelineSection): boolean {
   const text = compactThinkingText(section.text);
   if (!text) return true;
   if (/^[\p{P}\p{S}\s]+$/u.test(text)) return true;
+  if (text.length > 12) return false;
 
   const hasCjk = /[\u3400-\u9fff]/.test(text);
-  const wordCount = text.split(/\s+/).filter(Boolean).length;
-  return !hasCjk && text.length <= 12 && wordCount <= 2;
+  return !hasCjk && text.split(' ').length <= 2;
 }
 
 export function formatRouteKind(routeKind: string): string {
@@ -510,8 +510,19 @@ export function visibleTraceEventsForTimeline(
   });
 }
 
+// ToolEntities publishes immutable events. Reuse the same projection in the
+// current trace and the interleaved timeline, without retaining expired turns.
+const liveSections = new WeakMap<TraceEvent, TimelineSection[]>();
 export function traceEventToTimelineSections(event: TraceEvent): TimelineSection[] {
   if (event.kind === 'reply') return [];
+  const cached = liveSections.get(event);
+  if (cached) return cached;
+  const sections = projectTraceEvent(event);
+  liveSections.set(event, sections);
+  return sections;
+}
+
+function projectTraceEvent(event: Exclude<TraceEvent, { kind: 'reply' }>): TimelineSection[] {
   if (event.kind === 'thinking') {
     return event.text.trim().length > 0
       ? [{ kind: 'thinking', id: event.id, text: event.text }]

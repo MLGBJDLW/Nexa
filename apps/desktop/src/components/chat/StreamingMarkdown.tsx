@@ -105,6 +105,10 @@ const MarkdownDocument = memo(function MarkdownDocument({
     parser.current ??= new StreamingMarkdownChunks();
     return parser.current.update(content);
   }, [content, isStreaming]);
+  // A separator can close a chunk in the same batch as its last visible
+  // words. Keep their animation mounted until the next paragraph starts.
+  const last = chunks.length - 1;
+  const tail = revealTail && last > 0 && !/\S/.test(chunks[last]) ? last - 1 : last;
   const evidenceItems = useMemo(
     () => !content.includes('[cite:') ? [] : buildEvidenceItemsFromContent(
       markdownProse(content),
@@ -147,7 +151,7 @@ const MarkdownDocument = memo(function MarkdownDocument({
           >
             {chunks.map((chunk, index) => (
               <MarkdownChunk key={index} content={chunk} pocket={Boolean(pocketOriginals)}
-                revealTail={revealTail && index === chunks.length - 1} />
+                revealTail={revealTail && index === tail} />
             ))}
           </div>
         </MarkdownRenderStateProvider>

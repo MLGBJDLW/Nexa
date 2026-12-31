@@ -332,6 +332,28 @@ const TurnNavigator = memo(function TurnNavigator({
 });
 
 const INSTANT_TRANSITION = { duration: 0 };
+
+// Appending an answer rebuilds the timeline array, but completed trace rows
+// still refer to the same immutable sections. Avoid recreating every tool
+// element (including folded tools) while the trailing answer is changing.
+const LiveTraceRow = memo(function LiveTraceRow({
+  id, sections, streaming, active, groups, render,
+}: {
+  id: string;
+  sections: TimelineSection[];
+  streaming: boolean;
+  active: boolean;
+  groups: Map<ToolCallEvent, FileToolGroup>;
+  render: (
+    key: string, sections: TimelineSection[], streaming: boolean, active: boolean,
+    forceExpanded: boolean, groups: Map<ToolCallEvent, FileToolGroup>,
+  ) => ReactNode;
+}) {
+  return render(id, sections, streaming, active, false, groups);
+}, (prev, next) => prev.id === next.id && prev.render === next.render
+  && prev.streaming === next.streaming && prev.active === next.active && prev.groups === next.groups
+  && prev.sections.length === next.sections.length
+  && prev.sections.every((section, index) => section === next.sections[index]));
 const NEAR_BOTTOM_THRESHOLD = 96;
 const WAITING_MOODS = [
   "(｡•́‿•̀｡)",
@@ -2078,6 +2100,9 @@ export function ChatMessages(props: ChatMessagesProps) {
 
   const liveGeneratedImages = useMemo(() => {
     const byCall = new Map<string, ToolCallEvent[]>();
+    // This index only suppresses duplicate persisted previews. The live
+    // image card itself is rendered directly by its trace section.
+    if (!generatedImagePreviewsByAssistantIdx.size) return byCall;
     const consider = (call: ToolCallEvent) => {
       if (call.toolName !== 'generate_image' && call.renderKind !== 'image') return;
       if (call.isError || !isGeneratedImageArtifact(call.artifacts)) return;
@@ -2098,7 +2123,7 @@ export function ChatMessages(props: ChatMessagesProps) {
       for (const section of currentTimelineSections) if (section.kind === 'tool') consider(section.toolCall);
     }
     return byCall;
-  }, [shouldRenderLiveTraceTimeline, shouldRenderStreamRounds, liveTraceTimeline, currentTimelineSections, streamRounds]);
+  }, [generatedImagePreviewsByAssistantIdx, shouldRenderLiveTraceTimeline, shouldRenderStreamRounds, liveTraceTimeline, currentTimelineSections, streamRounds]);
 
   const generatedImagePreviewsForIndexes = useCallback(
     (indexes: number[]): GeneratedImagePreviewItem[] =>
@@ -2574,14 +2599,8 @@ export function ChatMessages(props: ChatMessagesProps) {
             transition={shouldReduceMotion ? INSTANT_TRANSITION : SOFT_FADE_TRANSITION}
           >
             {item.kind === "thinking"
-              ? renderTimelineTraceNode(
-                  item.id,
-                  item.sections,
-                  item.isStreaming,
-                  isStreaming,
-                  false,
-                  liveFileToolGroups,
-                )
+              ? <LiveTraceRow id={item.id} sections={item.sections} streaming={item.isStreaming}
+                  active={isStreaming} groups={liveFileToolGroups} render={renderTimelineTraceNode} />
               : renderTraceReplyNode(
                   item.id,
                   item.content,

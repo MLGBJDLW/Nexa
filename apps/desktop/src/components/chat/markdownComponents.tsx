@@ -74,7 +74,17 @@ const FILE_EXT =
   'json|toml|yaml|yml|css|scss|sass|less|html|py|go|java|c|cpp|' +
   'h|hpp|sh|bat|sql|xml|csv';
 
-const FILE_EXTENSION_HINT = new RegExp(`\\.(?:${FILE_EXT})`, 'i');
+const CITATION_HINT = /\[(?:cite|doc|file|url|source):/i;
+const FILE_END = `\\.(?:${FILE_EXT})(?![\\w/\\\\]|\\.\\w)`;
+const FILE_EXTENSION_HINT = new RegExp(FILE_END, 'i');
+const FILE_WITH_SEPARATOR =
+  `(?:[A-Za-z]:[/\\\\]|\\.{1,2}[/\\\\]|[\\w\\-][\\w.\\-]*[/\\\\])` +
+  `[\\w .,()/\\\\~\\-\\u4e00-\\u9fff]*`;
+const BARE_FILE = `[\\w][\\w.\\-]*`;
+const FILE_IN_PROSE = new RegExp(
+  `(?<![\\w\`/\\\\])(?:${FILE_WITH_SEPARATOR}|${BARE_FILE})${FILE_END}`,
+  'gi',
+);
 
 const FILE_PATH_REGEX = new RegExp(
   `^(?:[A-Za-z]:[\\\\/]|\\.{1,2}[\\\\/]|\\/|[\\w.-]+[\\\\/])?[\\w .,()\\\\/~\\-\\u4e00-\\u9fff]*\\.(?:${FILE_EXT})$`,
@@ -86,8 +96,9 @@ const FILE_PATH_REGEX = new RegExp(
 /* ------------------------------------------------------------------ */
 
 export function preprocessChatContent(content: string): string {
-  // Every custom citation contains a bracket and every file badge an extension.
-  if (!content.includes('[') && !FILE_EXTENSION_HINT.test(content)) return content;
+  // Ordinary links, array indexes and extensions like ".config" need only
+  // the renderer's parse, not a second Markdown parse to mask code ranges.
+  if (!CITATION_HINT.test(content) && !FILE_EXTENSION_HINT.test(content)) return content;
   return transformMarkdownProse(content, prose => preprocessFilePaths(
     preprocessCitations(preprocessInlineCitations(preprocessChunkCitations(prose))),
   ));
@@ -130,19 +141,7 @@ export function preprocessFilePaths(content: string): string {
     .replace(/(?:https?|ftp):\/\/[^\s)>\]]+/gi, protect); // URLs
 
   // Phase 2: Wrap bare file paths in backticks
-  const withSep =
-    `(?:[A-Za-z]:[/\\\\]|\\.{1,2}[/\\\\]|[\\w\\-][\\w.\\-]*[/\\\\])` +
-    `(?:[\\w .,()/\\\\~\\-\\u4e00-\\u9fff])*` +
-    `\\.(?:${FILE_EXT})`;
-
-  const bare = `[\\w][\\w.\\-]*\\.(?:${FILE_EXT})`;
-
-  const filePathRx = new RegExp(
-    `(?<![\\w\`/\\\\])(?:${withSep}|${bare})(?![\\w/\\\\]|\\.\\w)`,
-    'gi',
-  );
-
-  s = s.replace(filePathRx, '`$&`');
+  s = s.replace(FILE_IN_PROSE, '`$&`');
 
   // Phase 3: Restore protected constructs
   return s.replace(/\x00(\d+)\x00/g, (_, i) => saved[+i]);

@@ -28,7 +28,15 @@ export interface ChatMessage {
   attachments?: MessageAttachmentSummary[];
 }
 
-function RemoteChatMessage({ readWhole, onRetry, onReuse, message, onMore, onSpeak, speaking, answerRef, loadAttachment }: { readWhole?: (message: ChatMessage) => Promise<string>; onRetry?: () => void; onReuse?: (text: string) => void; message: ChatMessage; onMore: () => void; onSpeak?: () => void; speaking?: boolean; answerRef?: (node: HTMLElement | null) => void; loadAttachment?: LoadMessageAttachment }) {
+// A live answer shares a turn with its prompt. Keep pagination and speech
+// callbacks stable so its tokens don't recount the prompt's Unicode text.
+const RemoteChatMessage = memo(function RemoteChatMessage({
+  readWhole, onRetry, onReuse, message, more, speak, speaking, answerRef, loadAttachment,
+}: Pick<RemoteTranscriptProps, 'readWhole' | 'onReuse' | 'more' | 'speak' | 'answerRef' | 'loadAttachment'> & {
+  onRetry?: () => void;
+  message: ChatMessage;
+  speaking: boolean;
+}) {
   const { t } = useTranslation();
   const [copyState, setCopyState] = useState('');
   const attachments = !!message.attachments?.length && <div className="mb-2 flex max-w-full flex-wrap gap-2">{message.attachments.map(attachment =>
@@ -40,7 +48,7 @@ function RemoteChatMessage({ readWhole, onRetry, onReuse, message, onMore, onSpe
   if (message.steering) return <article data-message-id={message.id} className="remote-steering flex items-start gap-2 rounded-lg border-l-2 border-accent bg-surface-1 px-3 py-2" aria-label={t('chat.steeringMessage')}>
     <CornerDownRight size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden="true"/>
     <div className="min-w-0"><small className="text-accent">{t('chat.steeringLabel')}</small><UserMarkdown text={message.content} />{attachments}
-      {partial && <button className={remoteButton} onClick={onMore}>{t('remote.moreText')}</button>}
+      {partial && <button className={remoteButton} onClick={() => more(message)}>{t('remote.moreText')}</button>}
     </div>
   </article>;
   const isUser = message.role === 'user';
@@ -49,7 +57,7 @@ function RemoteChatMessage({ readWhole, onRetry, onReuse, message, onMore, onSpe
     {attachments}
     {isUser ? <UserMarkdown text={message.content} />
       : <StreamingMarkdown content={stripFollowupBlocks(message.content)} isStreaming={false} partial={partial} reduceMotion />}
-    {partial && <button className={`${remoteButton} mt-3`} onClick={onMore}>
+    {partial && <button className={`${remoteButton} mt-3`} onClick={() => more(message)}>
       <ArrowDown size={14} />{t('remote.moreText')}
     </button>}
   </>;
@@ -62,13 +70,13 @@ function RemoteChatMessage({ readWhole, onRetry, onReuse, message, onMore, onSpe
       {copyState === 'error' && <span role="status">{t('common.error')}</span>}
       {onReuse && !partial && isUser && <button type="button" className="mobile-read-aloud" aria-label={t('chat.editDraft')} onClick={() => onReuse(message.content)}><Pencil size={16}/></button>}</>}
     {onRetry && <button className="mobile-read-aloud" aria-label={t('chat.retry')} onClick={onRetry}><RotateCcw size={16}/></button>}
-    {message.role === 'assistant' && onSpeak && <button className="mobile-read-aloud" aria-label={t(speaking ? 'remote.stopReading' : 'remote.readAloud')} onClick={onSpeak}>{speaking ? <CircleStop size={16}/> : <Volume2 size={16}/>}</button>}
+    {message.role === 'assistant' && speak && <button className="mobile-read-aloud" aria-label={t(speaking ? 'remote.stopReading' : 'remote.readAloud')} onClick={() => speak(message)}>{speaking ? <CircleStop size={16}/> : <Volume2 size={16}/>}</button>}
   </>;
   return <article ref={answerRef} data-message-id={message.id} className={`remote-message ${isUser ? 'remote-message-user' : 'remote-answer'}`}>
     {isUser ? <><div className="remote-user-bubble">{body}</div>
       {canCopy && <div className="remote-user-actions">{actions}</div>}</> : <>{body}{actions}</>}
   </article>;
-}
+});
 
 interface PhoneTurn {
   key: string;
@@ -105,10 +113,10 @@ const RemoteTranscriptTurn = memo(function RemoteTranscriptTurn({ readWhole, onR
       ? turn.visible.find(item => item.id === turn.promptId && item.role === 'user') : undefined;
     const retry = onRetry && prompt && !prompt.attachments?.length && remoteCharacterCount(prompt.content) === prompt.totalChars
       ? () => onRetry(prompt.content) : undefined;
-    return <RemoteChatMessage readWhole={readWhole} onRetry={retry} onReuse={onReuse} key={message.id} message={displayed} onMore={() => more(message)}
+    return <RemoteChatMessage readWhole={readWhole} onRetry={retry} onReuse={onReuse} key={message.id} message={displayed} more={more}
       loadAttachment={loadAttachment}
       answerRef={message.id === finalMessageId ? answerRef : undefined}
-      onSpeak={speak ? () => speak(displayed) : undefined} speaking={speakingId === message.id}/>;
+      speak={speak} speaking={speakingId === message.id}/>;
   };
   return <div className="remote-transcript">
     {turn.visible.slice(0, split).map(renderMessage)}
