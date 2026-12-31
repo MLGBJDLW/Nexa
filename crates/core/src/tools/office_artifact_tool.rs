@@ -238,8 +238,6 @@ enum OfficeOperation {
         input_md: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         template: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        prompt: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

@@ -648,6 +648,12 @@ class OfficeArtifactEngineTests(unittest.TestCase):
 
     def test_assessment_reports_unsatisfied_publish_render_backend(self) -> None:
         request = self._docx_request(self.root / "publish.docx")
+        with mock.patch("office_artifact_runtime.WindowsComBackend.preflight", side_effect=AssertionError("unexpected COM launch")):
+            self.assertTrue(self.engine.assess(request)["ready"])
+        request["guarantees"].pop("render")
+        request["operations"].append({"op": "render"})
+        self.assertIn("libreoffice", self.engine.assess(request)["adapterPlan"]["requiredAdapters"])
+        request = self._docx_request(self.root / "publish.docx")
         request["guarantees"]["quality"] = "publish"
         request["guarantees"].pop("render")
         assessment = self.engine.assess(request)

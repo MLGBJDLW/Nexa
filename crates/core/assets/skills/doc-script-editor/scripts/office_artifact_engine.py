@@ -272,6 +272,8 @@ class ArtifactRequest:
 
         raw_source = payload.get("source")
         source = workspace_path(Path(str(raw_source)), workspace_root, must_exist=True) if raw_source else None
+        if intent == "create" and source is not None:
+            raise OfficeArtifactError("request.unexpected_source", "use modify to edit an existing source or create.template for a template")
         if intent != "create" and source is None:
             raise OfficeArtifactError("request.source_required", f"source is required for intent={intent}")
         if source is not None and source.suffix.lower() not in FORMAT_EXTENSIONS[artifact_format]:
@@ -468,6 +470,10 @@ class ArtifactRequest:
         for index, operation in enumerate(operations):
             for field in ("spec", "inputMd", "template"):
                 if field == "spec" and isinstance(operation.get(field), dict):
+                    if artifact_format == "docx" and operation[field].get("template"):
+                        input_roles[f"operations[{index}].spec.template"] = workspace_path(
+                            Path(str(operation[field]["template"])), workspace_root, must_exist=True
+                        )
                     continue
                 if operation.get(field):
                     input_roles[f"operations[{index}].{field}"] = workspace_path(
@@ -2797,8 +2803,21 @@ def _validate_operation(artifact_format: str, operation: dict[str, Any], index: 
         key for key in required_keys
         if key not in operation
     )
-    if name == "create" and not any(key in operation for key in ("spec", "body", "inputMd", "prompt")):
-        missing.append("spec/body/inputMd/prompt")
+    if name == "create":
+        if "prompt" in operation:
+            raise OfficeArtifactError("request.unsupported_prompt", "local creation requires authored content, not an unprocessed prompt")
+        if artifact_format == "docx":
+            if not any(key in operation for key in ("spec", "body", "inputMd")):
+                missing.append("spec/body/inputMd")
+        elif "spec" not in operation:
+            missing.append("spec")
+        if artifact_format == "pptx" and (
+            (operation.get("htmlFirst") and operation.get("authorEngine") == "pptxgenjs")
+            or ("template" in operation and (operation.get("htmlFirst") or operation.get("authorEngine") == "pptxgenjs"))
+        ):
+            raise OfficeArtifactError("request.incompatible_author", "use the Python PPTX author for template creation")
+    if name == "replace" and "replace" not in operation:
+        missing.append("replace (use an empty string to delete matched text)")
     if name in {"replace", "redact"} and not operation.get("find"):
         missing.append("find")
     if name == "tracked_replace" and "scope" in operation and operation["scope"] not in ("body", "table", "header", "footer"):

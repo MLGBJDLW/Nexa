@@ -380,6 +380,28 @@ def _native_create(
             prepared["inputMd"] = str(path)
             _create_from_path(job, working, actions, workspace_root, prepared)
         return
+    if job.format == "docx" and "spec" in operation:
+        # The renderer reads these options from the spec. Preserve explicit
+        # caller overrides for both inline and file-based specs.
+        raw = operation["spec"]
+        spec = (
+            dict(raw) if isinstance(raw, dict)
+            else json.loads(_operation_path(raw, workspace_root, must_exist=True).read_text(encoding="utf-8"))
+        )
+        if not isinstance(spec, dict):
+            raise ValueError("a DOCX spec must be an object")
+        for key in ("title", "subtitle", "author", "template"):
+            if key in operation:
+                spec[key] = operation[key]
+        if "footer" in operation:
+            spec["footer"] = {**(spec.get("footer") or {}), "text": operation["footer"]}
+        if "font" in operation:
+            tokens = dict(spec.get("tokens") or {})
+            for role in ("body", "heading"):
+                for kind in ("Font", "EastAsiaFont", "ComplexScriptFont"):
+                    tokens[role + kind] = operation["font"]
+            spec["tokens"] = tokens
+        operation = {"spec": spec}
     if isinstance(operation.get("spec"), dict):
         # The caller's object is never rewritten. The short-lived input is
         # removed even on validation failures and subprocess exceptions.
