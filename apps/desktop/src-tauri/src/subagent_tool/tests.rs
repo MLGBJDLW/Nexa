@@ -4590,6 +4590,12 @@ fn resuming_a_worker_inherits_its_name_unless_explicitly_renamed() {
     .unwrap();
     runtime.inherit_worker_name(&db, &mut unnamed);
     assert_eq!(unnamed.name.as_deref(), Some("Critic"));
+    let mut legacy = runtime.restore_session_snapshot(&db, "session").unwrap();
+    legacy.name = Some("trick\nlegacy".into());
+    runtime.save_session_snapshot(legacy);
+    args.name = None;
+    runtime.inherit_worker_name(&db, &mut args);
+    assert!(args.name.is_none());
 }
 
 #[tokio::test]

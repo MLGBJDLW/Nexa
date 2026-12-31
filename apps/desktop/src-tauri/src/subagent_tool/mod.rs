@@ -475,6 +475,7 @@ impl DelegationRuntime {
                 .as_deref()
                 .and_then(|id| self.restore_session_snapshot(db, id))
                 .and_then(|session| session.name)
+                .filter(|name| valid_worker_name(name))
                 // Templates and legacy clients may supply only a role. Use
                 // its static title without forwarding task text to Fleet.
                 .or_else(|| {

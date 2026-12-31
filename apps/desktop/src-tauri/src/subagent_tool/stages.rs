@@ -745,7 +745,11 @@ pub(super) async fn admit_subagent_worker(
     } = prepared.metrics;
     let parent_task_run_id = runtime.parent_task_run_id.clone();
     let role_label = subtask_role_label(args, role_profile, "Subagent");
-    let display = args.name.as_deref().unwrap_or(&role_label);
+    let display = args
+        .name
+        .as_deref()
+        .or_else(|| role_profile.map(|profile| profile.label))
+        .unwrap_or("Subagent");
     let mut subtask = SubtaskRecorder::create(
         db,
         parent_task_run_id.as_deref(),
