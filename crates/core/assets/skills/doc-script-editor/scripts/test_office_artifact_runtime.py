@@ -289,6 +289,18 @@ class OfficeArtifactRuntimeTests(unittest.TestCase):
                 ))
         self.assertEqual(before, hashlib.sha256(path.read_bytes()).hexdigest())
 
+        with contextlib.redirect_stdout(io.StringIO()):
+            edit_doc._replace_docx(path, "SecretValue", "Public Label", False, allow_style_merge=True)
+        paragraph = docx.Document(path).paragraphs[0]
+        self.assertEqual("Public Label", paragraph.text)
+        self.assertTrue(paragraph.runs[0].bold)
+        self.assertFalse(paragraph.runs[-1].bold)
+        self.assertIn("Label", paragraph.runs[-1].text)
+        after = path.read_bytes()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            edit_doc._replace_docx(path, "absent", "unused", False)
+        self.assertEqual(after, path.read_bytes())
+
     def test_secure_docx_redaction_removes_body_header_and_metadata_text(self) -> None:
         import docx
 
@@ -647,7 +659,9 @@ class OfficeArtifactRuntimeTests(unittest.TestCase):
         self.assertEqual(0, exit_code, result)
         self.assertTrue(result["ok"])
         self.assertTrue(output.exists())
-        manifest = json.loads((self.root / "artifact-manifest.json").read_text(encoding="utf-8"))
+        self.assertFalse((self.root / "artifact-manifest.json").exists())
+        self.assertTrue(job.manifest.is_relative_to(self.root / ".nexa"))
+        manifest = json.loads(job.manifest.read_text(encoding="utf-8"))
         self.assertTrue(manifest["ok"])
         self.assertEqual("nexa-openxml", manifest["backend"])
         self.assertEqual("pass", validate_ooxml_package(output).status)
@@ -1444,7 +1458,9 @@ class OfficeArtifactRuntimeTests(unittest.TestCase):
         result, exit_code = execute_job(job, self.root)
 
         self.assertEqual(0, exit_code, result)
-        qa_path = output.with_suffix(".xlsx.qa.json")
+        qa_path = Path(result["qaPath"])
+        self.assertTrue(qa_path.is_relative_to(self.root / ".nexa"))
+        self.assertFalse(output.with_suffix(".xlsx.qa.json").exists())
         self.assertTrue(qa_path.exists())
         qa = json.loads(qa_path.read_text(encoding="utf-8"))
         self.assertEqual(str(output), qa["path"])

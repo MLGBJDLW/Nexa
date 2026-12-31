@@ -15,15 +15,23 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zipfile
-from bisect import bisect_right
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
 from office_artifact_runtime import (
+    docx_text_groups,
+    package_text_groups,
+    rich_text_replacement_fragments,
     office_backend_statuses,
+    office_evidence_path,
+    office_file_digest,
+    office_scratch,
+    office_state_dir,
     publish_staged_artifact,
     rollback_published_artifact,
     scan_ooxml_risks,
@@ -60,6 +68,7 @@ class OfficeExecutionPlan:
     backend: str
     allow_network_backend: bool
     manifest: Path
+    input_sha256: str | None = None
 
     @classmethod
     def from_internal_dict(
@@ -110,7 +119,10 @@ class OfficeExecutionPlan:
         if backend not in BACKENDS:
             raise ValueError("invalid backend")
 
-        raw_manifest = payload.get("manifest") or str(output.parent / "artifact-manifest.json")
+        raw_manifest = payload.get("manifest") or str(
+            office_state_dir(workspace_root, "office-artifacts", "evidence")
+            / f"{uuid.uuid4().hex}.json"
+        )
         manifest = workspace_path(Path(str(raw_manifest)), workspace_root)
         artifact_paths = {output}
         if input_path is not None:
@@ -133,6 +145,7 @@ class OfficeExecutionPlan:
             backend=backend,
             allow_network_backend=bool(payload.get("allowNetworkBackend", False)),
             manifest=manifest,
+            input_sha256=payload.get("inputSha256"),
         )
 
     @classmethod
@@ -171,12 +184,14 @@ def _run(
     *,
     timeout: int = 180,
     cwd: Path | None = None,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     kwargs: dict[str, Any] = {
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
         "capture_output": True,
+        "input": input_text,
         "check": False,
         "timeout": timeout,
         "env": {
@@ -184,6 +199,7 @@ def _run(
             "NEXA_OFFICE_SKIP_SNAPSHOT": "1",
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
         },
         "cwd": str(cwd) if cwd is not None else None,
     }
@@ -219,11 +235,13 @@ def _run_editor(
     workspace_root: Path,
     *,
     timeout: int = 180,
+    text_input: dict[str, str] | None = None,
 ) -> str:
     completed = _run(
         _editor_command(path, command, *arguments),
         timeout=timeout,
         cwd=workspace_root,
+        input_text=json.dumps(text_input, ensure_ascii=False) if text_input is not None else None,
     )
     action = {
         "command": command,
@@ -306,8 +324,10 @@ def _select_backend(job: OfficeExecutionPlan) -> str:
 
 
 def _backend_status(backend_id: str) -> dict[str, Any]:
-    statuses = {item["id"]: item for item in office_backend_statuses()}
-    return statuses[backend_id]
+    statuses = office_backend_statuses({backend_id})
+    if not statuses:
+        raise ValueError(f"unknown backend: {backend_id}")
+    return statuses[0]
 
 
 def _assert_backend_support(job: OfficeExecutionPlan, backend: str) -> None:
@@ -348,6 +368,33 @@ def _native_create(
     workspace_root: Path,
 ) -> None:
     operation = job.operations[0] if job.operations else {}
+    if job.format == "docx" and operation.get("body") is not None:
+        if "inputMd" in operation or "spec" in operation:
+            raise ValueError("choose one DOCX content source: spec, body or inputMd")
+        # Never put report text in process arguments. In particular, Windows
+        # cannot launch a child with a long document in its command line.
+        with tempfile.TemporaryDirectory(prefix="body-", dir=office_scratch(workspace_root)) as tmp:
+            path = Path(tmp) / "body.md"
+            prepared = dict(operation)
+            path.write_bytes(prepared.pop("body").encode("utf-8"))
+            prepared["inputMd"] = str(path)
+            _create_from_path(job, working, actions, workspace_root, prepared)
+        return
+    if isinstance(operation.get("spec"), dict):
+        # The caller's object is never rewritten. The short-lived input is
+        # removed even on validation failures and subprocess exceptions.
+        with tempfile.TemporaryDirectory(prefix="spec-", dir=office_scratch(workspace_root)) as tmp:
+            path = Path(tmp) / "spec.json"
+            path.write_text(json.dumps(operation["spec"], ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            _create_from_path(job, working, actions, workspace_root, {**operation, "spec": str(path)})
+        return
+    _create_from_path(job, working, actions, workspace_root, operation)
+
+
+def _create_from_path(
+    job: OfficeExecutionPlan, working: Path, actions: list[dict[str, Any]], workspace_root: Path,
+    operation: dict[str, Any],
+) -> None:
     if job.format == "docx":
         arguments: list[str] = []
         if operation.get("spec") is not None:
@@ -356,7 +403,6 @@ def _native_create(
         mapping = {
             "title": "--title",
             "subtitle": "--subtitle",
-            "body": "--body",
             "font": "--font",
             "footer": "--footer",
             "author": "--author",
@@ -384,14 +430,19 @@ def _native_create(
             _run_pptxgenjs_author(working, spec_path, actions, workspace_root)
         elif operation.get("htmlFirst"):
             outdir = operation.get("outdir")
-            if not outdir:
-                raise ValueError("HTML-first PPTX requires outdir")
             spec_path = _operation_path(spec, workspace_root, must_exist=True)
-            outdir_path = _operation_path(outdir, workspace_root, must_exist=False)
-            arguments = ["--spec", str(spec_path), "--outdir", str(outdir_path)]
-            arguments.extend(["--mode", str(operation.get("mode", "hybrid"))])
-            arguments.extend(["--screenshot", str(operation.get("screenshot", "auto"))])
-            _run_editor(working, "create_html_pptx", arguments, actions, workspace_root, timeout=300)
+            project = (
+                nullcontext(_operation_path(outdir, workspace_root, must_exist=False))
+                if outdir else tempfile.TemporaryDirectory(prefix="html-", dir=office_scratch(workspace_root))
+            )
+            with project as project_dir:
+                arguments = ["--spec", str(spec_path), "--outdir", str(project_dir)]
+                arguments.extend(["--mode", str(operation.get("mode", "hybrid"))])
+                arguments.extend(["--screenshot", str(operation.get("screenshot", "auto"))])
+                output = _run_editor(working, "create_html_pptx", arguments, actions, workspace_root, timeout=300)
+                if not outdir:
+                    actions[-1].pop("stdout", None)
+                    actions[-1]["qa"] = json.loads(output)["qa"]
         else:
             spec_path = _operation_path(spec, workspace_root, must_exist=True)
             arguments = ["--spec", str(spec_path)]
@@ -401,6 +452,50 @@ def _native_create(
                 )
                 arguments.extend(["--template", str(template_path)])
             _run_editor(working, "create_pptx", arguments, actions, workspace_root)
+
+
+def _apply_structured_edit(
+    artifact_format: str,
+    working: Path,
+    operation: dict[str, Any],
+    actions: list[dict[str, Any]],
+    workspace_root: Path,
+) -> dict[str, Any]:
+    # Use the same bundled editors as the CLI without launching another
+    # interpreter or writing the user's operation into a temporary JSON file.
+    directory, command = {
+        "docx": ("docx-document-design", "review_docx"),
+        "xlsx": ("xlsx-workbook-design", "edit_xlsx"),
+        "pptx": ("pptx-presentation-design", "edit_pptx"),
+    }[artifact_format]
+    scripts = Path(__file__).resolve().parents[2] / directory / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    if artifact_format == "docx":
+        from docx_review_editor import patch_docx_reviews as patch
+    elif artifact_format == "xlsx":
+        from xlsx_structured_editor import patch_xlsx as patch
+    else:
+        from pptx_structured_editor import patch_pptx as patch
+
+    staged = staging_path(working, workspace_root)
+    action = {"command": command, "operation": operation["op"], "status": "failed"}
+    actions.append(action)
+    try:
+        result = patch(working, staged, [operation])
+        validation = validate_ooxml_package(staged)
+        if validation.status == "fail":
+            raise RuntimeError(json.dumps(validation.to_dict(), ensure_ascii=False))
+        # Both paths are controlled, disposable stages. Only the engine's
+        # final verified candidate may be published to a user destination.
+        os.replace(staged, working)
+        action.update({
+            "status": "ok", "changedParts": result.get("changedParts", []),
+            "changedCells": result.get("changedCells", []), "validation": validation.to_dict(),
+        })
+        return result
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def _native_operations(
@@ -417,7 +512,7 @@ def _native_operations(
         "set_number_format", "set_chart_title", "set_chart_data",
     }
     pptx_typed = {
-        "set_text", "clone_slide", "insert_slide", "reorder_slides", "set_transition",
+        "set_text", "set_table_cell", "clone_slide", "insert_slide", "reorder_slides", "set_transition",
         "set_alt_text", "set_speaker_notes", "set_chart_data", "add_comment",
     }
     docx_review = {
@@ -426,101 +521,32 @@ def _native_operations(
         "add_bookmark", "insert_field", "wrap_content_control", "set_protection",
         "bind_template",
     }
+    last_parts: dict[str, str] | None = None
     for index, operation in enumerate(job.operations):
         name = str(operation.get("op", "")).lower()
         if name in {"validate", "render", "recalculate"}:
             continue
         allowed_patterns = set(_authorized_part_patterns(job.format, name))
-        before_parts = _all_part_hashes(working)
+        before_parts = last_parts if last_parts is not None else _all_part_hashes(working)
         exact_parts = _exact_operation_parts(job.format, name, operation, working)
         before_exact_payloads = _read_package_parts(working, exact_parts or set())
         declared_parts: set[str] = set()
         element_id = str(operation.get("elementId") or f"/{job.format}/operation[{index}]")
-        if job.format == "xlsx" and name in xlsx_typed:
-            spec_path: Path | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    suffix=".json",
-                    prefix=".nexa-xlsx-operation-",
-                    dir=working.parent,
-                    delete=False,
-                ) as handle:
-                    json.dump({"operations": [operation]}, handle, ensure_ascii=False)
-                    spec_path = Path(handle.name)
-                output = _run_editor(
-                    working,
-                    "edit_xlsx",
-                    ["--spec", str(spec_path)],
-                    actions,
-                    workspace_root,
-                )
-                payload = json.loads(output)
-                changed.extend(str(item) for item in payload.get("changedCells", []))
-                declared_parts.update(str(item) for item in payload.get("changedParts", []))
-            finally:
-                if spec_path is not None:
-                    spec_path.unlink(missing_ok=True)
-        elif job.format == "docx" and name in docx_review:
-            spec_path = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    suffix=".json",
-                    prefix=".nexa-docx-review-operation-",
-                    dir=working.parent,
-                    delete=False,
-                ) as handle:
-                    json.dump({"operations": [operation]}, handle, ensure_ascii=False)
-                    spec_path = Path(handle.name)
-                output = _run_editor(
-                    working,
-                    "review_docx",
-                    ["--spec", str(spec_path)],
-                    actions,
-                    workspace_root,
-                )
-                payload = json.loads(output)
-                changed.extend(str(item) for item in payload.get("changedParts", []))
-                declared_parts.update(str(item) for item in payload.get("changedParts", []))
-            finally:
-                if spec_path is not None:
-                    spec_path.unlink(missing_ok=True)
-        elif job.format == "pptx" and name in pptx_typed:
-            spec_path = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    suffix=".json",
-                    prefix=".nexa-pptx-operation-",
-                    dir=working.parent,
-                    delete=False,
-                ) as handle:
-                    json.dump({"operations": [operation]}, handle, ensure_ascii=False)
-                    spec_path = Path(handle.name)
-                output = _run_editor(
-                    working,
-                    "edit_pptx",
-                    ["--spec", str(spec_path)],
-                    actions,
-                    workspace_root,
-                )
-                payload = json.loads(output)
-                changed.extend(str(item) for item in payload.get("changedParts", []))
-                declared_parts.update(str(item) for item in payload.get("changedParts", []))
-            finally:
-                if spec_path is not None:
-                    spec_path.unlink(missing_ok=True)
+        if name in {"xlsx": xlsx_typed, "docx": docx_review, "pptx": pptx_typed}[job.format]:
+            payload = _apply_structured_edit(job.format, working, operation, actions, workspace_root)
+            declared_parts.update(str(item) for item in payload.get("changedParts", []))
+            evidence = payload.get("changedCells") or payload.get("changedParts", [])
+            changed.extend(str(item) for item in evidence)
         elif name in {"replace", "redact", "secure_redact"}:
             find = str(operation.get("find", ""))
             if not find:
                 raise ValueError(f"operations[{index}].find is required")
-            arguments = ["--find", find]
+            # Keep redaction targets and long replacement text off the
+            # command line. This also preserves literals beginning with "--".
+            arguments = ["--text-stdin"]
+            text_input = {"find": find}
             if operation.get("replace") is not None:
-                arguments.extend(["--replace", str(operation["replace"])])
+                text_input["replace"] = str(operation["replace"])
             if operation.get("expectedSha256") is not None:
                 arguments.extend(["--expected-sha256", str(operation["expectedSha256"])])
             if operation.get("expectedMatches") is not None:
@@ -540,11 +566,13 @@ def _native_operations(
                 arguments.append("--allow-style-merge")
             if name == "secure_redact" and operation.get("privacyScrub"):
                 arguments.append("--privacy-scrub")
-            _run_editor(working, name, arguments, actions, workspace_root)
-            changed.append(element_id)
+            _run_editor(working, name, arguments, actions, workspace_root, text_input=text_input)
+            if operation.get("expectedMatches") != 0:
+                changed.append(element_id)
         else:
             raise ValueError(f"unsupported operation: {name or '<missing>'}")
-        actual_parts = _changed_part_names(before_parts, _all_part_hashes(working))
+        last_parts = _all_part_hashes(working)
+        actual_parts = _changed_part_names(before_parts, last_parts)
         if exact_parts is not None:
             _verify_exact_semantic_scope(
                 job.format,
@@ -940,29 +968,18 @@ def _remove_formula_caches_xml(data: bytes) -> tuple[bytes, int]:
     return (b"\xef\xbb\xbf" + encoded if bom else encoded), removed
 
 
-def _sensitive_part_hashes(path: Path, risk: dict[str, Any]) -> dict[str, str]:
-    names = {
-        str(name)
-        for parts in risk.get("features", {}).values()
-        for name in parts
-    }
-    if not names:
-        return {}
-    with zipfile.ZipFile(path) as archive:
-        available = set(archive.namelist())
-        return {
-            name: hashlib.sha256(archive.read(name)).hexdigest()
-            for name in sorted(names & available)
-        }
-
-
 def _all_part_hashes(path: Path) -> dict[str, str]:
+    hashes = {}
     with zipfile.ZipFile(path) as archive:
-        return {
-            info.filename: hashlib.sha256(archive.read(info.filename)).hexdigest()
-            for info in archive.infolist()
-            if not info.is_dir()
-        }
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            digest = hashlib.sha256()
+            with archive.open(info) as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            hashes[info.filename] = digest.hexdigest()
+    return hashes
 
 
 def _authorized_part_patterns(artifact_format: str, operation: str) -> tuple[str, ...]:
@@ -1013,7 +1030,7 @@ def _authorized_part_patterns(artifact_format: str, operation: str) -> tuple[str
         if operation == "set_protection":
             return ("word/settings.xml",)
     if artifact_format == "pptx":
-        if operation in {"set_text", "set_transition"}:
+        if operation in {"set_text", "set_table_cell", "set_transition"}:
             return ("ppt/slides/*.xml",)
         if operation == "set_alt_text":
             return ("ppt/slides/*.xml",)
@@ -1161,7 +1178,7 @@ def _exact_operation_parts(
         return {"word/document.xml"}
     if artifact_format == "docx" and operation == "set_protection":
         return {"word/settings.xml"}
-    if artifact_format == "pptx" and operation in {"set_text", "set_transition", "set_alt_text"}:
+    if artifact_format == "pptx" and operation in {"set_text", "set_table_cell", "set_transition", "set_alt_text"}:
         scripts = skills_root / "pptx-presentation-design" / "scripts"
         if str(scripts) not in sys.path:
             sys.path.insert(0, str(scripts))
@@ -1282,49 +1299,6 @@ def _read_package_parts(path: Path, names: set[str]) -> dict[str, bytes]:
         }
 
 
-def _replacement_fragments(
-    fragments: list[str],
-    find: str,
-    replacement: str,
-    occurrence: int | None,
-) -> tuple[list[str], int]:
-    combined = "".join(fragments)
-    starts: list[int] = []
-    cursor = 0
-    for fragment in fragments:
-        starts.append(cursor)
-        cursor += len(fragment)
-    matches: list[tuple[int, int]] = []
-    cursor = 0
-    while find:
-        start = combined.find(find, cursor)
-        if start < 0:
-            break
-        matches.append((start, start + len(find)))
-        cursor = start + len(find)
-    selected = matches if occurrence is None else (
-        [matches[occurrence - 1]] if 1 <= occurrence <= len(matches) else []
-    )
-    result = list(fragments)
-    for start, end in reversed(selected):
-        start_index = max(0, bisect_right(starts, start) - 1)
-        end_index = max(0, bisect_right(starts, end - 1) - 1)
-        start_offset = start - starts[start_index]
-        end_offset = end - starts[end_index]
-        if start_index == end_index:
-            result[start_index] = (
-                result[start_index][:start_offset]
-                + replacement
-                + result[start_index][end_offset:]
-            )
-            continue
-        result[start_index] = result[start_index][:start_offset] + replacement
-        for index in range(start_index + 1, end_index):
-            result[index] = ""
-        result[end_index] = result[end_index][end_offset:]
-    return result, len(matches)
-
-
 def _xml_text_groups(
     artifact_format: str,
     part: str,
@@ -1336,8 +1310,8 @@ def _xml_text_groups(
         groups: list[tuple[str, list[ET.Element]]] = []
         lowered = part.casefold()
         for paragraph in root.iter(f"{{{word_ns}}}p"):
-            nodes = list(paragraph.iter(f"{{{word_ns}}}t"))
-            if not nodes:
+            segments = docx_text_groups(paragraph)
+            if not segments:
                 continue
             if "/header" in lowered:
                 scope = "header"
@@ -1361,37 +1335,9 @@ def _xml_text_groups(
                     scope = "table"
                 else:
                     scope = "body"
-            groups.append((scope, nodes))
+            groups.extend((scope, nodes) for nodes in segments)
         return groups
-    if artifact_format == "pptx":
-        drawing_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
-        return [
-            ("all", nodes)
-            for paragraph in root.iter(f"{{{drawing_ns}}}p")
-            if (nodes := list(paragraph.iter(f"{{{drawing_ns}}}t")))
-        ]
-    if artifact_format == "xlsx":
-        spreadsheet_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-        text_tag = f"{{{spreadsheet_ns}}}t"
-        container_tags = {
-            f"{{{spreadsheet_ns}}}si",
-            f"{{{spreadsheet_ns}}}is",
-            f"{{{spreadsheet_ns}}}comment",
-        }
-        scalar_tags = {
-            f"{{{spreadsheet_ns}}}f",
-            f"{{{spreadsheet_ns}}}definedName",
-        }
-        groups = []
-        for element in root.iter():
-            if element.tag in container_tags:
-                nodes = list(element.iter(text_tag))
-                if nodes:
-                    groups.append(("all", nodes))
-            elif element.tag in scalar_tags:
-                groups.append(("all", [element]))
-        return groups
-    return []
+    return [("all", nodes) for nodes in package_text_groups(artifact_format, root)]
 
 
 def _canonical_xml(root: ET.Element) -> str:
@@ -1405,7 +1351,7 @@ def _verify_replace_semantic_scope(
     after: dict[str, bytes],
 ) -> None:
     find = str(payload.get("find", ""))
-    replacement = str(payload.get("replace", ""))
+    replacement = str(payload.get("replace", "[REDACTED]" if payload.get("op") == "redact" else ""))
     occurrence = payload.get("occurrence")
     if occurrence is not None:
         occurrence = int(occurrence)
@@ -1435,15 +1381,13 @@ def _verify_replace_semantic_scope(
             if before_scope != after_scope or len(before_nodes) != len(after_nodes):
                 raise RuntimeError("strict replace changed textual container structure")
             if scopes is None or before_scope in scopes:
-                _, count = _replacement_fragments(
-                    [node.text or "" for node in before_nodes],
-                    find,
-                    replacement,
-                    None,
-                )
-                total_matches += count
+                total_matches += "".join(node.text or "" for node in before_nodes).count(find)
         parsed.append((part, before_root, after_root, before_groups, after_groups))
 
+    if not total_matches and payload.get("expectedMatches") != 0:
+        raise RuntimeError("PRECONDITION_FAILED: no matching text was found")
+    if payload.get("expectedMatches") is not None and payload["expectedMatches"] != total_matches:
+        raise RuntimeError("strict replace match inventory differs from expectedMatches")
     global_start = 1
     for part, before_root, after_root, before_groups, after_groups in parsed:
         for group_index, ((scope, before_nodes), (_, after_nodes)) in enumerate(
@@ -1451,7 +1395,7 @@ def _verify_replace_semantic_scope(
         ):
             selected_scope = scopes is None or scope in scopes
             fragments = [node.text or "" for node in before_nodes]
-            _, group_matches = _replacement_fragments(fragments, find, replacement, None)
+            group_matches = "".join(fragments).count(find)
             local_occurrence = None
             should_apply = selected_scope and occurrence is None
             if selected_scope and occurrence is not None and global_start <= occurrence < global_start + group_matches:
@@ -1459,7 +1403,7 @@ def _verify_replace_semantic_scope(
                 should_apply = True
             expected = fragments
             if should_apply and group_matches:
-                expected, _ = _replacement_fragments(
+                expected, _ = rich_text_replacement_fragments(
                     fragments,
                     find,
                     replacement,
@@ -1477,6 +1421,12 @@ def _verify_replace_semantic_scope(
                 zip(before_nodes, after_nodes, strict=True)
             ):
                 if selected_scope:
+                    if (
+                        artifact_format in {"docx", "xlsx"} and before_node.tag.endswith("}t")
+                        and fragments[node_index] != expected[node_index]
+                        and expected[node_index].strip() != expected[node_index]
+                    ):
+                        before_node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
                     marker = f"__NEXA_VERIFIED_TEXT_{group_index}_{node_index}__"
                     before_node.text = marker
                     after_node.text = marker
@@ -1584,7 +1534,11 @@ def _verify_exact_semantic_scope(
                     ):
                         raise RuntimeError("strict XLSX table operation did not create its target")
                 elif operation == "set_number_format":
-                    if str(payload.get("formatCode", "")).encode("utf-8") not in archive.read("xl/styles.xml"):
+                    styles = ET.fromstring(archive.read("xl/styles.xml"))
+                    if not any(
+                        node.attrib.get("formatCode") == payload["formatCode"]
+                        for node in styles.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}numFmt")
+                    ):
                         raise RuntimeError("strict XLSX number format operation did not create its target")
                 elif operation == "set_data_validation":
                     if str(payload.get("range", "")).replace("$", "").upper().encode("utf-8") not in b"".join(
@@ -1605,10 +1559,10 @@ def _verify_exact_semantic_scope(
         scripts = Path(__file__).resolve().parents[2] / "xlsx-workbook-design" / "scripts"
         if str(scripts) not in sys.path:
             sys.path.insert(0, str(scripts))
-        from xlsx_structured_editor import _range_cells  # type: ignore
+        from xlsx_structured_editor import _coordinate, _range_bounds  # type: ignore
 
         target = str(payload.get("range") or payload.get("cell") or "")
-        target_cells = set(_range_cells(target))
+        first_row, first_col, last_row, last_col = _range_bounds(target)
 
         def normalized(data: bytes) -> bytes:
             root = ET.fromstring(data)
@@ -1617,8 +1571,10 @@ def _verify_exact_semantic_scope(
                     local = child.tag.rsplit("}", 1)[-1]
                     if local == "dimension":
                         parent.remove(child)
-                    elif local == "c" and child.attrib.get("r", "").replace("$", "").upper() in target_cells:
-                        parent.remove(child)
+                    elif local == "c" and child.attrib.get("r"):
+                        row, col, _ = _coordinate(child.attrib["r"])
+                        if first_row <= row <= last_row and first_col <= col <= last_col:
+                            parent.remove(child)
             for sheet_data in [item for item in root.iter() if item.tag.rsplit("}", 1)[-1] == "sheetData"]:
                 for row in list(sheet_data):
                     if not any(child.tag.rsplit("}", 1)[-1] == "c" for child in row):
@@ -1630,13 +1586,15 @@ def _verify_exact_semantic_scope(
         return
     if artifact_format == "pptx":
         p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
-        a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
-
         if operation == "add_comment":
             with zipfile.ZipFile(after_path) as archive:
                 if not any(
                     name.startswith("ppt/comments/")
-                    and str(payload.get("comment", "")).encode("utf-8") in archive.read(name)
+                    and name.endswith(".xml")
+                    and any(
+                        (node.text or "") == payload.get("comment")
+                        for node in ET.fromstring(archive.read(name)).iter(f"{{{p_ns}}}text")
+                    )
                     for name in archive.namelist()
                 ):
                     raise RuntimeError("strict PPTX comment operation did not create its target")
@@ -1664,6 +1622,21 @@ def _verify_exact_semantic_scope(
             # slide, layout, master, media, or embedded object may change.
             return
 
+        if operation in {"set_text", "set_table_cell", "set_speaker_notes", "set_alt_text"}:
+            scripts = Path(__file__).resolve().parents[2] / "pptx-presentation-design" / "scripts"
+            if str(scripts) not in sys.path:
+                sys.path.insert(0, str(scripts))
+            from pptx_structured_editor import apply_text_operation
+
+            # Reconstruct the exact permitted edit on the original XML.
+            # Compare every other shape, table cell, run style and relationship.
+            for part, original in before.items():
+                expected = ET.fromstring(original)
+                apply_text_operation(expected, payload)
+                if _canonical_xml(expected) != _canonical_xml(ET.fromstring(after[part])):
+                    raise RuntimeError("strict PPTX edit changed slide semantics outside the requested target")
+            return
+
         def normalized(data: bytes) -> bytes:
             root = ET.fromstring(data)
             if operation == "set_transition":
@@ -1678,55 +1651,6 @@ def _verify_exact_semantic_scope(
                         slide_list.remove(child)
                     for child in sorted(children, key=lambda item: int(item.attrib.get("id", "0"))):
                         slide_list.append(child)
-            elif operation == "set_text":
-                shape_id = str(payload.get("shapeId", ""))
-                shape_name = str(payload.get("shapeName", ""))
-                matched = False
-                for shape in root.iter(f"{{{p_ns}}}sp"):
-                    properties = shape.find(f".//{{{p_ns}}}cNvPr")
-                    if properties is None:
-                        continue
-                    if (
-                        (shape_id and properties.attrib.get("id") == shape_id)
-                        or (shape_name and properties.attrib.get("name") == shape_name)
-                    ):
-                        matched = True
-                        for text in shape.iter(f"{{{a_ns}}}t"):
-                            text.text = "__NEXA_TARGET_TEXT__"
-                if not matched:
-                    raise RuntimeError("strict PPTX set_text target shape disappeared")
-            elif operation == "set_alt_text":
-                shape_id = str(payload.get("shapeId", ""))
-                shape_name = str(payload.get("shapeName", ""))
-                matched = False
-                for shape in root.iter(f"{{{p_ns}}}sp"):
-                    properties = shape.find(f".//{{{p_ns}}}cNvPr")
-                    if properties is None:
-                        continue
-                    if (
-                        (shape_id and properties.attrib.get("id") == shape_id)
-                        or (shape_name and properties.attrib.get("name") == shape_name)
-                    ):
-                        properties.attrib.pop("descr", None)
-                        properties.attrib.pop("title", None)
-                        matched = True
-                if not matched:
-                    raise RuntimeError("strict PPTX set_alt_text target shape disappeared")
-            elif operation == "set_speaker_notes":
-                body_shape = next(
-                    (
-                        shape for shape in root.iter(f"{{{p_ns}}}sp")
-                        if any(
-                            placeholder.attrib.get("type") == "body"
-                            for placeholder in shape.iter(f"{{{p_ns}}}ph")
-                        )
-                    ),
-                    None,
-                )
-                if body_shape is None:
-                    raise RuntimeError("strict PPTX speaker-notes body disappeared")
-                for text in body_shape.iter(f"{{{a_ns}}}t"):
-                    text.text = "__NEXA_TARGET_NOTES__"
             return ET.tostring(root, encoding="utf-8")
 
         if any(normalized(before[name]) != normalized(after[name]) for name in before):
@@ -1754,15 +1678,11 @@ def _preservation_evidence(
     )
     modified = sorted(set(changed) | set(missing) | set(added))
     unauthorized = sorted(part for part in modified if part not in authorized_parts)
-    sensitive_before = _sensitive_part_hashes(source, risk)
-    sensitive_after = _sensitive_part_hashes(candidate, risk)
-    sensitive_unchanged = {
-        name for name, digest in sensitive_before.items() if sensitive_after.get(name) == digest
-    }
+    preserved = set(unchanged)
     verified_features = sorted(
         feature
         for feature, names in risk.get("features", {}).items()
-        if names and all(str(name) in sensitive_unchanged for name in names)
+        if names and all(str(name) in preserved for name in names)
     )
     return {
         "verified": not unauthorized,
@@ -2281,7 +2201,7 @@ def _windows_com_render_xlsx(
     manifest = {
         "kind": "xlsxRenderSurfaceManifest",
         "renderer": "microsoft-excel-native",
-        "artifactSha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "artifactSha256": office_file_digest(path),
         "expectedSheets": len(expected_inventory),
         "renderedSheets": len(sheets),
         "expectedSurfaces": len(outputs),
@@ -2416,7 +2336,7 @@ def execute_plan(job: OfficeExecutionPlan, workspace_root: Path) -> tuple[dict[s
         "actions": [],
     }
     actions: list[dict[str, Any]] = result["actions"]
-    working = staging_path(job.output)
+    working = staging_path(job.output, workspace_root)
     output_snapshot: Path | None = None
     output_published = False
     published_auxiliaries: list[tuple[Path, Path | None]] = []
@@ -2457,6 +2377,8 @@ def execute_plan(job: OfficeExecutionPlan, workspace_root: Path) -> tuple[dict[s
         _assert_backend_support(job, backend)
         if job.input is not None:
             shutil.copy2(job.input, working)
+            if job.input_sha256 is not None and office_file_digest(working) != job.input_sha256:
+                raise RuntimeError("PRECONDITION_FAILED: source changed while staging the inspected document")
 
         if backend == "officecli":
             _officecli_create(job, working, actions)
@@ -2464,6 +2386,13 @@ def execute_plan(job: OfficeExecutionPlan, workspace_root: Path) -> tuple[dict[s
             if backend != "nexa-openxml":
                 raise ValueError(f"backend {backend} cannot create {job.format} artifacts")
             _native_create(job, working, actions, workspace_root)
+            if len(job.operations) > 1:
+                # An accepted create + edit request must validate the final
+                # edits as part of this same unpublished candidate.
+                edits = replace(job, intent="edit_existing", operations=job.operations[1:])
+                result["changedElements"], authorized_parts = _native_operations(
+                    edits, working, actions, workspace_root
+                )
         elif backend == "windows-com":
             _windows_com_finalize(working, job.format, actions)
         else:
@@ -2517,7 +2446,7 @@ def execute_plan(job: OfficeExecutionPlan, workspace_root: Path) -> tuple[dict[s
                     }, ensure_ascii=False)
                 )
 
-        with tempfile.TemporaryDirectory(prefix=".nexa-office-job-", dir=job.output.parent) as tmp:
+        with tempfile.TemporaryDirectory(prefix="validation-", dir=office_scratch(workspace_root)) as tmp:
             temporary_root = Path(tmp)
             contract = _contract_path(job, temporary_root, workspace_root)
             if contract is not None and job.format == "xlsx":
@@ -2542,7 +2471,7 @@ def execute_plan(job: OfficeExecutionPlan, workspace_root: Path) -> tuple[dict[s
             result["validation"] = json.loads(validation_output)
 
             if job.render_policy != "none":
-                render_dir = job.output.parent / f"{job.output.stem}-rendered"
+                render_dir = office_evidence_path(job.output, workspace_root, "-rendered")
                 if backend == "windows-com":
                     native_renderer = {
                         "docx": _windows_com_render_docx,
@@ -2589,7 +2518,7 @@ def execute_plan(job: OfficeExecutionPlan, workspace_root: Path) -> tuple[dict[s
 
         staged_xlsx_qa = working.with_suffix(".xlsx.qa.json")
         if job.format == "xlsx" and staged_xlsx_qa.exists():
-            final_xlsx_qa = job.output.with_suffix(".xlsx.qa.json")
+            final_xlsx_qa = office_evidence_path(job.output, workspace_root, ".xlsx.qa.json")
             qa_payload = json.loads(staged_xlsx_qa.read_text(encoding="utf-8"))
             qa_payload["path"] = str(job.output)
             qa_payload["qaPath"] = str(final_xlsx_qa)
@@ -2597,6 +2526,8 @@ def execute_plan(job: OfficeExecutionPlan, workspace_root: Path) -> tuple[dict[s
             write_artifact_manifest(final_xlsx_qa, qa_payload, workspace_root)
             published_auxiliaries.append((final_xlsx_qa, auxiliary_snapshot))
             staged_xlsx_qa.unlink(missing_ok=True)
+            result = _replace_path_strings(result, staged_xlsx_qa, final_xlsx_qa)
+            result["qaPath"] = str(final_xlsx_qa)
 
         if job.format == "pptx" and job.intent == "create_new" and job.operations:
             operation = job.operations[0]

@@ -144,6 +144,7 @@ impl PythonCommand {
         // request paths while making a second transcode appear to repair them.
         cmd.args(&self.prefix_args)
             .env("PYTHONUTF8", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("PYTHONIOENCODING", "utf-8");
         apply_quiet_command_options(&mut cmd);
         cmd
@@ -168,6 +169,73 @@ pub struct OfficeArtifactExecution {
     pub stderr: String,
 }
 
+/// One host-owned scratch directory per engine process. Keep it on the
+/// workspace volume so a validated artifact can be published by rename.
+struct OfficeScratch(Option<tempfile::TempDir>);
+
+fn plain_office_directory(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    meta.is_dir() && !meta.is_symlink() && path.canonicalize().is_ok_and(|real| real == path)
+}
+
+impl OfficeScratch {
+    fn attach(command: &mut tokio::process::Command, workspace: &Path) -> Result<Self, CoreError> {
+        let mut parent = workspace.canonicalize()?;
+        for name in [".nexa", "tmp"] {
+            parent.push(name);
+            match std::fs::create_dir(&parent) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+            if !plain_office_directory(&parent) {
+                return Err(CoreError::InvalidInput(
+                    "Unsafe Office scratch directory".into(),
+                ));
+            }
+        }
+        let job = tempfile::Builder::new()
+            .prefix("office-")
+            .tempdir_in(parent)?;
+        if !plain_office_directory(job.path()) {
+            let _ = job.keep();
+            return Err(CoreError::InvalidInput(
+                "Office scratch directory changed".into(),
+            ));
+        }
+        for name in ["NEXA_OFFICE_SCRATCH", "TEMP", "TMP", "TMPDIR"] {
+            command.env(name, job.path());
+        }
+        Ok(Self(Some(job)))
+    }
+}
+
+impl Drop for OfficeScratch {
+    fn drop(&mut self) {
+        let Some(job) = self.0.take() else {
+            return;
+        };
+        // Only retire this invocation's directory. Never enumerate sibling
+        // jobs, follow a replaced parent or remove a user-named script.
+        if !job.path().ancestors().take(3).all(plain_office_directory) {
+            let _ = job.keep();
+            return;
+        }
+        if let Err(error) = job.close() {
+            tracing::warn!("Office scratch cleanup failed: {error}");
+        }
+    }
+}
+
 async fn run_python_with_input(
     python: &PythonCommand,
     args: &[String],
@@ -186,18 +254,28 @@ async fn run_python_with_input(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(root) = integrity_root {
+    command.env_remove("NEXA_OFFICE_SCRATCH");
+    let _scratch = if let Some(root) = integrity_root {
         command.env("NEXA_OFFICE_INTEGRITY_ROOT", root);
-    }
-    let mut child = command
-        .spawn()
+        if args.windows(2).any(|pair| {
+            pair[0] == "--action" && matches!(pair[1].as_str(), "execute" | "decide" | "restore")
+        }) {
+            Some(OfficeScratch::attach(&mut command, cwd)?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let (mut child, _tree) = crate::managed_process::spawn(&mut command)
         .map_err(|error| CoreError::Internal(format!("Office artifact engine failed: {error}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input.as_bytes()).await.map_err(|error| {
-            CoreError::Internal(format!("Office artifact stdin failed: {error}"))
-        })?;
-    }
-    tokio::time::timeout(timeout, child.wait_with_output())
+    let exchange = async move {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input.as_bytes()).await?;
+        }
+        child.wait_with_output().await
+    };
+    tokio::time::timeout(timeout, exchange)
         .await
         .map_err(|_| {
             CoreError::Internal(format!(
@@ -636,8 +714,10 @@ pub fn configure_bundled_pptxgenjs_runtime(
             })?;
         verify_pptxgenjs_runtime(&destination, &installed_manifest)?;
     } else {
-        let staging = parent.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&staging).map_err(CoreError::Io)?;
+        let scratch = tempfile::Builder::new()
+            .prefix(".staging-")
+            .tempdir_in(&parent)?;
+        let staging = scratch.path();
         for file in &manifest.files {
             let relative = checked_runtime_relative_path(&file.path)?;
             let target = staging.join(&relative);
@@ -648,8 +728,9 @@ pub fn configure_bundled_pptxgenjs_runtime(
         }
         std::fs::copy(&manifest_path, staging.join("runtime-manifest.json"))
             .map_err(CoreError::Io)?;
-        verify_pptxgenjs_runtime(&staging, &manifest)?;
-        std::fs::rename(&staging, &destination).map_err(CoreError::Io)?;
+        verify_pptxgenjs_runtime(staging, &manifest)?;
+        std::fs::rename(staging, &destination).map_err(CoreError::Io)?;
+        let _ = scratch.keep();
     }
 
     let node = destination.join(checked_runtime_relative_path(&manifest.node_file)?);
@@ -1225,18 +1306,44 @@ print(request['text'], file=sys.stderr)
             return;
         };
         let root = tempfile::tempdir().unwrap();
-        let args = vec!["-c".to_string(), "import time; time.sleep(5)".to_string()];
+        let args = vec![
+            "-c".to_string(),
+            "import time; time.sleep(5)".to_string(),
+            "--action".to_string(),
+            "execute".to_string(),
+        ];
         let error = run_python_with_input(
             &python,
             &args,
             root.path(),
             "",
             Duration::from_millis(25),
-            None,
+            Some(root.path()),
         )
         .await
         .unwrap_err();
         assert!(error.to_string().contains("watchdog"));
+        assert_eq!(
+            std::fs::read_dir(root.path().join(".nexa/tmp"))
+                .unwrap()
+                .count(),
+            0,
+        );
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn office_scratch_refuses_redirected_private_state() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = root.path().join(".nexa");
+        #[cfg(windows)]
+        junction::create(outside.path(), &link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        let mut command = tokio::process::Command::new("unused");
+        assert!(OfficeScratch::attach(&mut command, root.path()).is_err());
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 
     #[test]

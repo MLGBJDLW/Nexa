@@ -1,6 +1,6 @@
 {
   "name": "office_artifact",
-  "description": "Inspect, assess, create, edit, verify, publish, discard, or restore DOCX, XLSX, and PPTX artifacts through Nexa's transactional OfficeArtifactEngine. Inspect returns stable sheet, slide, and shape identifiers needed by typed edits. Prefer this over manually composing run_shell document pipelines. execute creates a validated candidate by default; decide publishes or discards that candidate; restore uses a receipt and refuses to overwrite newer work.",
+  "description": "Inspect, assess, create, edit, verify, publish, discard, or restore DOCX, XLSX, and PPTX through Nexa's OfficeArtifactEngine. Prefer this tool for Office files. Inspect returns stable sheet, slide and shape identifiers. Pass generated create.spec as an inline JSON object. The engine owns staging and evidence. Publish only the requested destination and omit delivery.manifest unless the user requests a separate report. Execute creates a validated candidate by default. Decide publishes or discards it. Restore checks the receipt and protects newer work.",
   "parameters": {
     "type": "object",
     "additionalProperties": false,
@@ -33,8 +33,8 @@
           "format": {"type": "string", "enum": ["docx", "xlsx", "pptx"]},
           "intent": {"type": "string", "enum": ["create", "modify", "verify"]},
           "source": {"type": "string"},
-          "destination": {"type": "string"},
-          "operations": {"type": "array", "items": {"type": "object"}, "description": "Closed format-discriminated typed operations. insert_field instructions are limited to PAGE, NUMPAGES, SECTIONPAGES, TOC, REF, and SEQ; unknown or misspelled fields fail at the Rust boundary."},
+          "destination": {"type": "string", "description": "Required for create and modify. To edit the original file, set destination equal to source after inspect and supply preconditions.sourceSha256. Use a separate path for a requested copy."},
+          "operations": {"type": "array", "items": {"type": "object"}, "description": "Operations run in order on one staged copy. Create starts with one create operation using an inline spec object or existing spec path. For simple Word content use body or inputMd. For modify use typed edits, never create. Replace uses find, replace and optional expectedMatches. Zero matches fail unless explicitly expected. DOCX tracked_replace can target scope body, table, header or footer. XLSX set_value uses sheet, cell and value. PPTX set_text uses slideId or slideIndex, shapeId or shapeName, text, optional paragraphIndex and expectedText. For PPTX tables use set_table_cell with the same targets, row, column, text and optional expectedText. All indexes are one-based."},
           "guarantees": {
             "type": "object",
             "additionalProperties": false,
@@ -62,12 +62,13 @@
             "additionalProperties": false,
             "properties": {
               "mode": {"type": "string", "enum": ["candidate", "publish"]},
-              "manifest": {"type": "string"}
+              "manifest": {"type": "string", "description": "Optional explicit export path for a user-requested manifest. Omit for ordinary document delivery."}
             }
           }
         },
         "required": ["requestVersion", "format", "intent", "operations"],
         "allOf": [
+          {"if": {"properties": {"intent": {"enum": ["create", "modify"]}}, "required": ["intent"]}, "then": {"required": ["destination"]}},
           {"if": {"properties": {"intent": {"enum": ["modify", "verify"]}}, "required": ["intent"]}, "then": {"required": ["source", "preconditions"], "properties": {"preconditions": {"required": ["sourceSha256"]}}}}
         ]
       },

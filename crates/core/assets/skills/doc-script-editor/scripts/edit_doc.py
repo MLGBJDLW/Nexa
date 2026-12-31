@@ -32,8 +32,15 @@ from typing import Any, TextIO
 from xml.etree import ElementTree as ET
 
 from office_artifact_runtime import (
+    MAX_XML_PART_BYTES,
     WORD_NS,
+    rich_text_replacement_fragments,
+    docx_text_groups,
     office_backend_statuses,
+    office_evidence_path,
+    office_file_digest,
+    package_text_groups,
+    office_scratch,
     publish_staged_artifact,
     scan_ooxml_risks,
     staging_path,
@@ -636,48 +643,19 @@ def _docx_group_scope(part_name: str, paragraph: Any) -> str:
     return "body"
 
 
-def _docx_text_groups(doc, scopes: set[str] | None = None) -> list[dict[str, Any]]:
-    from docx.oxml.ns import qn  # type: ignore
-
-    groups: list[dict[str, Any]] = []
-    seen_roots: set[int] = set()
-    for part in doc.part.package.parts:
-        root = getattr(part, "element", None)
-        if root is None:
-            root = getattr(part, "_element", None)
-        if root is None or id(root) in seen_roots:
-            continue
-        seen_roots.add(id(root))
-        part_name = str(getattr(part, "partname", ""))
-        for paragraph in root.iter(qn("w:p")):
-            nodes = list(paragraph.iter(qn("w:t")))
-            if nodes:
-                scope = _docx_group_scope(part_name, paragraph)
-                if scopes is None or scope in scopes:
-                    groups.append({
-                        "scope": scope,
-                        "part": part_name,
-                        "nodes": nodes,
-                    })
-    return groups
+def _docx_text_groups(root: Any, part_name: str, scopes: set[str] | None) -> Iterator[tuple[str, list[Any]]]:
+    for paragraph in root.iter(WORD_NS + "p"):
+        scope = _docx_group_scope(part_name, paragraph)
+        if scopes is None or scope in scopes:
+            for nodes in docx_text_groups(paragraph):
+                yield scope, nodes
 
 
-def _docx_run_signature(node: Any) -> tuple[str, bool]:
-    run = node.getparent() if hasattr(node, "getparent") else None
-    properties = ""
-    if run is not None:
-        for child in run:
-            if child.tag.rsplit("}", 1)[-1] == "rPr":
-                properties = str(getattr(child, "xml", ""))
-                break
-    hyperlink = False
-    parent = run.getparent() if run is not None and hasattr(run, "getparent") else None
-    while parent is not None:
-        if parent.tag.rsplit("}", 1)[-1] == "hyperlink":
-            hyperlink = True
-            break
-        parent = parent.getparent() if hasattr(parent, "getparent") else None
-    return properties, hyperlink
+def _docx_run_signature(node: Any) -> bytes:
+    from lxml import etree
+
+    properties = node.getparent().find(WORD_NS + "rPr")
+    return etree.tostring(properties, with_tail=False) if properties is not None else b""
 
 
 def _assert_docx_container_compatible(
@@ -686,7 +664,7 @@ def _assert_docx_container_compatible(
     occurrence: int | None,
     allow_style_merge: bool,
 ) -> None:
-    if allow_style_merge:
+    if allow_style_merge or len(nodes) <= 1:
         return
     fragments = [node.text or "" for node in nodes]
     combined = "".join(fragments)
@@ -695,27 +673,28 @@ def _assert_docx_container_compatible(
     for fragment in fragments:
         starts.append(cursor)
         cursor += len(fragment)
-    matches: list[tuple[int, int]] = []
     cursor = 0
+    match_number = 0
     while True:
         start = combined.find(find, cursor)
         if start < 0:
             break
-        matches.append((start, start + len(find)))
         cursor = start + len(find)
-    selected = matches if occurrence is None else (
-        [matches[occurrence - 1]] if 1 <= occurrence <= len(matches) else []
-    )
-    for start, end in selected:
+        match_number += 1
+        if occurrence is not None and occurrence != match_number:
+            continue
         start_index = max(0, bisect_right(starts, start) - 1)
-        end_index = max(0, bisect_right(starts, end - 1) - 1)
+        end_index = max(0, bisect_right(starts, cursor - 1) - 1)
+        if start_index == end_index:
+            continue
         signatures = {
             _docx_run_signature(nodes[index])
             for index in range(start_index, end_index + 1)
+            if fragments[index]
         }
         if len(signatures) > 1:
             _die(
-                "CONTAINER_BOUNDARY: replacement crosses incompatible run style or hyperlink boundaries; "
+                "CONTAINER_BOUNDARY: replacement crosses incompatible run styles; "
                 "target a narrower span or explicitly pass --allow-style-merge",
                 1,
             )
@@ -740,135 +719,89 @@ def _replace_docx(
     allow_style_merge: bool = False,
 ) -> int:
     try:
-        import docx  # type: ignore
+        from lxml import etree
     except ImportError:
         _missing("python-docx")
-    working = path if dry_run else _staged_copy(path)
-    doc = docx.Document(str(working))
-    groups = _docx_text_groups(doc, scopes)
-    before_lines = [
-        f"[{group['scope']}] " + "".join(node.text or "" for node in group["nodes"])
-        for group in groups
-    ]
-    group_counts = [
-        _replace_across_text_nodes(group["nodes"], find, replace, apply=False)
-        for group in groups
-    ]
-    count = sum(group_counts)
-    if expected_count is not None and count != expected_count and not dry_run:
-        working.unlink(missing_ok=True)
-    _assert_expected_match_count(count, expected_count)
-    if occurrence is not None and not 1 <= occurrence <= count:
-        if not dry_run:
+    if not find:
+        _die("ERROR: --find is required", 3)
+    # The strict verifier walks package order too. Do not round-trip the whole
+    # file through a document object: charts, field codes, unedited stories,
+    # macro/template types and custom extensions must retain their exact bytes.
+    count = 0
+    before_lines: list[str] = []
+    after_lines: list[str] = []
+    changes: dict[str, bytes] = {}
+    parser = etree.XMLParser(load_dtd=False, resolve_entities=False, no_network=True)
+    with zipfile.ZipFile(path) as archive:
+        for info in archive.infolist():
+            name = info.filename
+            if not re.fullmatch(r"word/(?:document|header\d*|footer\d*|comments|footnotes|endnotes)\.xml", name):
+                continue
+            if info.file_size > MAX_XML_PART_BYTES:
+                _die(f"ERROR: Word XML part exceeds the package budget: {name}")
+            root = etree.fromstring(archive.read(info), parser)
+            if root.getroottree().docinfo.doctype:
+                _die("ERROR: DTD declarations are unsupported in Word parts")
+            changed = False
+            for scope, nodes in _docx_text_groups(root, name, scopes):
+                fragments = [node.text or "" for node in nodes]
+                source = "".join(fragments)
+                matches = source.count(find)
+                local = occurrence - count if occurrence is not None else None
+                count += matches
+                selected = matches and (local is None or 1 <= local <= matches)
+                updated = fragments
+                if selected:
+                    _assert_docx_container_compatible(nodes, find, local, allow_style_merge)
+                    updated, _ = rich_text_replacement_fragments(fragments, find, replace, local)
+                    for node, previous, text in zip(nodes, fragments, updated, strict=True):
+                        if text == previous:
+                            continue
+                        changed = True
+                        node.text = text
+                        if text[:1].isspace() or text[-1:].isspace():
+                            node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                if dry_run:
+                    before_lines.append(f"[{scope}] {source}")
+                    after_lines.append(f"[{scope}] " + "".join(updated))
+            if changed and not dry_run:
+                changes[name] = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+        _assert_expected_match_count(count, expected_count)
+        if not dry_run and count == 0 and expected_count is None:
+            _die("PRECONDITION_FAILED: no matching text was found", 1)
+        if occurrence is not None and not 1 <= occurrence <= count:
+            _die(f"PRECONDITION_FAILED: occurrence {occurrence} is outside 1..{count}", 1)
+        if dry_run:
+            diff = difflib.unified_diff(
+                before_lines, after_lines,
+                fromfile=str(path), tofile=f"{path} (preview)", lineterm="",
+            )
+            sys.stdout.write("\n".join(diff) + "\n")
+            print(f"\n[DRY-RUN] matches: {count}")
+            return 0
+        if not changes:
+            print(json.dumps({"replaced": 0, "path": str(path), "matches": count}))
+            return 0
+        working = staging_path(path)
+        try:
+            with zipfile.ZipFile(working, "w") as output:
+                output.comment = archive.comment
+                for info in archive.infolist():
+                    if info.filename in changes:
+                        output.writestr(info, changes[info.filename])
+                    else:
+                        with archive.open(info) as old, output.open(info, "w") as new:
+                            shutil.copyfileobj(old, new)
+        except BaseException:
             working.unlink(missing_ok=True)
-        _die(f"PRECONDITION_FAILED: occurrence {occurrence} is outside 1..{count}", 1)
-    if not dry_run and count:
-        global_start = 1
-        for group, group_count in zip(groups, group_counts, strict=True):
-            local_occurrence = None
-            should_apply = occurrence is None
-            if occurrence is not None and global_start <= occurrence < global_start + group_count:
-                local_occurrence = occurrence - global_start + 1
-                should_apply = True
-            if should_apply and group_count:
-                _assert_docx_container_compatible(
-                    group["nodes"],
-                    find,
-                    local_occurrence,
-                    allow_style_merge,
-                )
-                _replace_across_text_nodes(
-                    group["nodes"],
-                    find,
-                    replace,
-                    apply=True,
-                    occurrence=local_occurrence,
-                )
-            global_start += group_count
-    if dry_run:
-        after_lines = [line.replace(find, replace) for line in before_lines]
-        diff = difflib.unified_diff(
-            before_lines, after_lines,
-            fromfile=str(path), tofile=f"{path} (preview)", lineterm="",
-        )
-        sys.stdout.write("\n".join(diff) + "\n")
-        print(f"\n[DRY-RUN] matches: {count}")
-        return 0
-    if count == 0:
-        working.unlink(missing_ok=True)
-        print(f"replaced 0 occurrence(s) in {path}")
-        return 0
-    doc.save(str(working))
-    snapshot, validation = _publish_edit(working, path)
-    print(json.dumps({
-        "replaced": count,
-        "path": str(path),
-        "snapshot": str(snapshot) if snapshot else None,
-        "validation": validation,
-    }, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _pptx_text_groups(prs) -> list[list[Any]]:
-    drawing_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
-    paragraph_tag = f"{{{drawing_ns}}}p"
-    text_tag = f"{{{drawing_ns}}}t"
-    groups: list[list[Any]] = []
-    seen_roots: set[int] = set()
-    for part in prs.part.package.iter_parts():
-        root = getattr(part, "element", None)
-        if root is None:
-            root = getattr(part, "_element", None)
-        if root is None or id(root) in seen_roots:
-            continue
-        seen_roots.add(id(root))
-        for paragraph in root.iter(paragraph_tag):
-            nodes = list(paragraph.iter(text_tag))
-            if nodes:
-                groups.append(nodes)
-    return groups
-
-
-def _replace_pptx(
-    path: Path,
-    find: str,
-    replace: str,
-    dry_run: bool,
-    expected_count: int | None = None,
-) -> int:
+            raise
     try:
-        from pptx import Presentation  # type: ignore
-    except ImportError:
-        _missing("python-pptx")
-    working = path if dry_run else _staged_copy(path)
-    prs = Presentation(str(working))
-    groups = _pptx_text_groups(prs)
-    before_lines = ["".join(node.text or "" for node in nodes) for nodes in groups]
-    count = sum(_replace_across_text_nodes(nodes, find, replace, apply=False) for nodes in groups)
-    if expected_count is not None and count != expected_count and not dry_run:
+        snapshot, validation = _publish_edit(working, path)
+    finally:
         working.unlink(missing_ok=True)
-    _assert_expected_match_count(count, expected_count)
-    if not dry_run and count:
-        for nodes in groups:
-            _replace_across_text_nodes(nodes, find, replace, apply=True)
-    if dry_run:
-        before = "\n".join(before_lines)
-        after = before.replace(find, replace)
-        diff = difflib.unified_diff(
-            before.splitlines(), after.splitlines(),
-            fromfile=str(path), tofile=f"{path} (preview)", lineterm="",
-        )
-        sys.stdout.write("\n".join(diff) + "\n")
-        print(f"\n[DRY-RUN] matches: {count}")
-        return 0
-    if count == 0:
-        working.unlink(missing_ok=True)
-        print(f"replaced 0 occurrence(s) in {path}")
-        return 0
-    prs.save(str(working))
-    snapshot, validation = _publish_edit(working, path)
     print(json.dumps({
-        "replaced": count,
+        "replaced": 1 if occurrence is not None else count,
+        "matches": count,
         "path": str(path),
         "snapshot": str(snapshot) if snapshot else None,
         "validation": validation,
@@ -876,105 +809,96 @@ def _replace_pptx(
     return 0
 
 
-def _replace_xlsx(
+def _replace_package_text(
     path: Path,
     find: str,
     replace: str,
     dry_run: bool,
-    expected_count: int | None = None,
+    expected_count: int | None,
+    artifact_format: str,
 ) -> int:
-    spreadsheet_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    text_tag = f"{{{spreadsheet_ns}}}t"
-    container_tags = {
-        f"{{{spreadsheet_ns}}}si",
-        f"{{{spreadsheet_ns}}}is",
-        f"{{{spreadsheet_ns}}}comment",
-    }
-    scalar_tags = {
-        f"{{{spreadsheet_ns}}}f",
-        f"{{{spreadsheet_ns}}}definedName",
-    }
-    editable_parts = (
-        "xl/sharedStrings.xml",
-        "xl/workbook.xml",
-        "xl/worksheets/",
-        "xl/comments",
+    from lxml import etree
+
+    parts = (
+        ("ppt/slides/", "ppt/notesSlides/", "ppt/comments/")
+        if artifact_format == "pptx"
+        else ("xl/sharedStrings.xml", "xl/workbook.xml", "xl/worksheets/", "xl/comments")
     )
     before_lines: list[str] = []
     after_lines: list[str] = []
     count = 0
-    staged = _staged_copy(path) if not dry_run else None
-    source = staged or path
-    repacked = staging_path(source) if not dry_run else None
+    staged = staging_path(path) if not dry_run else None
     try:
-        with zipfile.ZipFile(source) as archive:
-            destination = zipfile.ZipFile(repacked, "w") if repacked is not None else None
+        with zipfile.ZipFile(path) as archive:
+            destination = zipfile.ZipFile(staged, "w") if staged is not None else None
             try:
+                if destination is not None:
+                    destination.comment = archive.comment
                 for info in archive.infolist():
-                    data = archive.read(info.filename)
-                    if info.filename.startswith(editable_parts) and info.filename.endswith(".xml"):
-                        root = ET.fromstring(data)
-                        groups: list[list[Any]] = []
-                        part_matches = 0
-                        for element in root.iter():
-                            if element.tag in container_tags:
-                                nodes = list(element.iter(text_tag))
-                                if nodes:
-                                    groups.append(nodes)
-                            elif element.tag in scalar_tags:
-                                groups.append([element])
-                        for nodes in groups:
-                            before = "".join(node.text or "" for node in nodes)
-                            matches = _replace_across_text_nodes(
-                                nodes, find, replace, apply=not dry_run
-                            )
-                            if matches:
-                                count += matches
-                                part_matches += matches
-                                before_lines.append(f"{info.filename}: {before}")
-                                after_lines.append(
-                                    f"{info.filename}: {before.replace(find, replace)}"
-                                )
-                        if not dry_run and part_matches:
-                            data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+                    if not info.filename.startswith(parts) or not info.filename.endswith(".xml"):
+                        if destination is not None:
+                            with archive.open(info) as source, destination.open(info, "w") as output:
+                                shutil.copyfileobj(source, output)
+                        continue
+                    data = archive.read(info)
+                    root = etree.fromstring(data, parser=etree.XMLParser(
+                        resolve_entities=False, load_dtd=False, no_network=True, strip_cdata=False,
+                    ))
+                    modified = False
+                    for nodes in package_text_groups(artifact_format, root):
+                        fragments = [node.text or "" for node in nodes]
+                        updated, matches = rich_text_replacement_fragments(fragments, find, replace, None)
+                        count += matches
+                        if not matches:
+                            continue
+                        if dry_run:
+                            before_lines.append(f"{info.filename}: {''.join(fragments)}")
+                            after_lines.append(f"{info.filename}: {''.join(updated)}")
+                            continue
+                        for node, old, new in zip(nodes, fragments, updated, strict=True):
+                            if old != new:
+                                modified = True
+                                node.text = new
+                                if artifact_format == "xlsx" and node.tag.endswith("}t") and new.strip() != new:
+                                    node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
                     if destination is not None:
+                        if modified:
+                            data = etree.tostring(root, encoding="utf-8", xml_declaration=True)
                         destination.writestr(info, data)
             finally:
                 if destination is not None:
                     destination.close()
-        if not dry_run and repacked is not None and staged is not None:
-            os.replace(repacked, staged)
-    except Exception:
-        if repacked is not None:
-            repacked.unlink(missing_ok=True)
+        _assert_expected_match_count(count, expected_count)
+        if dry_run:
+            diff = difflib.unified_diff(
+                before_lines, after_lines,
+                fromfile=str(path), tofile=f"{path} (preview)", lineterm="",
+            )
+            sys.stdout.write("\n".join(diff) + "\n")
+            print(f"\n[DRY-RUN] matches: {count}")
+            return 0
+        if not count and expected_count is None:
+            _die("PRECONDITION_FAILED: no matching text was found", 1)
+        snapshot, validation = _publish_edit(staged, path) if count and find != replace else (None, None)
+        print(json.dumps({
+            "replaced": count,
+            "path": str(path),
+            "snapshot": str(snapshot) if snapshot else None,
+            "preservationRisk": scan_ooxml_risks(path),
+            "validation": validation,
+        }, ensure_ascii=False, indent=2))
+        return 0
+    finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
-        raise
-    if dry_run:
-        _assert_expected_match_count(count, expected_count)
-        diff = difflib.unified_diff(
-            before_lines, after_lines,
-            fromfile=str(path), tofile=f"{path} (preview)", lineterm="",
-        )
-        sys.stdout.write("\n".join(diff) + "\n")
-        print(f"\n[DRY-RUN] matches: {count}")
-        return 0
-    if expected_count is not None and count != expected_count:
-        staged.unlink(missing_ok=True)
-        _assert_expected_match_count(count, expected_count)
-    if count == 0:
-        staged.unlink(missing_ok=True)
-        print(f"replaced 0 occurrence(s) in {path}")
-        return 0
-    snapshot, validation = _publish_edit(staged, path)
-    print(json.dumps({
-        "replaced": count,
-        "path": str(path),
-        "snapshot": str(snapshot) if snapshot else None,
-        "preservationRisk": scan_ooxml_risks(path),
-        "validation": validation,
-    }, ensure_ascii=False, indent=2))
-    return 0
+
+
+def _replace_pptx(path: Path, find: str, replace: str, dry_run: bool, expected_count: int | None = None) -> int:
+    return _replace_package_text(path, find, replace, dry_run, expected_count, "pptx")
+
+
+def _replace_xlsx(path: Path, find: str, replace: str, dry_run: bool, expected_count: int | None = None) -> int:
+    return _replace_package_text(path, find, replace, dry_run, expected_count, "xlsx")
 
 
 def cmd_replace(args: argparse.Namespace) -> int:
@@ -983,7 +907,7 @@ def cmd_replace(args: argparse.Namespace) -> int:
         _die("ERROR: --find is required", 3)
     expected_sha256 = getattr(args, "expected_sha256", None)
     if expected_sha256:
-        actual_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        actual_sha256 = office_file_digest(path)
         if actual_sha256.lower() != str(expected_sha256).lower():
             _die(
                 "PRECONDITION_FAILED: artifact SHA-256 changed since it was inspected "
@@ -1083,7 +1007,7 @@ def cmd_secure_redact(args: argparse.Namespace) -> int:
     replacement = args.replace if args.replace is not None else "[REDACTED]"
     expected_sha256 = getattr(args, "expected_sha256", None)
     if expected_sha256:
-        actual_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        actual_sha256 = office_file_digest(path)
         if actual_sha256.lower() != str(expected_sha256).lower():
             _die(
                 "PRECONDITION_FAILED: artifact SHA-256 changed since it was inspected "
@@ -1514,7 +1438,7 @@ def cmd_create_xlsx(args: argparse.Namespace) -> int:
         raise
     finally:
         staged.unlink(missing_ok=True)
-    final_qa = path.with_suffix(".xlsx.qa.json")
+    final_qa = office_evidence_path(path, Path.cwd(), ".xlsx.qa.json")
     result["path"] = str(path)
     result["qaPath"] = str(final_qa)
     result["artifact"] = {
@@ -1912,7 +1836,7 @@ def _render_xlsx_surfaces(
         _missing("openpyxl")
     surfaces = _xlsx_render_surfaces(path, selection)
     records: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix=".nexa-xlsx-render-", dir=path.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix="xlsx-render-", dir=office_scratch(Path.cwd())) as tmp:
         temporary_root = Path(tmp)
         for index, sheet_name in enumerate(surfaces, start=1):
             workbook = openpyxl.load_workbook(str(path), data_only=False, keep_links=True)
@@ -2095,7 +2019,7 @@ def cmd_recalc_xlsx(args: argparse.Namespace) -> int:
 
     formula_inventory_before = inspect_formula_inventory(path)
     before_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-    with tempfile.TemporaryDirectory(prefix=".nexa-recalc-", dir=path.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix="recalc-", dir=office_scratch(Path.cwd())) as tmp:
         root = Path(tmp)
         source_dir = root / "source"
         output_dir = root / "output"
@@ -3077,7 +3001,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.set_defaults(func=cmd_check)
 
     p_rep = sub.add_parser("replace", help="Replace text (docx/pptx/xlsx)")
-    p_rep.add_argument("--find", required=True)
     p_rep.add_argument("--replace", default="")
     p_rep.add_argument("--dry-run", action="store_true")
     p_rep.add_argument("--expected-sha256", default=None, help="Fail if the artifact changed since inspection")
@@ -3088,7 +3011,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.set_defaults(func=cmd_replace)
 
     p_red = sub.add_parser("redact", help="Redact text (docx/pptx/xlsx)")
-    p_red.add_argument("--find", required=True)
     p_red.add_argument("--replace", default=None)
     p_red.add_argument("--dry-run", action="store_true")
     p_red.add_argument("--expected-sha256", default=None, help="Fail if the artifact changed since inspection")
@@ -3102,7 +3024,10 @@ def build_parser() -> argparse.ArgumentParser:
         "secure_redact",
         help="Redact DOCX package text and prove the original is absent; fail on uninspectable media/embeddings",
     )
-    p_secure_red.add_argument("--find", required=True)
+    for edit in (p_rep, p_red, p_secure_red):
+        target = edit.add_mutually_exclusive_group(required=True)
+        target.add_argument("--find")
+        target.add_argument("--text-stdin", action="store_true", help="Read find and optional replace as a JSON object from stdin")
     p_secure_red.add_argument("--replace", default="[REDACTED]")
     p_secure_red.add_argument("--expected-count", type=int, default=None)
     p_secure_red.add_argument("--expected-sha256", default=None)
@@ -3221,6 +3146,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if getattr(args, "text_stdin", False):
+            payload = json.load(sys.stdin)
+            if not isinstance(payload, dict) or not isinstance(payload.get("find"), str):
+                _die("ERROR: text input requires a find string", 3)
+            args.find = payload["find"]
+            if "replace" in payload:
+                if not isinstance(payload["replace"], str):
+                    _die("ERROR: replace must be a string", 3)
+                args.replace = payload["replace"]
         return args.func(args)
     except SystemExit:
         raise
