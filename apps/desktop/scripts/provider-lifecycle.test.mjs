@@ -232,8 +232,10 @@ test('aggregator availability follows current endpoint evidence and announced re
     ['meta-llama/llama-3.2-1b-instruct', '2026-11-20', 'removed'],
     ['meta-llama/llama-3.2-3b-instruct', undefined, 'active'],
     ['mistralai/mistral-medium-3-5', undefined, 'active'],
-    ['mistralai/codestral-2508', '2026-12-31', 'deprecated'],
+    ['mistralai/codestral-2508', '2026-12-31', 'removed'],
     ['openai/gpt-4o-2024-05-13', '2027-01-13', 'deprecated'],
+    ['microsoft/phi-4', '2026-12-31', 'removed'],
+    ...['openai/gpt-5.4-nano','openai/gpt-5.3-codex','openai/gpt-5.1'].map(id => [id,'2027-04-01','deprecated']),
   ]) {
     const m = provider('openrouter').models.find(m => m.id === id);
     assert.equal(m.status, status);

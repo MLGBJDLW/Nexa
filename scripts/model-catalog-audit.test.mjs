@@ -186,6 +186,7 @@ const liveRouter = [
   { id: 'qwen-audio-4.0-realtime-preview' },
   { id: 'qwen-audio-4-live' },
   { id: 'qwen-audio-4-asr-streaming' },
+  { id: 'qwen-audio-4-asr' },
   { id: 'qwen-audio-4-tts' },
   { id: 'qwen-audio-3.0-realtime-flash' },
   { id: 'qwen3.5-omni-flash-realtime-2026-03-15' },
@@ -691,8 +692,8 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     ['codebuddy-code', '2.192.0', 'npx', '@tencent-ai/codebuddy-code'],
     ['codex-acp', '2.18.0', 'codex-acp', '@agentclientprotocol/codex-acp'],
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.35.0', 'qwen', '@qwen-code/qwen-code'],
-    ['qoder', '1.2.8', 'npx', '@qoder-ai/qodercli'],
+    ['qwen-code', '0.35.1', 'qwen', '@qwen-code/qwen-code'],
+    ['qoder', '1.2.9', 'npx', '@qoder-ai/qodercli'],
     ['minimax-code', '0.9.4', 'npx', '@minimax-ai/code-acp'],
   ]) {
     const row = agents.find(item => item.registryId === id);
@@ -744,11 +745,28 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
   }
   const grok = agents.find(row => row.registryId === 'grok-build');
-  assert.equal(grok.registryVersion, '1.0.122');
-  assert.equal(grok.distribution.npx.package, '@xai-official/grok@1.0.122');
+  assert.equal(grok.registryVersion, '1.0.124');
+  assert.equal(grok.distribution.npx.package, '@xai-official/grok@1.0.124');
   assert.deepEqual(grok.args, ['--yes', grok.distribution.npx.package, 'agent', 'stdio']);
 }
 
+// Exact reviewed pins retain invocation and six publisher digests.
+{
+  const droid = agents.find(row => row.registryId === 'factory-droid');
+  assert.equal(droid.distribution.npx.package, 'droid@1.44.1');
+  assert.deepEqual(droid.args, ['--yes','droid@1.44.1','exec','--output-format','acp-daemon']);
+  assert.equal(droid.distribution.npx.env.DROID_DISABLE_AUTO_UPDATE, 'true');
+  const fast = agents.find(row => row.registryId === 'fast-agent');
+  assert.equal(fast.distribution.uvx.package, 'fast-agent-acp==0.11.10');
+  assert.deepEqual(fast.args,['fast-agent-acp==0.11.10','-x']);
+  const vibe = agents.find(row=>row.registryId==='mistral-vibe');
+  assert.equal(vibe.registryVersion, '3.2.10');
+  assert.equal(Object.keys(vibe.distribution.binary).length, 6);
+  for (const artifact of Object.values(vibe.distribution.binary)) {
+    assert.ok(artifact.archive.includes('/v3.2.10/'));
+    assert.match(artifact.sha256,/^[a-f0-9]{64}$/);
+  }
+}
 // ACP releases retain exact launch and platform distribution contracts.
 {
   const kimi = agents.find(row => row.registryId === 'kimi-code');

@@ -153,9 +153,10 @@
     "apiStyle": "dashscope_audio_asr",
     "requiresApiKey": true,
     "baseUrl": "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
-    "description": "Qwen Audio recording transcription over HTTP. Managed recordings are split into bounded audio segments.",
+    "description": "Qwen Audio recording transcription over HTTP. Audio 4 needs a Beijing, Singapore or Frankfurt workspace HTTP URL. Managed recordings are split into bounded audio segments.",
     "transcription": {"audioInput": "completeFile", "transcriptDelivery": "finalOnly", "interimSemantics": "none", "finalization": "endOfFile", "transport": "httpJson", "sampleRateHz": 16000, "engineStreamingCapable": true},
     "models": [
+      {"id": "qwen-audio-4-asr", "name": "Qwen Audio 4 ASR (Recording)", "source": "official", "productReadiness": "known", "recommended": false, "regions": ["cn-beijing", "ap-southeast-1", "eu-central-1"], "lastVerifiedAt": "2027-01-01", "documentationRef": "https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api"},
       {"id": "qwen-audio-3.1-asr-flash", "name": "Qwen Audio 3.1 ASR Flash", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-09-29"},
       {"id": "qwen-audio-3.0-asr-flash", "name": "Qwen Audio 3.0 ASR Flash", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-09-29"},
       {"id": "qwen-audio-3.1-understanding", "name": "Qwen Audio 3.1 Understanding (Transcription)", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-12-11", "documentationRef": "https://help.aliyun.com/en/model-studio/qwen-audio-understanding-http-api"}

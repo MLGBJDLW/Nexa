@@ -104,6 +104,7 @@ function dashScopeRegion(baseUrl: string): string | null {
 }
 
 export const QWEN_ASR_WORKSPACE_EXAMPLE = 'https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference';
+export const QWEN_FILE_ASR_WORKSPACE_EXAMPLE = 'https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
 
 /** The phone accepts dedicated keys only for an official workspace. Desktop
  * also permits separately configured, compatible gateways. */
@@ -132,8 +133,26 @@ function qwen4Endpoint(baseUrl?: string | null): boolean {
   }
 }
 
+/** Model-specific recording route; do not confuse it with streaming ASR. */
+export function qwen4FileAsrEndpoint(baseUrl?: string | null): boolean {
+  if (!baseUrl) return false;
+  try {
+    const url = new URL(baseUrl);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return false;
+    const host = url.hostname.replace(/\.+$/, '');
+    if (!(host === 'maas.aliyuncs.com' || host.endsWith('.maas.aliyuncs.com') || host.endsWith('.dashscope.aliyuncs.com')
+      || (host.startsWith('dashscope') && host.endsWith('.aliyuncs.com')))) return true;
+    if (!['/api/v1/services/aigc/multimodal-generation', '/api/v1/services/aigc/multimodal-generation/generation'].includes(url.pathname.replace(/\/+$/, ''))) return false;
+    url.pathname = '/compatible-mode/v1';
+    return ['cn-beijing', 'ap-southeast-1', 'eu-central-1'].includes(alibabaWorkspaceRegion(url.href) ?? '');
+  } catch { return false; }
+}
+
 /** Match the official desktop / phone meeting routes, leaving custom gateways alone. */
 export function sttModelsForEndpoint(preset: SttProviderPreset, baseUrl?: string | null): SttCatalogItem[] {
+  if (preset.apiStyle === 'dashscope_audio_asr') {
+    return preset.models.filter(item => item.id !== 'qwen-audio-4-asr' || qwen4FileAsrEndpoint(baseUrl));
+  }
   if (preset.apiStyle !== 'dashscope_streaming_asr') return preset.models;
   const region = baseUrl && dashScopeRegion(baseUrl);
   const available = preset.models.filter(item =>

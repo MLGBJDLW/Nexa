@@ -203,11 +203,15 @@ test('TTS model changes replace incompatible system voices and preserve private 
   assert.equal(playback.speechPlaybackInputLimit({ ...fish, model: 'hexgrad/kokoro-82m' }), Infinity);
   assert.equal(isTextToSpeechConfigured(fish), true);
   for (const baseUrl of [router.baseUrl, 'https://OPENROUTER.AI:443/api/v1/']) {
-    assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl, model: 'fish-audio/s1' }), false);
-    assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl, model: 'fish-audio/s1', voice: 'private-voice' }), false);
+    for (const model of ['fish-audio/s1','microsoft/mai-voice-2','microsoft/mai-voice-2-flash']) {
+      assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl, model }), false);
+      assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl, model, voice: 'private-voice' }), false);
+    }
     assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl, model: 'fish-audio/s2-pro', voice: 'private-voice' }), true);
   }
-  assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://private.example/v1', model: 'fish-audio/s1', voice: 'private-voice' }), true);
+  for (const model of ['fish-audio/s1','microsoft/mai-voice-2','microsoft/mai-voice-2-flash']) {
+    assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://private.example/v1', model, voice: 'private-voice' }), true);
+  }
   assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://OPENROUTER.AI:443/api/v1/' }), true);
   for (const baseUrl of ['https://user@openrouter.ai/api/v1', 'https://openrouter.ai/api/v1?', 'https://openrouter.ai/other']) {
     assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl }), false);
@@ -413,4 +417,22 @@ test('speech input limits follow the selected model above the former generic cei
       kind: 'input_limit', model, actual: 100_001, limit: 100_000,
     });
   }
+});
+
+test('Qwen Audio 4 file ASR is scoped separately from the old and streaming routes', () => {
+  const preset = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'alibaba-qwen-audio');
+  const id = 'qwen-audio-4-asr';
+  const path = '/api/v1/services/aigc/multimodal-generation/generation';
+  for (const region of ['cn-beijing','ap-southeast-1','eu-central-1']) {
+    const baseUrl = `https://work.${region}.maas.aliyuncs.com${path}`;
+    assert.ok(stt.sttModelsForEndpoint(preset, baseUrl).some(m => m.id === id));
+    assert.equal(stt.defaultSttItem(stt.sttModelsForEndpoint(preset, baseUrl)).id, 'qwen-audio-3.1-asr-flash');
+    assert.equal(stt.sttRuntimeCapabilities({...preset, model:id, baseUrl}).transcriptDelivery, 'finalOnly');
+    assert.equal(stt.sttHasNativeDiarization({...preset, model:id, baseUrl}), false);
+  }
+  for (const baseUrl of [preset.baseUrl, `https://work.us-east-1.maas.aliyuncs.com${path}`, `https://trial.cn-beijing.maas.aliyuncs.com${path}`,
+    `http://work.cn-beijing.maas.aliyuncs.com${path}`, `https://work.cn-beijing.maas.aliyuncs.com${path}?foo=bar`, 'https://work.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference']) {
+    assert.ok(!stt.sttModelsForEndpoint(preset, baseUrl).some(m => m.id === id));
+  }
+  assert.ok(stt.sttModelsForEndpoint(preset, 'https://private.example/generation').some(m => m.id === id));
 });

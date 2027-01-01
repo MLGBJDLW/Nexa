@@ -7,9 +7,13 @@ async fn qwen_audio_http_transcribes_async_and_ingestion_workers() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        for expected in ["qwen-audio-3.1-asr-flash", QWEN_AUDIO_UNDERSTANDING]
-            .into_iter()
-            .flat_map(|model| [model; 2])
+        for expected in [
+            "qwen-audio-3.1-asr-flash",
+            QWEN_AUDIO_4_FILE_ASR,
+            QWEN_AUDIO_UNDERSTANDING,
+        ]
+        .into_iter()
+        .flat_map(|model| [model; 2])
         {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = Vec::new();
@@ -49,7 +53,14 @@ async fn qwen_audio_http_transcribes_async_and_ingestion_workers() {
                 } else {
                     assert_eq!(body["parameters"]["format"], "wav");
                     assert_eq!(body["parameters"]["language_hints"], json!(["zh", "en"]));
-                    json!({"output":{"text":"第一句。Hello.第二句。", "sentence":{"text":"第二句。"}}})
+                    if expected == QWEN_AUDIO_4_FILE_ASR {
+                        assert!(headers.to_lowercase().contains("x-dashscope-sse: disable"));
+                        assert!(body["parameters"].get("diarization_enabled").is_none());
+                        json!({"text":"第一句。Hello.第二句。", "sentence":{"text":"第二句。","sentence_end":true}})
+                    } else {
+                        assert!(!headers.to_lowercase().contains("x-dashscope-sse: disable"));
+                        json!({"output":{"text":"第一句。Hello.第二句。", "sentence":{"text":"第二句。"}}})
+                    }
                 };
                 let output = output.to_string();
                 assert!(
@@ -64,7 +75,11 @@ async fn qwen_audio_http_transcribes_async_and_ingestion_workers() {
             }
         }
     });
-    for model in ["qwen-audio-3.1-asr-flash", QWEN_AUDIO_UNDERSTANDING] {
+    for model in [
+        "qwen-audio-3.1-asr-flash",
+        QWEN_AUDIO_4_FILE_ASR,
+        QWEN_AUDIO_UNDERSTANDING,
+    ] {
         let config = SpeechToTextConfig {
             provider: "alibaba_model_studio".into(),
             api_style: "dashscope_audio_asr".into(),
@@ -84,10 +99,57 @@ async fn qwen_audio_http_transcribes_async_and_ingestion_workers() {
             let incomplete = json!({"output":{"choices":[{"finish_reason":"length","message":{"content":[{"text":"partial"}]}}]}}).to_string();
             assert!(parse_dashscope_transcript(&incomplete, &config).is_err());
         }
+        if model == QWEN_AUDIO_4_FILE_ASR {
+            assert!(
+                parse_dashscope_transcript(r#"{"sentence":{"text":"partial"}}"#, &config).is_err()
+            );
+            assert!(
+                parse_dashscope_transcript(r#"{"output":{"text":"wrong wrapper"}}"#, &config)
+                    .is_err()
+            );
+        }
         let blocking = tokio::task::spawn_blocking(move || {
             transcribe_cloud_wav_blocking(b"RIFF".to_vec(), &config)
         });
         assert_eq!(blocking.await.unwrap().unwrap(), "第一句。Hello.第二句。");
     }
     server.await.unwrap();
+}
+
+#[test]
+fn qwen_audio_four_recording_scope_is_distinct_from_streaming() {
+    const PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
+    for region in ["cn-beijing", "ap-southeast-1", "eu-central-1"] {
+        let config = SpeechToTextConfig {
+            provider: "alibaba_model_studio".into(),
+            api_style: "dashscope_audio_asr".into(),
+            model: QWEN_AUDIO_4_FILE_ASR.into(),
+            api_key: "fixture".into(),
+            base_url: Some(format!("https://work.{region}.maas.aliyuncs.com{PATH}")),
+            ..Default::default()
+        };
+        assert!(config.is_configured());
+        assert!(!config.native_diarization());
+    }
+    for base in [
+        format!("https://dashscope.aliyuncs.com{PATH}"),
+        format!("https://work.us-east-1.maas.aliyuncs.com{PATH}"),
+        format!("https://trial.cn-beijing.maas.aliyuncs.com{PATH}"),
+        format!("http://work.cn-beijing.maas.aliyuncs.com{PATH}"),
+        format!("https://work.cn-beijing.maas.aliyuncs.com{PATH}?unexpected=1"),
+        "https://work.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference".into(),
+    ] {
+        let config = SpeechToTextConfig {
+            provider: "alibaba_model_studio".into(),
+            api_style: "dashscope_audio_asr".into(),
+            model: QWEN_AUDIO_4_FILE_ASR.into(),
+            api_key: "fixture".into(),
+            base_url: Some(base),
+            ..Default::default()
+        };
+        assert!(!config.is_configured());
+    }
+    assert!(qwen4_file_asr_endpoint(
+        "https://private.example/generation"
+    ));
 }

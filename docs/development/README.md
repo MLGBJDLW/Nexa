@@ -17,6 +17,7 @@
 | [Image, video and embedding models, December 29](R7_MEDIA_MODELS.md) | Regional routes, image inputs, video pricing, embedding limits and published API evidence |
 | [Speech recognition and synthesis, December 29](R7_SPEECH_MODELS.md) | File and streaming adapters, provider model lists, languages and voice selection |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
+| [Model catalog follow-up, January 1](MODEL_CATALOG_EVIDENCE_2027_01_01.md) | Current operation matrix, workspace recording ASR, lifecycle evidence and ACP pins |
 | [Model catalog follow-up, December 31](MODEL_CATALOG_EVIDENCE_2026_12_31.md) | Current operation and account matrix, revised Qwen Audio 4 wire scope, retirement guards and ACP pins |
 | [Model catalog follow-up, December 30](MODEL_CATALOG_EVIDENCE_2026_12_30.md) | Full endpoint matrix, R7 duplex coverage, Baidu, Pro route lifecycle and ACP pins |
 | [Model catalog check, December 29](MODEL_CATALOG_EVIDENCE_2026_12_29.md) | Five expired routes, dated Ling warning and three ACP pins |

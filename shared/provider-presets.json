@@ -10746,9 +10746,12 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/openai/gpt-5.4-nano",
-        "maxOutputTokens": 128000
+        "lastVerifiedAt": "2027-01-01",
+        "documentationRef": "https://openrouter.ai/api/v1/models/openai/gpt-5.4-nano/endpoints",
+        "maxOutputTokens": 128000,
+        "status": "deprecated",
+        "deprecationDate": "2027-04-01",
+        "recommended": false
       },
       {
         "id": "openai/gpt-5.4-mini",
@@ -11746,9 +11749,12 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/openai/gpt-5.3-codex",
-        "maxOutputTokens": 128000
+        "lastVerifiedAt": "2027-01-01",
+        "documentationRef": "https://openrouter.ai/api/v1/models/openai/gpt-5.3-codex/endpoints",
+        "maxOutputTokens": 128000,
+        "status": "deprecated",
+        "deprecationDate": "2027-04-01",
+        "recommended": false
       },
       {
         "id": "aion-labs/aion-2.0",
@@ -13880,9 +13886,12 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/openai/gpt-5.1",
-        "maxOutputTokens": 128000
+        "lastVerifiedAt": "2027-01-01",
+        "documentationRef": "https://openrouter.ai/api/v1/models/openai/gpt-5.1/endpoints",
+        "maxOutputTokens": 128000,
+        "status": "deprecated",
+        "deprecationDate": "2027-04-01",
+        "recommended": false
       },
       {
         "id": "openai/gpt-5.1-chat",
@@ -16325,10 +16334,10 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2027-01-01",
         "documentationRef": "https://openrouter.ai/api/v1/models/mistralai/codestral-2508/endpoints",
         "maxOutputTokens": 204800,
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-31",
         "recommended": false
       },
@@ -19143,10 +19152,10 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-02",
-        "documentationRef": "https://openrouter.ai/microsoft/phi-4",
+        "lastVerifiedAt": "2027-01-01",
+        "documentationRef": "https://openrouter.ai/api/v1/models/microsoft/phi-4/endpoints",
         "maxOutputTokens": 14745,
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-31",
         "recommended": false
       },
@@ -27052,7 +27061,8 @@
       {"id":"~z-ai/glm-latest:tee","name":"Z.ai: GLM Latest (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"subquadratic/subq-savant-1.5","name":"Subquadratic: SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/subquadratic/subq-savant-1.5/endpoints","contextTokens":4194304,"maxOutputTokens":32768,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","max_tokens","parallel_tool_calls","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"moonshotai/kimi-k3.2-flash","name":"MoonshotAI: Kimi K3.2 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://openrouter.ai/api/v1/models/moonshotai/kimi-k3.2-flash/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","stop","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"max"}}},
-      {"id":"tencent/hy4.1-flash","name":"Tencent: Hy4.1 flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://openrouter.ai/api/v1/models/tencent/hy4.1-flash/endpoints","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logit_bias","max_completion_tokens","max_tokens","min_p","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"disabledMode":"effort","defaultEnabled":true,"defaultEffort":"high"}}}
+      {"id":"tencent/hy4.1-flash","name":"Tencent: Hy4.1 flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://openrouter.ai/api/v1/models/tencent/hy4.1-flash/endpoints","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logit_bias","max_completion_tokens","max_tokens","min_p","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"disabledMode":"effort","defaultEnabled":true,"defaultEffort":"high"}}},
+      {"id":"z-ai/glm-5.4:tee","name":"Z.ai: GLM 5.4 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2027-01-01","documentationRef":"https://openrouter.ai/api/v1/models/z-ai/glm-5.4:tee/endpoints","contextTokens":262144,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","parallel_tool_calls","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_logprobs","top_p"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"max","defaultEnabled":true}}}
     ]
   },
   {
