@@ -20,6 +20,7 @@ import {
   sttHasNativeDiarization,
   sttModelsForEndpoint,
   QWEN_ASR_WORKSPACE_EXAMPLE,
+  QWEN_FILE_ASR_WORKSPACE_EXAMPLE,
   sttLanguageForModel,
   sttRuntimeCapabilities,
 } from '../../lib/sttProviderPresets';
@@ -115,7 +116,9 @@ export function SpeechToTextSettingsPanel({
     : null;
   const resolvedApiKey = config.apiKey.trim() || sharedKeySource?.apiKey.trim() || '';
   const retiredModel = retiredSttModel(config);
-  const validModel = !retiredModel && (activePreset.transcription.audioInput !== 'chunkStream' || !!selectedModel);
+  const requiresScopedSelection = activePreset.transcription.audioInput === 'chunkStream'
+    || (config.apiStyle === 'dashscope_audio_asr' && modelId === 'qwen-audio-4-asr');
+  const validModel = !retiredModel && (!requiresScopedSelection || !!selectedModel);
   const configured = scopeActive && validModel
     && (!isTencent || validTencentAsrCredentials(resolvedApiKey)) && (isWhisper || (isSherpa
     ? Boolean(
@@ -258,7 +261,8 @@ export function SpeechToTextSettingsPanel({
                 <div className="space-y-2">
                   <SettingsRow label={t('settings.baseUrl')}>
                     <Input aria-label={t('settings.baseUrl')} value={config.baseUrl ?? ''}
-                      placeholder={config.apiStyle === 'dashscope_streaming_asr' ? QWEN_ASR_WORKSPACE_EXAMPLE : undefined}
+                      placeholder={config.apiStyle === 'dashscope_streaming_asr' ? QWEN_ASR_WORKSPACE_EXAMPLE
+                        : config.apiStyle === 'dashscope_audio_asr' ? QWEN_FILE_ASR_WORKSPACE_EXAMPLE : undefined}
                       onChange={(event) => update({ baseUrl: event.target.value || null })} />
                   </SettingsRow>
                 </div>

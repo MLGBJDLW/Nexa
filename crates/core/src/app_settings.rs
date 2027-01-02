@@ -437,6 +437,15 @@ impl SpeechToTextConfig {
                         .as_deref()
                         .is_some_and(|v| !v.trim().is_empty())
             }
+            "dashscope_audio_asr"
+                if self.model.trim() == crate::speech_to_text::QWEN_AUDIO_4_FILE_ASR =>
+            {
+                !self.api_key.trim().is_empty()
+                    && self
+                        .base_url
+                        .as_deref()
+                        .is_some_and(crate::speech_to_text::qwen4_file_asr_endpoint)
+            }
             "openai_transcription"
             | "dashscope_asr"
             | "dashscope_audio_asr"

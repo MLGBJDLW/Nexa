@@ -614,6 +614,26 @@ test('retired native Sonnet 4.5 filters both saved spellings without redirecting
   assert.equal(removedProviderModel(vertex.id, 'claude-sonnet-4-5@20250929')?.deprecationDate, '2026-11-30');
 });
 
+test('dated OpenRouter retirements preserve route identity and new TEE is distinct', () => {
+  const baseUrl = 'https://openrouter.ai/api/v1', provider = 'openrouter';
+  const ids = ['microsoft/phi-4','mistralai/codestral-2508'];
+  const snapshot = {provider,baseUrl,refreshedAt:'2027-01-01',liveDiscoverySucceeded:true,models:ids.map(id=>({id,name:id}))};
+  const exact = resolveProviderModelCatalog(snapshot);
+  for (const id of ids) {
+    assert.equal(exact.isRemoved(id), true);
+    assert.equal(exact.canSuggest(id), false);
+    assert.equal(removedProviderModel(provider,id)?.deprecationDate, '2026-12-31');
+    assert.equal(removedProviderModel(provider,id)?.replacementModelId, undefined);
+  }
+  const custom = resolveProviderModelCatalog({...snapshot,baseUrl:'https://private.example/v1'});
+  assert.ok(ids.every(id=>!custom.isRemoved(id)));
+  const tee = PROVIDER_PRESETS.find(p=>p.id===provider).models.find(m=>m.id==='z-ai/glm-5.4:tee');
+  assert.deepEqual(tee?.descriptor.inputModalities,['text','image','video']);
+  assert.equal(tee?.descriptor.limits.contextTokens,262144);
+  assert.equal(tee?.descriptor.limits.maxOutputTokens,131072);
+  assert.equal(tee?.recommended,false);
+});
+
 test('OpenRouter publishes exact chat variants and keeps their lifecycle independent', () => {
   const { models } = PROVIDER_PRESETS.find(preset => preset.id === 'openrouter');
   for (const [id, context, output, modalities, structured] of [
@@ -632,7 +652,6 @@ test('OpenRouter publishes exact chat variants and keeps their lifecycle indepen
   for (const [id, lifecycle, date] of [
     ['upstage/solar-mini-4-5', 'active', null],
     ['sao10k/l3-lunaris-8b', 'active', null],
-    ['microsoft/phi-4', 'deprecated', '2026-12-31'],
   ]) {
     const model = models.find(row => row.id === id);
     assert.equal(model?.descriptor.lifecycle, lifecycle);

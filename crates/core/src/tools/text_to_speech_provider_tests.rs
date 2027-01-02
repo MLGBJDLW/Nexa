@@ -438,30 +438,37 @@ fn openrouter_retired_speech_model_blocks_only_its_verified_route() {
         output_format: "mp3".into(),
         ..Default::default()
     };
-    for base in [
-        "https://openrouter.ai/api/v1",
-        "https://OPENROUTER.AI:443/api/v1/",
+    for model in [
+        "fish-audio/s1",
+        "microsoft/mai-voice-2",
+        "microsoft/mai-voice-2-flash",
     ] {
-        config.base_url = Some(base.into());
-        assert!(!config.is_configured());
+        config.model = model.into();
+        for base in [
+            "https://openrouter.ai/api/v1",
+            "https://OPENROUTER.AI:443/api/v1/",
+        ] {
+            config.base_url = Some(base.into());
+            assert!(!config.is_configured());
+            assert!(crate::tts_provider_catalog::validate_tts_selection(
+                &config,
+                &config.model,
+                &config.voice,
+                "hello"
+            )
+            .is_err());
+        }
+        config.base_url = Some("https://private.example/v1".into());
+        assert!(config.is_configured());
         assert!(crate::tts_provider_catalog::validate_tts_selection(
             &config,
             &config.model,
             &config.voice,
             "hello"
         )
-        .is_err());
+        .is_ok());
     }
+    config.base_url = Some("https://openrouter.ai/api/v1".into());
     config.model = "fish-audio/s2-pro".into();
     assert!(config.is_configured());
-    config.model = "fish-audio/s1".into();
-    config.base_url = Some("https://private.example/v1".into());
-    assert!(config.is_configured());
-    assert!(crate::tts_provider_catalog::validate_tts_selection(
-        &config,
-        &config.model,
-        &config.voice,
-        "hello"
-    )
-    .is_ok());
 }

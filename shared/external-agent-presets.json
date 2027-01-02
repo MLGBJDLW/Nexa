@@ -376,17 +376,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@tencent-ai/codebuddy-code@2.192.0",
+      "@tencent-ai/codebuddy-code@2.193.0",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://www.codebuddy.cn/cli/",
     "registryId": "codebuddy-code",
-    "registryVersion": "2.192.0",
+    "registryVersion": "2.193.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@tencent-ai/codebuddy-code@2.192.0",
+        "package": "@tencent-ai/codebuddy-code@2.193.0",
         "args": [
           "--acp"
         ]
@@ -554,45 +554,45 @@
     "env": {},
     "docsUrl": "https://crow-ai.dev",
     "registryId": "crow-cli",
-    "registryVersion": "0.1.56",
+    "registryVersion": "0.1.57",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-darwin-aarch64.tar.gz",
-          "sha256": "c3ac3a3c3f2d68640093f67361b3b48f0ba0a648ac2dcf77475817e58d53fcec",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.57/crow-cli-darwin-aarch64.tar.gz",
+          "sha256": "1a775c952a3785ae1b14b0adb5d53ba2685da0ea77a2bf3d6aa2b08414d68b59",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-darwin-x86_64.tar.gz",
-          "sha256": "5cefc2a229a531785554c222b49b673e88899baf475749d757b4d318a85ee996",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.57/crow-cli-darwin-x86_64.tar.gz",
+          "sha256": "a1ff6d35d043fdba48d1d5754139877f8e273b7c07a0c4c4e1c2cd12f850f350",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "linux-aarch64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-linux-aarch64.tar.gz",
-          "sha256": "43cee85cb85a4dc8df953b33be04d138f74626f50da5b091ecd273cf40433d91",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.57/crow-cli-linux-aarch64.tar.gz",
+          "sha256": "647a7c178215e9f6131221c4040903fef49760a3ce21c291a282243909b742fa",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "linux-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-linux-x86_64.tar.gz",
-          "sha256": "587af210576b173bff35fe2d84b334ca2996bfbd085dbb7aedcf66d990dbfa48",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.57/crow-cli-linux-x86_64.tar.gz",
+          "sha256": "120ec04152c3eeaf8b0be48b359fa85c82480b8fe38da9fe52ac61ce908a95ba",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "windows-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-windows-x86_64.zip",
-          "sha256": "de5f782f096b855411e0822e8124af50efe2d398d943cc7042d5b41d8d0f693a",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.57/crow-cli-windows-x86_64.zip",
+          "sha256": "54ecf2279fce0b957c134ed81734495b833743bd76d0bbf0459bfbca75216707",
           "cmd": "./crow-cli.exe",
           "args": [
             "acp"
@@ -845,7 +845,7 @@
     "command": "npx",
     "args": [
       "--yes",
-      "droid@1.42.0",
+      "droid@1.44.1",
       "exec",
       "--output-format",
       "acp-daemon"
@@ -856,11 +856,11 @@
     },
     "docsUrl": "https://factory.ai/product/cli",
     "registryId": "factory-droid",
-    "registryVersion": "1.42.0",
+    "registryVersion": "1.44.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "droid@1.42.0",
+        "package": "droid@1.44.1",
         "args": [
           "exec",
           "--output-format",
@@ -885,7 +885,7 @@
     "description": "Code and build agents with comprehensive multi-provider support",
     "command": "uvx",
     "args": [
-      "fast-agent-acp==0.10.66",
+      "fast-agent-acp==0.11.10",
       "-x"
     ],
     "env": {
@@ -893,11 +893,11 @@
     },
     "docsUrl": "https://fast-agent.ai",
     "registryId": "fast-agent",
-    "registryVersion": "0.10.66",
+    "registryVersion": "0.11.10",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "uvx": {
-        "package": "fast-agent-acp==0.10.66",
+        "package": "fast-agent-acp==0.11.10",
         "args": [
           "-x"
         ],
@@ -1154,18 +1154,18 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@xai-official/grok@1.0.122",
+      "@xai-official/grok@1.0.124",
       "agent",
       "stdio"
     ],
     "env": {},
     "docsUrl": "https://x.ai/cli",
     "registryId": "grok-build",
-    "registryVersion": "1.0.122",
+    "registryVersion": "1.0.124",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@xai-official/grok@1.0.122",
+        "package": "@xai-official/grok@1.0.124",
         "args": [
           "agent",
           "stdio"
@@ -1191,54 +1191,54 @@
     "env": {},
     "docsUrl": "https://harnlang.com",
     "registryId": "harn",
-    "registryVersion": "0.10.205",
+    "registryVersion": "0.10.206",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-aarch64-apple-darwin.tar.gz",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.206/harn-aarch64-apple-darwin.tar.gz",
           "cmd": "./harn",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "2e1dd7b678d35eb2a33eb8f43fad968bbfe2aa7bc74881797ec756770b35eb25"
+          "sha256": "63810d06d3e6eed2377d31932c7b78bc0416d611a0e6e089818d02cf958dde05"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-x86_64-apple-darwin.tar.gz",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.206/harn-x86_64-apple-darwin.tar.gz",
           "cmd": "./harn",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "4a834bcc09d239088c9194af7ebf3263fe7420e5c74624843bf5ca78ca450fc4"
+          "sha256": "7157e629bd8177999d89e1980d20bc81e239f590348e87639bde393735cfef60"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-aarch64-unknown-linux-gnu.tar.gz",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.206/harn-aarch64-unknown-linux-gnu.tar.gz",
           "cmd": "./harn",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "dd6f1bb65f2ab0d5b7c28a0c5baac337a915e15c038008d7a063af35a7803d2c"
+          "sha256": "998a08f28dc60ba31551ae4d051833db69fdd6b18ceab4a23ba86c588c6b7f70"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-x86_64-unknown-linux-gnu.tar.gz",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.206/harn-x86_64-unknown-linux-gnu.tar.gz",
           "cmd": "./harn",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "f9369a04e85cdc487261b5ed1061c42a6c2b1a03944f42172ce0c9f2872c0650"
+          "sha256": "e55946319356d859b77dbf494900809c70d02777ca4c959b3a2d928570e534dd"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-x86_64-pc-windows-msvc.zip",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.206/harn-x86_64-pc-windows-msvc.zip",
           "cmd": "harn.exe",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "43cf06ba4bdb6c32d0626b189b05b417306cf538bc9840d097f97624fb79b7f2"
+          "sha256": "f9896a8ab3de242d31b8946d4779f58a07fd7d389e969c64b7bc79ad32f10390"
         }
       }
     }
@@ -1655,39 +1655,39 @@
     "env": {},
     "docsUrl": "https://mistral.ai/products/vibe",
     "registryId": "mistral-vibe",
-    "registryVersion": "3.2.8",
+    "registryVersion": "3.2.10",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.8/vibe-acp-darwin-aarch64-3.2.8.tar.gz",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.10/vibe-acp-darwin-aarch64-3.2.10.tar.gz",
           "cmd": "./vibe-acp",
-          "sha256": "efd81523cf273b56f3f45ee900370dc6e87666370d6acf2161c8f346e60f344a"
+          "sha256": "14d0fab25eb058af76f490d172eb34c109ea84e5ec43ce48bd94da39f0b3a915"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.8/vibe-acp-darwin-x86_64-3.2.8.tar.gz",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.10/vibe-acp-darwin-x86_64-3.2.10.tar.gz",
           "cmd": "./vibe-acp",
-          "sha256": "595bc08644ee3f9dc84df72171ced8a37b4d1a32cf98e50eb18b9ea8f67e5e2d"
+          "sha256": "c751d0ff94c04cd7d1d6f68251f45d51e29c4de81853af0733a6a10ff959d336"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.8/vibe-acp-linux-aarch64-3.2.8.tar.gz",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.10/vibe-acp-linux-aarch64-3.2.10.tar.gz",
           "cmd": "./vibe-acp",
-          "sha256": "e44903ab505c67b34d331745ad62225ab45750a707d03f064b9191c1c4b2b8e0"
+          "sha256": "590f6605e11305439008cdbd7ae0b68a26fa48d9abe4c47279f7cefeb260487c"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.8/vibe-acp-linux-x86_64-3.2.8.tar.gz",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.10/vibe-acp-linux-x86_64-3.2.10.tar.gz",
           "cmd": "./vibe-acp",
-          "sha256": "4a07c2ac9741ba27055e121c6d52bc4786944f114f3b75e4092f856d36b8283e"
+          "sha256": "a2bbaf7f03125b9d7087ade86bfc293cbda807d8ca9b43a1b7075715566e9867"
         },
         "windows-aarch64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.8/vibe-acp-windows-aarch64-3.2.8.zip",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.10/vibe-acp-windows-aarch64-3.2.10.zip",
           "cmd": "./vibe-acp.exe",
-          "sha256": "60409d52e87f823dec999523ad876a3d60b8ff301b785343e10c3e27608e059e"
+          "sha256": "120accb35c674b72944b9a460a6859e8f2b3555286b068e90d8438f009f7184f"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.8/vibe-acp-windows-x86_64-3.2.8.zip",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.10/vibe-acp-windows-x86_64-3.2.10.zip",
           "cmd": "./vibe-acp.exe",
-          "sha256": "588ea1a30918ee40178a4096012bafc3b66fc77e1b9e70f194611d6d8e0e8c2b"
+          "sha256": "f747c642c1aceb766841e7a632df454cbfcbb33b5375c00fe3ed17a0728a14c2"
         }
       }
     }
@@ -2101,17 +2101,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@qoder-ai/qodercli@1.2.8",
+      "@qoder-ai/qodercli@1.2.9",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://qoder.com",
     "registryId": "qoder",
-    "registryVersion": "1.2.8",
+    "registryVersion": "1.2.9",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qoder-ai/qodercli@1.2.8",
+        "package": "@qoder-ai/qodercli@1.2.9",
         "args": [
           "--acp"
         ]
@@ -2135,11 +2135,11 @@
     "env": {},
     "docsUrl": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
     "registryId": "qwen-code",
-    "registryVersion": "0.35.0",
+    "registryVersion": "0.36.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qwen-code/qwen-code@0.35.0",
+        "package": "@qwen-code/qwen-code@0.36.0",
         "args": [
           "--acp"
         ]

@@ -346,3 +346,22 @@ test('SiliconFlow domestic Pro vector route retains its identity and is advised 
   assert.deepEqual([pro.status,pro.deprecationDate,pro.dimensions,pro.replacementModelId],['deprecated','2027-01-08',1024,undefined]);
   assert.equal(cn.models.find(row=>row.id==='BAAI/bge-m3').status,'active');
 });
+
+test('Model Studio future retirement is endpoint-scoped across media and vector operations', () => {
+  const id = 'qwen-image-2.0-pro-2026-03-03';
+  for (const endpoint of ['qwen-dashscope-cn','qwen-dashscope-intl']) {
+    const model = imagePresets.find(row => row.id === endpoint).models.find(row => row.id === id);
+    assert.deepEqual([model.status, model.deprecationDate, model.recommended], ['deprecated','2027-03-01',false]);
+    assert.equal(model.replacementModelId, undefined);
+  }
+  const em = embeddingPresets.find(row => row.id === 'alibaba-model-studio-cn');
+  for (const mid of ['text-embedding-v1','text-embedding-v2']) {
+    const model = em.models.find(row => row.id === mid);
+    assert.deepEqual([model.status, model.deprecationDate, model.recommended], ['deprecated','2027-03-01',false]);
+    assert.equal(model.replacementModelId, undefined);
+    assert.equal(model.dimensions, 1536);
+  }
+  assert.equal(em.models.find(row => row.id === 'qwen3.7-text-embedding').recommended, true);
+  assert.equal(isChat('river/river-1-base'), false, 'raw-text completion rather than instruction model');
+  assert.equal(decisionModel('langchain/raven-1'), undefined, 'paid route must not replace a free saved ID; per-input contract needs resolution');
+});

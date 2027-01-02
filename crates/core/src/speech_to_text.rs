@@ -494,6 +494,44 @@ fn chat_completions_endpoint(base_url: &str) -> String {
 
 const QWEN_AUDIO_UNDERSTANDING: &str = "qwen-audio-3.1-understanding";
 
+pub(crate) const QWEN_AUDIO_4_FILE_ASR: &str = "qwen-audio-4-asr";
+
+/// The new file ASR uses the workspace-scoped native HTTP endpoint. A user
+/// can separately configure a compatible relay with its own credentials.
+pub(crate) fn qwen4_file_asr_endpoint(base: &str) -> bool {
+    let Ok(mut url) = url::Url::parse(base.trim()) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    if !(host == "maas.aliyuncs.com"
+        || host.ends_with(".maas.aliyuncs.com")
+        || host.ends_with(".dashscope.aliyuncs.com")
+        || (host.starts_with("dashscope") && host.ends_with(".aliyuncs.com")))
+    {
+        return true;
+    }
+    if !matches!(
+        url.path().trim_end_matches('/'),
+        "/api/v1/services/aigc/multimodal-generation"
+            | "/api/v1/services/aigc/multimodal-generation/generation"
+    ) {
+        return false;
+    }
+    url.set_path("/compatible-mode/v1");
+    matches!(
+        crate::provider_catalog::alibaba_workspace_region(url.as_str()),
+        Some("cn-beijing" | "ap-southeast-1" | "eu-central-1")
+    )
+}
+
 fn dashscope_request(
     audio_data: &[u8],
     config: &SpeechToTextConfig,
@@ -597,10 +635,15 @@ fn parse_dashscope_transcript(
                     CoreError::Parse("Qwen Audio Understanding returned invalid content".into())
                 });
         }
-        // Both documented wrappers expose accumulated text here. Do not fall
-        // back to the final sentence, which would silently truncate a recording.
+        // Qwen Audio 4 returns accumulated text at the top level, unlike 3.x.
+        // Never fall back to a single sentence or another model's wrapper.
+        let text_pointer = if config.model.trim() == QWEN_AUDIO_4_FILE_ASR {
+            "/text"
+        } else {
+            "/output/text"
+        };
         return value
-            .pointer("/output/text")
+            .pointer(text_pointer)
             .and_then(serde_json::Value::as_str)
             .map(|text| text.trim().to_string())
             .ok_or_else(|| CoreError::Parse("Qwen Audio ASR returned no transcript text".into()));
@@ -620,10 +663,14 @@ async fn transcribe_dashscope_wav(
     config: &SpeechToTextConfig,
 ) -> Result<String, CoreError> {
     let (endpoint, body) = dashscope_request(&audio_data, config);
-    let response = async_client()
+    let mut request = async_client()
         .post(endpoint)
         .bearer_auth(config.api_key.trim())
-        .json(&body)
+        .json(&body);
+    if config.model.trim() == QWEN_AUDIO_4_FILE_ASR {
+        request = request.header("X-DashScope-SSE", "disable");
+    }
+    let response = request
         .send()
         .await
         .map_err(transcription_error("Qwen ASR request"))?;
@@ -718,10 +765,14 @@ fn transcribe_dashscope_wav_blocking(
     config: &SpeechToTextConfig,
 ) -> Result<String, CoreError> {
     let (endpoint, body) = dashscope_request(audio_data, config);
-    let response = blocking_client()
+    let mut request = blocking_client()
         .post(endpoint)
         .bearer_auth(config.api_key.trim())
-        .json(&body)
+        .json(&body);
+    if config.model.trim() == QWEN_AUDIO_4_FILE_ASR {
+        request = request.header("X-DashScope-SSE", "disable");
+    }
+    let response = request
         .send()
         .map_err(transcription_error("Qwen ASR request"))?;
     let response_body =
