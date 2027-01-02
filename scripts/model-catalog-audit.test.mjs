@@ -689,10 +689,10 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
 {
   for (const [id, version, command, pack] of [
     ['cline', '3.0.77', 'npx', 'cline'],
-    ['codebuddy-code', '2.192.0', 'npx', '@tencent-ai/codebuddy-code'],
+    ['codebuddy-code', '2.193.0', 'npx', '@tencent-ai/codebuddy-code'],
     ['codex-acp', '2.18.0', 'codex-acp', '@agentclientprotocol/codex-acp'],
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.35.1', 'qwen', '@qwen-code/qwen-code'],
+    ['qwen-code', '0.36.0', 'qwen', '@qwen-code/qwen-code'],
     ['qoder', '1.2.9', 'npx', '@qoder-ai/qodercli'],
     ['minimax-code', '0.9.4', 'npx', '@minimax-ai/code-acp'],
   ]) {
@@ -880,3 +880,18 @@ for(const [id,version] of [['amp-acp','0.15.0'],['kimchi','1.72.0'],['nova','1.1
 }
 
 process.stdout.write('model catalog audit fixtures passed\n');
+
+// Publisher-verified binary versions retain all platform pins and argv.
+for (const [id, version, count, argv] of [
+  ['crow-cli', '0.1.57', 5, ['acp']],
+  ['harn', '0.10.206', 5, ['serve', 'acp']],
+]) {
+  const agent = agents.find(entry => entry.registryId === id);
+  assert.equal(agent.registryVersion, version);
+  assert.equal(Object.keys(agent.distribution.binary).length, count);
+  for (const artifact of Object.values(agent.distribution.binary)) {
+    assert.ok(artifact.archive.includes('/v' + version + '/'));
+    assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
+    assert.deepEqual(artifact.args, argv);
+  }
+}

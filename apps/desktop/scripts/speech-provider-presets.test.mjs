@@ -123,6 +123,10 @@ test('explicit speech presets select documented usable models without claiming c
         assert.equal(select(preset.models), null, 'the retired-next-January Speech route has no active automatic default');
         assert.ok(preset.models.every(model => model.descriptor.lifecycle === 'deprecated'));
         assert.ok(preset.models.every(model => model.descriptor.availableToCredential === null));
+      } else if (['alibaba-qwen-asr', 'alibaba-qwen-realtime'].includes(preset.id)) {
+        assert.equal(select(preset.models), null, 'retiring protocol presets require deliberate model selection');
+        assert.ok(preset.models.every(model => ['deprecated', 'removed'].includes(model.descriptor.lifecycle)));
+        assert.ok(preset.models.every(model => model.descriptor.availableToCredential === null));
       } else if (preset.id === 'custom-openai') {
         assert.equal(select(preset.models), null, 'the custom server provides the deployment ID');
       } else {
@@ -435,4 +439,24 @@ test('Qwen Audio 4 file ASR is scoped separately from the old and streaming rout
     assert.ok(!stt.sttModelsForEndpoint(preset, baseUrl).some(m => m.id === id));
   }
   assert.ok(stt.sttModelsForEndpoint(preset, 'https://private.example/generation').some(m => m.id === id));
+});
+
+test('Alibaba March shutdown notices retain explicit saved STT and synthesis routes without a silent fallback', () => {
+  for (const [presetId, modelId] of [
+    ['alibaba-qwen-asr', 'qwen3-asr-flash'],
+    ['alibaba-qwen-realtime', 'qwen3-asr-flash-realtime'],
+  ]) {
+    const preset = stt.STT_PROVIDER_PRESETS.find(item => item.id === presetId);
+    const model = stt.sttModelsForEndpoint(preset, preset.baseUrl).find(item => item.id === modelId);
+    assert.equal(model.descriptor.lifecycle, 'deprecated');
+    assert.equal(model.descriptor.deprecationDate, '2027-03-01');
+    assert.equal(stt.defaultSttItem(preset.models), null);
+    assert.equal(stt.retiredSttModel({...preset, model: modelId}), false);
+    assert.deepEqual(stt.sttRuntimeCapabilities({...preset, model: modelId}), preset.transcription);
+  }
+  const cosy = tts.TTS_PROVIDER_PRESETS.find(item => item.id === 'dashscope-cosyvoice');
+  const model = cosy.models.find(item => item.id === 'cosyvoice-v3-plus');
+  assert.deepEqual([model.descriptor.lifecycle, model.descriptor.deprecationDate], ['deprecated', '2027-03-01']);
+  assert.equal(tts.defaultTtsItem(cosy.models).id, 'qwen-audio-3.1-tts-flash');
+  assert.ok(tts.ttsVoiceSupportsModel(cosy.voices.find(v => v.id === 'longanyang'), model.id));
 });

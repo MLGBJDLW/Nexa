@@ -149,8 +149,10 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://help.aliyun.com/en/model-studio/embedding-interfaces-compatible-with-openai"
+        "lastVerifiedAt": "2027-01-02",
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/model-depreciation",
+        "status": "deprecated",
+        "deprecationDate": "2027-03-01"
       },
       {
         "id": "text-embedding-v1",
@@ -162,8 +164,10 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://help.aliyun.com/en/model-studio/embedding-interfaces-compatible-with-openai"
+        "lastVerifiedAt": "2027-01-02",
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/model-depreciation",
+        "status": "deprecated",
+        "deprecationDate": "2027-03-01"
       }
     ],
     "apiStyle": "openai_embeddings",

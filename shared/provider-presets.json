@@ -39294,11 +39294,11 @@
         "id": "kimi-k2.5",
         "name": "Kimi K2.5",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-12-24",
+        "lastVerifiedAt": "2027-01-02",
         "capabilities": {
           "reasoning": {
             "mode": "optional",
@@ -39308,7 +39308,10 @@
             }
           }
         },
-        "supportsTools": true
+        "supportsTools": true,
+        "deprecationDate": "2027-03-01",
+        "recommended": false,
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/model-depreciation"
       },
       {
         "id": "ZHIPU/GLM-5.3",
@@ -39434,7 +39437,11 @@
         "id": "MiniMax-M2.5",
         "name": "MiniMax M2.5",
         "supportsTools": true,
-        "lastVerifiedAt": "2026-12-24"
+        "lastVerifiedAt": "2027-01-02",
+        "status": "deprecated",
+        "deprecationDate": "2027-03-01",
+        "recommended": false,
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/model-depreciation"
       },
       {
         "id": "MiniMax/MiniMax-M3",
@@ -39470,15 +39477,18 @@
         "name": "MiniMax M2.7",
         "tagKey": "providers.tagReasoning",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-07-31",
+        "lastVerifiedAt": "2027-01-02",
         "modalities": [
           "text"
         ],
-        "supportsTools": true
+        "supportsTools": true,
+        "deprecationDate": "2027-01-01",
+        "recommended": false,
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/model-depreciation"
       },
       {
         "id": "xiaomi/mimo-v2.5-pro",
@@ -40031,7 +40041,11 @@
           }
         },
         "supportsTools": true,
-        "lastVerifiedAt": "2026-12-24"
+        "lastVerifiedAt": "2027-01-02",
+        "status": "deprecated",
+        "deprecationDate": "2027-03-01",
+        "recommended": false,
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/model-depreciation"
       },
       {
         "id": "qwq-plus",
@@ -40076,15 +40090,18 @@
         "name": "Qwen3 Coder Flash",
         "tagKey": "providers.tagFast",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-07-31",
+        "lastVerifiedAt": "2027-01-02",
         "modalities": [
           "text"
         ],
-        "supportsTools": true
+        "supportsTools": true,
+        "deprecationDate": "2027-03-01",
+        "recommended": false,
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/model-depreciation"
       },
       {
         "id": "qwen3-vl-plus",
@@ -40092,7 +40109,12 @@
         "tagKey": "providers.tagVision",
         "capabilities": {
           "vision": true
-        }
+        },
+        "status": "deprecated",
+        "deprecationDate": "2027-03-01",
+        "recommended": false,
+        "lastVerifiedAt": "2027-01-02",
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/model-depreciation"
       },
       {
         "id": "qwen3-vl-flash",

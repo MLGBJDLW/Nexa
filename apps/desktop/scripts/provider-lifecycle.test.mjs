@@ -393,3 +393,23 @@ test('SiliconFlow Jan 8 Pro notice is domestic-only and does not rewrite paid se
   }
   assert.equal(model('siliconflow','Pro/moonshotai/Kimi-K2.5').status,'removed');
 });
+
+test('Alibaba March 1 notice is scoped to direct pay-as-you-go model IDs and preserves old selections', () => {
+  const direct = 'alibaba-model-studio';
+  for (const id of ['kimi-k2.5', 'MiniMax-M2.5', 'qwen3.5-flash', 'qwen3-coder-flash', 'qwen3-vl-plus']) {
+    const row = model(direct, id);
+    assert.deepEqual([row.status, row.deprecationDate, row.recommended], ['deprecated', '2027-03-01', false], id);
+    assert.equal(row.replacementModelId, undefined);
+  }
+  const mini = model(direct, 'MiniMax/MiniMax-M2.7');
+  assert.deepEqual([mini.status, mini.deprecationDate, mini.recommended], ['deprecated', '2027-01-01', false]);
+  for (const id of ['qwen-token-plan-cn', 'qwen-token-plan-global']) {
+    for (const mid of ['kimi-k2.5', 'MiniMax-M2.5', 'glm-5']) {
+      assert.equal(model(id, mid).status, 'gated');
+      assert.equal(model(id, mid).deprecationDate, undefined);
+    }
+  }
+  assert.equal(model(direct, 'qwen4-max').recommended, true);
+  assert.equal(model(direct, 'kimi/kimi-k2.5').status, 'removed');
+  assert.equal(model(direct, 'kimi/kimi-k2.6').deprecationDate, '2027-01-01');
+});
