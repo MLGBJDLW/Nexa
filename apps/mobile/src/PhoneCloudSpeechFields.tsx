@@ -65,6 +65,7 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
   const outputPreset = output ? phoneOutputPresets.find(item => item.id === preset?.id) : undefined;
   const models = preset?.models.filter(item => item.descriptor?.lifecycle !== 'removed'
     || !retiredSttModel({ ...config, model: item.id }));
+  const selectedInput = !output ? models?.find(item => item.id === config.model.trim())?.descriptor : undefined;
   return <fieldset disabled={disabled} className="mobile-settings-form" data-testid={output ? 'phone-cloud-output' : 'phone-cloud-input'}>
     {(accounts.length > 0 || config.connectionId) && <label>{t('remote.model')}<select aria-label={t('remote.model')} value={config.connectionId ?? ''} onChange={event => {
       const account = accounts.find(item => item.id === event.target.value);
@@ -78,7 +79,7 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
       const next = choices.find(item => item.id === event.target.value);
       if (next) onChange(selectPhoneSpeechRoute(config, next, routes?.find(route => route.presetId === next.id)?.baseUrl ?? next.baseUrl, selected?.id));
     }}>{(!preset || !available) && <option value="" disabled>{available ? config.provider : t('settings.shellUnavailable')}</option>}{choices.map(preset => <option key={preset.id} value={preset.id}>{preset.name}</option>)}</select></label>
-    <label>{t('settings.model')}<input list={`${id}-models`} value={config.model} autoCapitalize="none" spellCheck={false} onChange={event => {
+    <label>{t('settings.model')}<input list={`${id}-models`} value={config.model} placeholder={t('settings.selectModel')} autoCapitalize="none" spellCheck={false} onChange={event => {
       const model = event.target.value;
       if (outputPreset && 'voice' in config) {
         const [min, max] = ttsSpeedRange(outputPreset, config.baseUrl, model);
@@ -88,6 +89,10 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
       } else patch({ model });
     }}/></label>
     <datalist id={`${id}-models`}>{models?.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>
+    {!output && !config.model.trim() && <p className="mobile-section-hint" role="status">{t('settings.selectModel')}</p>}
+    {selectedInput?.lifecycle === 'deprecated' && <p className="mobile-section-hint" role="status">
+      {t('settings.modelStatus.deprecated')}{selectedInput.deprecationDate && ` · ${selectedInput.deprecationDate}`}
+    </p>}
     {!output && retiredSttModel(config) && <p className="mobile-section-hint" role="status">
       {t('settings.retiredModelSelection', { model: config.model.trim() })}
     </p>}

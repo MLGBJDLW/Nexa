@@ -74,23 +74,25 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
   }, [open]);
   const change = (patch: Partial<SpeechState>) => { dirty.current = true; setState(current => current ? { ...current, ...patch } : current); };
   const inputRemoved = state?.mode === 'cloud' && retiredSttModel(state.speechToText);
+  const inputMissing = state?.mode === 'cloud' && !state.speechToText.model.trim();
+  const inputUnavailable = inputRemoved || inputMissing;
   const voiceRemoved = state?.outputMode === 'cloud'
     && Boolean(removedTtsVoiceIds(state.textToSpeech)?.includes(state.textToSpeech.voice.trim()));
   const save = async (testing?: 'input' | 'output') => {
-    if (!state || saving || (inputRemoved && testing !== 'output') || (voiceRemoved && testing !== 'input')) return false;
+    if (!state || saving || (inputUnavailable && testing !== 'output') || (voiceRemoved && testing !== 'input')) return false;
     setSaving(true); setError('');
     try {
       // Keep the other direction's unavailable selection in the form. The host
       // preserves omitted directions when testing a working speech service.
       const saved = await invoke<SpeechState>('mobile_speech', {
         action: 'configure', language: state.language,
-        ...(!inputRemoved && { mode: state.mode, speechToText: state.mode === 'cloud' ? state.speechToText : undefined }),
+        ...(!inputUnavailable && { mode: state.mode, speechToText: state.mode === 'cloud' ? state.speechToText : undefined }),
         ...(!voiceRemoved && { outputMode: state.outputMode, textToSpeech: state.outputMode === 'cloud' ? state.textToSpeech : undefined }),
       });
-      dirty.current = inputRemoved || voiceRemoved;
+      dirty.current = inputUnavailable || voiceRemoved;
       setState({
         ...editable(saved),
-        ...(inputRemoved && { mode: state.mode, speechToText: state.speechToText }),
+        ...(inputUnavailable && { mode: state.mode, speechToText: state.speechToText }),
         ...(voiceRemoved && { outputMode: state.outputMode, textToSpeech: state.textToSpeech }),
       });
       return true;
@@ -135,9 +137,9 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
       <label>{t('remote.language')}<select aria-label={t('remote.mobileSpeechLanguage')} disabled={busy} value={state.language} onChange={event => change({ language: event.target.value })}>
         <option value="">{t('settings.isDefault')}</option>{availableLocales.map(locale => <option key={locale.code} value={locale.code}>{locale.name}</option>)}
       </select></label>
-      <button type="button" disabled={busy || inputRemoved || voiceRemoved} onClick={() => void save()}>{t('common.save')}</button>
+      <button type="button" disabled={busy || inputUnavailable || voiceRemoved} onClick={() => void save()}>{t('common.save')}</button>
       {!available && <p role="status" className="mobile-section-hint">{t(state.mode === 'on_device' ? 'remote.speechOnDeviceUnavailable' : 'remote.speechUnavailable')}</p>}
-      <button type="button" disabled={!available || saving || speaking || (!listening && inputRemoved)} onClick={() => void test()}>{listening ? <Square size={16}/> : <Mic size={16}/>}{t(listening ? finishing ? 'common.cancel' : 'remote.stop' : 'remote.mobileSpeechTest')}</button>
+      <button type="button" disabled={!available || saving || speaking || (!listening && inputUnavailable)} onClick={() => void test()}>{listening ? <Square size={16}/> : <Mic size={16}/>}{t(listening ? finishing ? 'common.cancel' : 'remote.stop' : 'remote.mobileSpeechTest')}</button>
       <button type="button" disabled={saving || listening || (!speaking && voiceRemoved)} onClick={() => void readSample()}>{speaking ? <Square size={16}/> : <Volume2 size={16}/>}{t(speaking ? 'remote.stopReading' : 'remote.readAloud')}</button>
       {sample && <p role="status" className="mobile-section-hint">{sample}</p>}
     </div>}
